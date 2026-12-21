@@ -1,6 +1,8 @@
 package io.github.clonnix.terrasketch.core;
 
 import io.github.clonnix.terrasketch.core.terrain.CellInterpolator;
+import io.github.clonnix.terrasketch.core.terrain.Ground;
+import io.github.clonnix.terrasketch.core.terrain.Surface;
 import io.github.clonnix.terrasketch.core.terrain.Terrain;
 import io.github.clonnix.terrasketch.core.terrain.TerrainSampler;
 
@@ -52,8 +54,10 @@ final class HillTerrain implements Terrain {
             }
 
             @Override
-            public int surfaceColor(int x, int y, int z, boolean underwater) {
-                return underwater ? 0x3F76E4 : 0x79C05A;
+            public long surface(int x, int y, int z, boolean underwater) {
+                return underwater
+                        ? Surface.of(Ground.WATER, 0x3F76E4)
+                        : Surface.withTrees(Surface.of(Ground.GRASS, 0x79C05A), 0x59AE30, false);
             }
         };
     }

@@ -9,6 +9,8 @@ import java.util.Arrays;
 /** Draws the world from above. */
 public final class MapRenderer {
     private static final int EMPTY = 0xFF17262D;
+    /** Makes the middle of the map about as urgent as terrain close to the eye. */
+    private static final double URGENCY = 0.03;
 
     private MapRenderer() {
     }
@@ -26,7 +28,7 @@ public final class MapRenderer {
             for (int column = 0; column < width; column++) {
                 int x = (int) Math.floor(view.blockX(column + 0.5, width));
 
-                if (cursor.move(level, x, z, Math.hypot(column - width / 2.0, row - height / 2.0))) {
+                if (cursor.move(level, x, z, Math.hypot(column - width / 2.0, row - height / 2.0) * URGENCY)) {
                     pixels[row * width + column] = 0xFF000000 | cursor.color();
                 }
             }

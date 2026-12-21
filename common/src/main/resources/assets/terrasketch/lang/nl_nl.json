@@ -9,5 +9,11 @@
   "terrasketch.view.info": "X %s, Y %s, Z %s",
   "terrasketch.view.help": "Sleep om te kijken, WASD, spatie, shift",
   "terrasketch.loading": "Terrein wordt gemaakt...",
-  "terrasketch.error": "Dit wereldtype kan niet worden getoond. Kijk in het logboek."
+  "terrasketch.error": "Dit wereldtype kan niet worden getoond. Kijk in het logboek.",
+  "terrasketch.button.type": "Type: %s",
+  "terrasketch.button.layout": "Weergave: %s",
+  "terrasketch.layout.both": "Kaart en 3D",
+  "terrasketch.layout.map": "Kaart",
+  "terrasketch.layout.world": "3D",
+  "terrasketch.closing": "Voorbeeld sluiten..."
 }

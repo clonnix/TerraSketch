@@ -1,0 +1,158 @@
+package io.github.clonnix.terrasketch.client.gui;
+
+import io.github.clonnix.terrasketch.TerraSketch;
+import io.github.clonnix.terrasketch.client.render.WorldRenderer;
+import io.github.clonnix.terrasketch.core.tile.TileStore;
+import io.github.clonnix.terrasketch.core.view.Camera;
+import io.github.clonnix.terrasketch.preview.PreviewWorld;
+import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
+import net.minecraft.Util;
+import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.dimension.LevelStem;
+
+/**
+ * The world that the screen shows. The map appears right away, from the generator that was chosen. A hidden world
+ * starts a moment later for the real chunks, and only one can run at a time.
+ */
+final class WorldPreview implements AutoCloseable {
+    /** Waits until the player is done typing a seed, because starting a world is a lot of work. */
+    private static final long SETTLE_TIME = 600L;
+
+    private final CreateWorldScreen parent;
+    private final WorldRenderer renderer = new WorldRenderer();
+
+    private TileStore store;
+    private GeneratorTerrain terrain;
+    private volatile boolean failed;
+    private long seed;
+    private PreviewWorld world;
+    private PreviewWorld closing;
+    private long startAt;
+    private boolean compared;
+
+    WorldPreview(CreateWorldScreen parent) {
+        this.parent = parent;
+    }
+
+    /** Shows another world, with the current settings of the create world screen. */
+    void open(long seed) {
+        this.stop();
+        this.seed = seed;
+        this.failed = false;
+        this.compared = false;
+        this.startAt = Util.getMillis() + SETTLE_TIME;
+
+        try {
+            this.show(GeneratorTerrain.open(this.parent.getUiState().getSettings(), LevelStem.OVERWORLD, seed));
+        } catch (RuntimeException error) {
+            this.onError(error);
+        }
+    }
+
+    private void show(GeneratorTerrain terrain) {
+        if (this.store != null) {
+            this.store.close();
+        }
+
+        this.terrain = terrain;
+        this.store = new TileStore(terrain, Math.max(1, Runtime.getRuntime().availableProcessors() - 2), this::onError);
+    }
+
+    /** Null when the world cannot be shown at all. */
+    TileStore store() {
+        return this.store;
+    }
+
+    boolean hasFailed() {
+        return this.failed;
+    }
+
+    /** Whether something is still missing in the picture. */
+    boolean isBusy() {
+        return this.store != null && this.store.isBusy() || this.renderer.isBusy() || !this.hasRealChunks();
+    }
+
+    private boolean hasRealChunks() {
+        return this.world != null && (this.world.hasFailed() || this.world.isReady() && this.compared && this.world.missing() == 0);
+    }
+
+    WorldRenderer renderer() {
+        return this.renderer;
+    }
+
+    void render(Camera camera, double groundHeight, int radius, int width, int height) {
+        this.startWorld();
+
+        if (this.world != null) {
+            ChunkPos center = new ChunkPos((int) Math.floor(camera.x()) >> 4, (int) Math.floor(camera.z()) >> 4);
+            this.world.update(center, radius);
+
+            if (this.world.isReady() && !this.compared) {
+                this.compareWithWorld();
+            }
+        }
+
+        this.renderer.render(this.store, this.world, camera, groundHeight, width, height);
+    }
+
+    private void startWorld() {
+        if (this.closing != null && this.closing.isGone()) {
+            this.closing = null;
+        }
+
+        if (this.world == null && this.closing == null && Util.getMillis() >= this.startAt) {
+            this.world = new PreviewWorld(this.parent, this.seed, this.renderer::removeChunk);
+        }
+    }
+
+    /** Some mods only change the generator while a world starts, so the map has to follow. */
+    private void compareWithWorld() {
+        this.compared = true;
+
+        try {
+            GeneratorTerrain real = this.world.terrain();
+
+            if (!real.looksLike(this.terrain)) {
+                TerraSketch.LOGGER.info("Other mods changed the terrain while the world started, drawing the map again");
+                this.show(real);
+            }
+        } catch (RuntimeException error) {
+            TerraSketch.LOGGER.warn("Could not compare the map with the world", error);
+        }
+    }
+
+    private void onError(Throwable error) {
+        if (!this.failed) {
+            this.failed = true;
+            TerraSketch.LOGGER.error("Could not show the terrain", error);
+        }
+    }
+
+    /** Closes everything that belongs to the current world. */
+    void stop() {
+        if (this.store != null) {
+            this.store.close();
+            this.store = null;
+        }
+
+        if (this.world != null) {
+            this.world.close();
+            this.closing = this.world;
+            this.world = null;
+        }
+
+        this.renderer.clearChunks();
+    }
+
+    /** Whether no hidden world is running any more. The game cannot run two worlds at the same time. */
+    boolean isStopped() {
+        return this.world == null && (this.closing == null || this.closing.isGone());
+    }
+
+    @Override
+    public void close() {
+        this.stop();
+        this.renderer.close();
+    }
+}

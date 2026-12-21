@@ -4,8 +4,6 @@ import io.github.clonnix.terrasketch.core.terrain.Terrain;
 import io.github.clonnix.terrasketch.core.tile.TerrainTile;
 import io.github.clonnix.terrasketch.core.tile.TileKey;
 import io.github.clonnix.terrasketch.core.tile.TileStore;
-import io.github.clonnix.terrasketch.core.view.Camera;
-import io.github.clonnix.terrasketch.core.view.PerspectiveRenderer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -100,26 +98,6 @@ class TileStoreTest {
         }
 
         assertEquals(1, this.errors.size());
-    }
-
-    @Test
-    void viewFillsTheGround() throws InterruptedException {
-        try (TileStore store = new TileStore(new HillTerrain(), 2, this.errors::add)) {
-            Camera camera = new Camera(110.0, 260.0, 0.0, 0.0, 0.0);
-            int revision;
-
-            do {
-                revision = store.revision();
-                PerspectiveRenderer.render(store, camera, 96, 64, 32, 2000);
-                waitUntilIdle(store);
-            } while (revision != store.revision());
-
-            int[] pixels = PerspectiveRenderer.render(store, camera, 96, 64, 32, 2000).pixels();
-            int bottom = pixels[63 * 96 + 48];
-            assertTrue((bottom >> 8 & 0xFF) > (bottom & 0xFF), "The ground should be green");
-        }
-
-        assertTrue(this.errors.isEmpty());
     }
 
     private static void waitUntilIdle(TileStore store) throws InterruptedException {

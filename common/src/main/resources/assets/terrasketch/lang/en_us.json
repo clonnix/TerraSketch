@@ -9,5 +9,11 @@
   "terrasketch.view.info": "X %s, Y %s, Z %s",
   "terrasketch.view.help": "Drag to look, WASD, Space, Shift",
   "terrasketch.loading": "Building terrain...",
-  "terrasketch.error": "This world type can't be shown. See the log for details."
+  "terrasketch.error": "This world type can't be shown. See the log for details.",
+  "terrasketch.button.type": "Type: %s",
+  "terrasketch.button.layout": "View: %s",
+  "terrasketch.layout.both": "Map and 3D",
+  "terrasketch.layout.map": "Map",
+  "terrasketch.layout.world": "3D",
+  "terrasketch.closing": "Closing the preview..."
 }

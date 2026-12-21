@@ -18,6 +18,7 @@ public final class ScreenButtons {
 
     private static Button createWorldButton;
     private static boolean openWhenReady;
+    private static Screen returnTo;
 
     private ScreenButtons() {
     }
@@ -38,8 +39,23 @@ public final class ScreenButtons {
         }
     }
 
+    /** Shows a screen again as soon as the player is back on the create world screen. */
+    public static void returnTo(Screen screen) {
+        returnTo = screen;
+    }
+
     /** The create world screen moves its own widgets on a resize instead of opening again. */
     public static void onScreenRender(Screen screen) {
+        if (screen instanceof CreateWorldScreen && returnTo != null) {
+            Screen next = returnTo;
+            returnTo = null;
+            Minecraft.getInstance().tell(() -> Minecraft.getInstance().setScreen(next));
+        } else if (screen instanceof TitleScreen && returnTo != null) {
+            // The player left the create world screen instead of coming back.
+            returnTo.onClose();
+            returnTo = null;
+        }
+
         if (screen instanceof CreateWorldScreen && createWorldButton != null) {
             placeCreateWorldButton(screen);
         }

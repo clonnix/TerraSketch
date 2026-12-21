@@ -5,6 +5,7 @@ import io.github.clonnix.terrasketch.core.terrain.TerrainSampler;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -12,16 +13,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
- * Builds tiles in the background and keeps the ones used most recently. Views ask for what they need every frame;
- * tiles that nobody asked for lately are dropped from the queue, so moving around never leaves a backlog.
+ * Builds tiles in the background and keeps the ones used most recently. Views ask for what they need whenever they draw;
+ * tiles that nobody asked for lately are not built, so moving around never leaves a backlog.
  */
 public final class TileStore implements AutoCloseable {
     private static final int MAX_TILES = 1400;
-    private static final int STALE_AFTER_FRAMES = 12;
+    private static final long STALE_AFTER = TimeUnit.SECONDS.toNanos(3);
 
     private final Terrain terrain;
     private final Consumer<Throwable> onError;
@@ -33,7 +35,6 @@ public final class TileStore implements AutoCloseable {
     private final AtomicInteger running = new AtomicInteger();
     private final AtomicInteger finished = new AtomicInteger();
 
-    private final AtomicInteger frame = new AtomicInteger();
     private volatile boolean closed;
 
     /**
@@ -75,7 +76,7 @@ public final class TileStore implements AutoCloseable {
             return null;
         }
 
-        entry.lastFrame = this.frame.get();
+        entry.lastUse = System.nanoTime();
         return entry.tile;
     }
 
@@ -86,7 +87,7 @@ public final class TileStore implements AutoCloseable {
      */
     public TerrainTile request(TileKey key, double priority) {
         Entry entry = this.entries.computeIfAbsent(key, Entry::new);
-        entry.lastFrame = this.frame.get();
+        entry.lastUse = System.nanoTime();
         entry.priority = priority;
         entry.wanted = true;
         return entry.tile;
@@ -107,7 +108,6 @@ public final class TileStore implements AutoCloseable {
 
     /** Starts work on whatever was asked for. Call once after a view has made its requests. */
     public void endFrame() {
-        this.frame.incrementAndGet();
         this.evict();
         this.startWork();
     }
@@ -119,7 +119,7 @@ public final class TileStore implements AutoCloseable {
 
         while (this.running.get() < this.threads) {
             Entry next = this.entries.values().stream()
-                    .filter(entry -> entry.wanted && !entry.started && this.frame.get() - entry.lastFrame <= STALE_AFTER_FRAMES)
+                    .filter(entry -> entry.wanted && !entry.started && System.nanoTime() - entry.lastUse <= STALE_AFTER)
                     .min(Comparator.comparingDouble(entry -> entry.priority))
                     .orElse(null);
 
@@ -162,7 +162,10 @@ public final class TileStore implements AutoCloseable {
 
         List<Entry> idle = new ArrayList<>(this.entries.values());
         idle.removeIf(entry -> entry.started && entry.tile == null);
-        idle.sort(Comparator.comparingInt(entry -> entry.lastFrame));
+        // Written down first, because other threads change these times while the list is sorted.
+        Map<Entry, Long> times = new HashMap<>();
+        idle.forEach(entry -> times.put(entry, entry.lastUse));
+        idle.sort(Comparator.comparingLong(times::get));
 
         for (Entry entry : idle.subList(0, Math.min(idle.size(), this.entries.size() - MAX_TILES * 3 / 4))) {
             this.entries.remove(entry.key);
@@ -179,7 +182,7 @@ public final class TileStore implements AutoCloseable {
     private static final class Entry {
         private final TileKey key;
         private volatile TerrainTile tile;
-        private volatile int lastFrame;
+        private volatile long lastUse = System.nanoTime();
         private volatile double priority;
         private volatile boolean wanted;
         private volatile boolean started;

@@ -3,6 +3,7 @@ package io.github.clonnix.terrasketch.smoketest;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.logging.LogUtils;
 import io.github.clonnix.terrasketch.client.gui.TerraSketchScreen;
+import io.github.clonnix.terrasketch.client.render.WorldRenderer;
 import io.github.clonnix.terrasketch.core.terrain.HeightSampler;
 import io.github.clonnix.terrasketch.core.tile.TileStore;
 import io.github.clonnix.terrasketch.core.view.Camera;
@@ -13,6 +14,8 @@ import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.packs.PackSelectionModel;
+import net.minecraft.client.gui.screens.packs.PackSelectionScreen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
 import net.minecraft.client.resources.language.I18n;
@@ -46,6 +49,8 @@ public final class SmokeTest {
     private static final double REQUIRED_MATCH = 0.95;
     /** Not everything, because structures such as villages change the ground around them. */
     private static final double REQUIRED_MATCH_ON_LAND = 0.98;
+    private static final int LEAVE = 9;
+    private static final boolean CUSTOM_SETTINGS = Boolean.parseBoolean(System.getenv("SMOKE_TEST_CUSTOM_SETTINGS"));
 
     private final Minecraft minecraft = Minecraft.getInstance();
     private WorldCreationContext context;
@@ -83,7 +88,6 @@ public final class SmokeTest {
             }
             case 1 -> {
                 if (screen instanceof TerraSketchScreen) {
-                    this.context = ((CreateWorldScreen) read(screen, "parent")).getUiState().getSettings();
                     // Goes through the seed box, so typing a seed is covered as well.
                     ((net.minecraft.client.gui.components.EditBox) read(screen, "seedBox")).setValue(Long.toString(SEED));
                     this.next(40);
@@ -103,35 +107,80 @@ public final class SmokeTest {
             case 3 -> {
                 if (isFinished(screen)) {
                     Camera camera = (Camera) read(screen, "camera");
-                    TileStore store = (TileStore) read(screen, "store");
+                    TileStore store = store(screen);
                     int ground = store.groundHeight((int) camera.x(), (int) camera.z(), 62);
-                    write(screen, "camera", new Camera(camera.x(), Math.max(62, ground) + 14.0, camera.z(), 0.7, 0.0));
-                    write(screen, "worldChanged", true);
+                    write(screen, "camera", new Camera(camera.x(), Math.max(62, ground) + 14.0, camera.z(), 0.7, -0.15));
                     this.next(40);
                 }
             }
             case 4 -> {
                 if (isFinished(screen)) {
                     this.save("2-close");
-                    press(screen, "terrasketch.button.use");
-                    this.next(5);
+                    this.checkRealChunks(screen);
+                    press(screen, "terrasketch.button.layout");
+                    press(screen, "terrasketch.button.layout");
+                    this.next(40);
                 }
             }
             case 5 -> {
+                if (isFinished(screen)) {
+                    this.save("3-only-3d");
+                    this.next(0);
+
+                    if (!CUSTOM_SETTINGS) {
+                        this.step = LEAVE;
+                    }
+                }
+            }
+            case 6 -> {
+                // Large biomes come after superflat.
+                press(screen, "terrasketch.button.type");
+                press(screen, "terrasketch.button.type");
+                TestPack.write(((CreateWorldScreen) read(screen, "parent")));
+                press(screen, "selectWorld.dataPacks");
+                this.next(20);
+            }
+            case 7 -> {
+                if (screen instanceof PackSelectionScreen) {
+                    TestPack.select((PackSelectionModel) read(screen, "model"));
+                    screen.onClose();
+                    this.next(20);
+                }
+            }
+            case 8 -> {
+                if (screen instanceof ConfirmScreen) {
+                    pressFirst(screen);
+                } else if (screen instanceof TerraSketchScreen && isFinished(screen)) {
+                    this.save("4-custom");
+                    this.checkRealChunks(screen);
+                    TestPack.check(store(screen));
+                    this.next(0);
+                }
+            }
+            case LEAVE -> {
+                press(screen, "terrasketch.button.use");
+                this.next(5);
+            }
+            case LEAVE + 1 -> {
+                if (!(screen instanceof CreateWorldScreen)) {
+                    return;
+                }
+
                 String seed = ((CreateWorldScreen) screen).getUiState().getSeed();
 
                 if (!seed.equals(Long.toString(SEED))) {
                     throw new IllegalStateException("The create world screen has seed " + seed);
                 }
 
-                this.save("3-create-world");
+                this.context = ((CreateWorldScreen) screen).getUiState().getSettings();
+                this.save("5-create-world");
                 press(screen, "selectWorld.create");
                 this.next(20);
             }
-            case 6 -> {
+            case LEAVE + 2 -> {
                 if (screen instanceof ConfirmScreen) {
                     // Terrain mods with a taller world make the game ask whether experimental settings are fine.
-                    ((AbstractButton) screen.children().stream().filter(AbstractButton.class::isInstance).findFirst().orElseThrow()).onPress();
+                    pressFirst(screen);
                     this.wait = 20;
                     return;
                 }
@@ -142,7 +191,7 @@ public final class SmokeTest {
                     this.next(0);
                 }
             }
-            case 7 -> {
+            case LEAVE + 3 -> {
                 if (this.comparison.isDone()) {
                     Match match = this.comparison.get();
 
@@ -210,11 +259,30 @@ public final class SmokeTest {
     }
 
     private static boolean isFinished(Screen screen) throws ReflectiveOperationException {
-        if ((boolean) read(screen, "failed")) {
+        Object preview = read(screen, "preview");
+
+        if ((boolean) call(preview, "hasFailed")) {
             throw new IllegalStateException("The map reported an error");
         }
 
-        return !((TileStore) read(screen, "store")).isBusy();
+        return !(boolean) call(preview, "isBusy");
+    }
+
+    private void checkRealChunks(Screen screen) throws ReflectiveOperationException {
+        int chunks = ((WorldRenderer) call(read(screen, "preview"), "renderer")).chunks();
+        LOGGER.info("SMOKE TEST: {} real chunks are drawn", chunks);
+
+        if (chunks < 40) {
+            throw new IllegalStateException("There are only " + chunks + " real chunks");
+        }
+    }
+
+    private static TileStore store(Screen screen) throws ReflectiveOperationException {
+        return (TileStore) call(read(screen, "preview"), "store");
+    }
+
+    private static void pressFirst(Screen screen) {
+        ((AbstractButton) screen.children().stream().filter(AbstractButton.class::isInstance).findFirst().orElseThrow()).onPress();
     }
 
     private void save(String name) throws IOException {
@@ -227,10 +295,11 @@ public final class SmokeTest {
     }
 
     private static void press(Screen screen, String key) {
-        String text = I18n.get(key);
+        // Some buttons also show a value behind their name.
+        String text = I18n.get(key, "").strip();
 
         for (var child : screen.children()) {
-            if (child instanceof AbstractButton button && button.getMessage().getString().equals(text)) {
+            if (child instanceof AbstractButton button && button.getMessage().getString().startsWith(text)) {
                 button.onPress();
                 return;
             }
@@ -243,6 +312,12 @@ public final class SmokeTest {
         Field field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);
         return field.get(target);
+    }
+
+    private static Object call(Object target, String name) throws ReflectiveOperationException {
+        var method = target.getClass().getDeclaredMethod(name);
+        method.setAccessible(true);
+        return method.invoke(target);
     }
 
     private static void write(Object target, String name, Object value) throws ReflectiveOperationException {
