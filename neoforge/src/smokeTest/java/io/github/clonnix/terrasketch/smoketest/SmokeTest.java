@@ -414,7 +414,7 @@ public final class SmokeTest {
                         before.exact(x - 4, z), before.exact(x + 4, z), before.exact(x, z - 4), before.exact(x, z + 4));
                 LOGGER.info("SMOKE TEST: the drawing says {}, natural rough {}, next to it {} {}", field.at(x, z),
                         before.approximate(x, z, natural.cellHeight()), field.at(x + 4, z), field.at(x - 4, z));
-
+            }
         }
 
         LOGGER.info("SMOKE TEST: {} needles", needles);
