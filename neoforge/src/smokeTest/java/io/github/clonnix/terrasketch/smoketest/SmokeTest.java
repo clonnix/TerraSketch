@@ -326,6 +326,7 @@ public final class SmokeTest {
         int sameLand = 0;
         int higher = 0;
         int changed = 0;
+        int logged = 0;
 
         for (int i = 0; i < CHUNKS * CHUNKS; i++) {
             // Spread out, and stopped before trees and caves are added.
@@ -339,6 +340,21 @@ public final class SmokeTest {
                 int height = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, column & 15, column >> 4);
                 int expected = sampler.exact((chunkX << 4) + (column & 15), (chunkZ << 4) + (column >> 4));
                 boolean equal = height == expected;
+
+                if (!equal && Math.max(height, expected) >= terrain.seaLevel() && ++logged <= 8) {
+                    int x = (chunkX << 4) + (column & 15);
+                    int z = (chunkZ << 4) + (column >> 4);
+                    int base = level.getChunkSource().getGenerator().getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level,
+                            level.getChunkSource().randomState()) - 1;
+                    StringBuilder blocks = new StringBuilder();
+
+                    for (int y = Math.min(height, expected) - 2; y <= Math.max(height, expected) + 1; y++) {
+                        blocks.append(' ').append(chunk.getBlockState(new net.minecraft.core.BlockPos(x, y, z)).getBlock().getName().getString().charAt(0));
+                    }
+
+                    LOGGER.info("SMOKE TEST: at {} {} the world is {}, the map {}, the game's own estimate {}, blocks from below:{}",
+                            x, z, height, expected, base, blocks);
+                }
                 same += equal ? 1 : 0;
                 higher += height > expected ? 1 : 0;
                 largest = Math.max(largest, Math.abs(height - expected));
