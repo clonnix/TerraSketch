@@ -21,21 +21,39 @@ dependencies {
     bundled(project(":common"))
 }
 
+// A second mod that plays through the first one. Only used by the smokeTest run, never released.
+val smokeTest: SourceSet by sourceSets.creating
+
+dependencies {
+    "smokeTestCompileOnly"(project(":core"))
+    "smokeTestCompileOnly"(project(":common"))
+}
+
 neoForge {
     version = BuildConfig.NEOFORGE_VERSION
     accessTransformers.from(project(":common").file("src/main/resources/META-INF/accesstransformer.cfg"))
+    addModdingDependenciesTo(smokeTest)
+
+    val terrasketch = mods.create("terrasketch") {
+        sourceSet(sourceSets.main.get())
+        sourceSet(project(":core").sourceSets.main.get())
+        sourceSet(project(":common").sourceSets.main.get())
+    }
+    val terrasketchSmokeTest = mods.create("terrasketch_smoketest") {
+        sourceSet(smokeTest)
+    }
 
     runs {
         create("client") {
             client()
+            loadedMods = setOf(terrasketch)
         }
-    }
 
-    mods {
-        create("terrasketch") {
-            sourceSet(sourceSets.main.get())
-            sourceSet(project(":core").sourceSets.main.get())
-            sourceSet(project(":common").sourceSets.main.get())
+        create("smokeTest") {
+            client()
+            sourceSet = smokeTest
+            loadedMods = setOf(terrasketch, terrasketchSmokeTest)
+            gameDirectory = layout.projectDirectory.dir("run/smoketest")
         }
     }
 }

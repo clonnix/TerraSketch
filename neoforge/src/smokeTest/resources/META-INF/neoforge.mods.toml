@@ -1,0 +1,9 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "All Rights Reserved"
+
+[[mods]]
+modId = "terrasketch_smoketest"
+version = "1"
+displayName = "TerraSketch Smoke Test"
+description = "Plays through the mod by itself. Never part of the released file."
