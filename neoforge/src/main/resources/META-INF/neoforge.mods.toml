@@ -1,0 +1,26 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "All Rights Reserved"
+
+[[mods]]
+modId = "terrasketch"
+version = "${version}"
+displayName = "TerraSketch"
+authors = "clonnix"
+description = '''
+See the world before you create it. A map and a 3D view for vanilla and modded terrain.
+'''
+
+[[dependencies.terrasketch]]
+modId = "minecraft"
+type = "required"
+versionRange = "[${minecraft}]"
+ordering = "NONE"
+side = "CLIENT"
+
+[[dependencies.terrasketch]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1.1,)"
+ordering = "NONE"
+side = "CLIENT"
