@@ -55,6 +55,7 @@ public final class SmokeTest {
     private final Minecraft minecraft = Minecraft.getInstance();
     private WorldCreationContext context;
     private CompletableFuture<Match> comparison;
+    private Screen lastScreen;
     private int step;
     private int wait;
 
@@ -69,6 +70,14 @@ public final class SmokeTest {
         }
 
         try {
+            Screen screen = this.minecraft.screen;
+            boolean changed = screen != this.lastScreen;
+            this.lastScreen = screen;
+
+            if (changed) {
+                LOGGER.info("SMOKE TEST: now on {}", screen == null ? "no screen" : screen.getClass().getSimpleName());
+            }
+
             this.run();
         } catch (Throwable error) {
             LOGGER.error("SMOKE TEST FAILED at step {}", this.step, error);

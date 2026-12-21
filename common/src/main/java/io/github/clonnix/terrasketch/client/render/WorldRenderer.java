@@ -18,6 +18,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.world.level.ChunkPos;
 import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL11;
 
 /**
  * Draws the world into a picture of its own: real chunks around the eye and simplified terrain behind them. The
@@ -28,6 +29,8 @@ public final class WorldRenderer implements AutoCloseable {
     private static final float FIELD_OF_VIEW = (float) Math.toRadians(70.0);
     private static final int SKY = 0x78A7FF;
     private static final int HORIZON = 0xC0D8FF;
+    /** Seen below the horizon through water, where the sea is too deep or too far away to see its ground. */
+    private static final int DEEP = 0x0A1A3C;
     private static final int CHUNK_UPLOADS_PER_FRAME = 4;
 
     private final DistantTerrain distant = new DistantTerrain();
@@ -120,7 +123,7 @@ public final class WorldRenderer implements AutoCloseable {
 
         RenderSystem.backupProjectionMatrix();
         RenderSystem.setProjectionMatrix(projection, VertexSorting.DISTANCE_TO_ORIGIN);
-        this.target.setClearColor(red(HORIZON), green(HORIZON), blue(HORIZON), 1.0F);
+        this.target.setClearColor(red(DEEP), green(DEEP), blue(DEEP), 1.0F);
         this.target.clear(Minecraft.ON_OSX);
         this.target.bindWrite(true);
 
@@ -136,6 +139,12 @@ public final class WorldRenderer implements AutoCloseable {
         RenderSystem.setShaderFogEnd((float) VIEW_DISTANCE);
         this.distant.draw(camera, view, projection, this.mask);
         this.near.draw(camera, view, projection);
+
+        // Some blocks leave holes in the alpha channel, and the menu must not shine through those.
+        RenderSystem.colorMask(false, false, false, true);
+        RenderSystem.clearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        RenderSystem.clear(GL11.GL_COLOR_BUFFER_BIT, Minecraft.ON_OSX);
+        RenderSystem.colorMask(true, true, true, true);
 
         // The menu is drawn without any fog.
         RenderSystem.setShaderFogStart(Float.MAX_VALUE);
@@ -160,6 +169,10 @@ public final class WorldRenderer implements AutoCloseable {
             float z1 = (float) Math.sin(i * Math.TAU / sides) * 100.0F;
             float x2 = (float) Math.cos((i + 1) * Math.TAU / sides) * 100.0F;
             float z2 = (float) Math.sin((i + 1) * Math.TAU / sides) * 100.0F;
+            builder.addVertex(view, x1, 0.0F, z1).setColor(0xFF000000 | HORIZON);
+            builder.addVertex(view, x2, 0.0F, z2).setColor(0xFF000000 | HORIZON);
+            builder.addVertex(view, x2, -3.0F, z2).setColor(0xFF000000 | DEEP);
+            builder.addVertex(view, x1, -3.0F, z1).setColor(0xFF000000 | DEEP);
             builder.addVertex(view, x1, 0.0F, z1).setColor(0xFF000000 | HORIZON);
             builder.addVertex(view, x2, 0.0F, z2).setColor(0xFF000000 | HORIZON);
             builder.addVertex(view, x2, 45.0F, z2).setColor(0xFF000000 | SKY);

@@ -104,14 +104,24 @@ public final class TileMesher {
 
         Ground ground = Surface.ground(surface);
 
-        if (ground == Ground.STONE || ground == Ground.TERRACOTTA || ground == Ground.WATER) {
+        if (ground == Ground.WATER) {
+            this.sink.face(side, this.texture(surface), this.tint(surface), minX, bottom, minZ, maxX, top - 1 + WATER_SURFACE, maxZ);
+            return;
+        }
+
+        if (ground == Ground.STONE || ground == Ground.TERRACOTTA) {
             this.sink.face(side, this.texture(surface), this.tint(surface), minX, bottom, minZ, maxX, top, maxZ);
             return;
         }
 
         int earth = Math.max(bottom, top - Math.max(EARTH, this.cell));
 
-        if (this.cell >= COARSE || ground == Ground.SAND) {
+        if (ground == Ground.GRASS && this.cell >= COARSE && !this.isCanopy(surface)) {
+            this.sink.face(side, Texture.GRASS_TOP, earthy(Surface.tint(surface)), minX, earth, minZ, maxX, top, maxZ);
+        } else if (ground == Ground.GRASS && this.cell > 1 && this.cell < COARSE) {
+            // A large step stands for a slope of small ones, and those have grass on every block.
+            this.sink.face(side, Texture.GRASS_SIDE, WHITE, minX, earth, minZ, maxX, top, maxZ);
+        } else if (this.cell > 1 || ground == Ground.SAND) {
             this.sink.face(side, this.texture(surface), this.tint(surface), minX, earth, minZ, maxX, top, maxZ);
         } else {
             Texture first = ground == Ground.GRASS ? Texture.GRASS_SIDE : Texture.SNOW;
@@ -164,6 +174,14 @@ public final class TileMesher {
                 this.sink.face(side, texture, tint, minX, next, minZ, maxX, top, maxZ);
             }
         }
+    }
+
+    /** The color of a slope where grass and the earth below it are too small to tell apart. */
+    private static int earthy(int tint) {
+        int red = ((tint >> 16 & 0xFF) * 3 + 0xE8) / 4;
+        int green = ((tint >> 8 & 0xFF) * 3 + 0xA6) / 4;
+        int blue = ((tint & 0xFF) * 3 + 0x74) / 4;
+        return red << 16 | green << 8 | blue;
     }
 
     private long surface(int column, int row) {

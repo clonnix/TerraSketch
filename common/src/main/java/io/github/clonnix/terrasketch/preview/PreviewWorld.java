@@ -2,6 +2,7 @@ package io.github.clonnix.terrasketch.preview;
 
 import io.github.clonnix.terrasketch.TerraSketch;
 import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
+import net.minecraft.Util;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
@@ -46,6 +47,7 @@ public final class PreviewWorld implements AutoCloseable {
     private final Queue<BuiltChunk> built = new ConcurrentLinkedQueue<>();
     private final Consumer<ChunkPos> onRemoved;
 
+    private final long openedAt = Util.getMillis();
     private PreviewServer server;
     private ServerLevel level;
     private int generating;
@@ -157,6 +159,7 @@ public final class PreviewWorld implements AutoCloseable {
         if (this.server != null && this.level == null && !this.failed) {
             if (this.server.isStarted()) {
                 this.level = this.server.overworld();
+                TerraSketch.LOGGER.info("The preview world started in {} ms", Util.getMillis() - this.openedAt);
             } else if (this.server.hasEnded()) {
                 this.fail(new IllegalStateException("The preview world did not start"));
             }

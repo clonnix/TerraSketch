@@ -11,7 +11,7 @@ import net.minecraft.world.level.biome.Biome;
 final class BiomeSurfaces {
     private static final String[] SANDY = {"desert", "dune", "beach", "sand"};
     private static final String[] STONY = {"stony", "stone", "rock", "gravel", "basalt", "volcan"};
-    private static final String[] WOODED = {"forest", "wood", "taiga", "jungle", "grove", "orchard", "pine", "redwood"};
+    private static final String[] WOODED = {"forest", "wood", "taiga", "jungle", "grove", "orchard", "pine", "redwood", "swamp", "mangrove", "bayou"};
     private static final String[] CONIFERS = {"taiga", "pine", "spruce", "conifer", "redwood", "grove", "boreal", "fir"};
 
     private BiomeSurfaces() {

@@ -18,9 +18,13 @@ final class TestPack {
 
     static void write(CreateWorldScreen screen) throws IOException {
         Path folder = screen.getDataPackSelectionSettings(screen.getUiState().getSettings().dataConfiguration()).getFirst().resolve(NAME);
-        Path offset = folder.resolve("data/minecraft/worldgen/density_function/overworld/offset.json");
-        Files.createDirectories(offset.getParent());
-        Files.writeString(offset, "0.25");
+
+        for (String type : new String[]{"overworld", "overworld_large_biomes"}) {
+            Path offset = folder.resolve("data/minecraft/worldgen/density_function/" + type + "/offset.json");
+            Files.createDirectories(offset.getParent());
+            Files.writeString(offset, "0.5");
+        }
+
         Files.writeString(folder.resolve("pack.mcmeta"), "{\"pack\": {\"pack_format\": 48, \"description\": \"TerraSketch test\"}}");
     }
 
@@ -34,7 +38,7 @@ final class TestPack {
         for (int i = 0; i < 64; i++) {
             int height = sampler.exact(i * 1009, i * -733);
 
-            if (height < 80) {
+            if (height < 90) {
                 throw new IllegalStateException("The data pack does nothing, the ground is at " + height);
             }
         }
