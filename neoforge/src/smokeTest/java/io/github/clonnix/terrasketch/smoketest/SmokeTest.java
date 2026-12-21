@@ -415,22 +415,14 @@ public final class SmokeTest {
                 LOGGER.info("SMOKE TEST: the drawing says {}, natural rough {}, next to it {} {}", field.at(x, z),
                         before.approximate(x, z, natural.cellHeight()), field.at(x + 4, z), field.at(x - 4, z));
 
-                if (needles <= 2) {
-                    var bentSampler = bent.openSampler();
-                    var naturalSampler = natural.openSampler();
-                    int shift = field.shift(x, z);
-                    StringBuilder line = new StringBuilder();
-
-                    for (int y = height - 40; y <= height + 2; y += 2) {
-                        line.append(String.format(" %d:%.2f/%.2f", y, bentSampler.density(x, y, z), naturalSampler.density(x, y - shift, z)));
-                    }
-
-                    LOGGER.info("SMOKE TEST: shift {}, bent/natural{}", shift, line);
-                }
-            }
         }
 
         LOGGER.info("SMOKE TEST: {} needles", needles);
+
+        // The edge of a river or a sea stack can look like one, but more than a few are a mistake.
+        if (needles > 4) {
+            throw new IllegalStateException("The drawing made " + needles + " needles");
+        }
     }
 
     private static void drag(Screen screen, double... points) {
