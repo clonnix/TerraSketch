@@ -105,7 +105,7 @@ class TileStoreTest {
     @Test
     void viewFillsTheGround() throws InterruptedException {
         try (TileStore store = new TileStore(new HillTerrain(), 2, this.errors::add)) {
-            Camera camera = new Camera(0.0, 180.0, 0.0, 0.4, 0.0);
+            Camera camera = new Camera(110.0, 200.0, 0.0, 0.0, 0.0);
             int revision;
 
             do {
