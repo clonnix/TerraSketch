@@ -44,7 +44,8 @@ public final class SmokeTest {
     private static final int FAR_CHUNK = 400;
     private static final int CHUNKS = 5;
     private static final double REQUIRED_MATCH = 0.95;
-    private static final double REQUIRED_MATCH_ON_LAND = 0.995;
+    /** Not everything, because structures such as villages change the ground around them. */
+    private static final double REQUIRED_MATCH_ON_LAND = 0.98;
 
     private final Minecraft minecraft = Minecraft.getInstance();
     private WorldCreationContext context;

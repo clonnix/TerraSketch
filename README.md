@@ -20,6 +20,18 @@ Press **TerraSketch** on the main menu or on the create world screen.
 
 **Use this seed** goes back to the create world screen with the seed filled in.
 
+## Works with
+
+Every build starts the real game with each of these, opens the map, creates the world and compares the two:
+vanilla, Terralith, Tectonic, Lithosphere, JJThunder To The Max, Biomes O' Plenty and C2ME.
+
+Known limits:
+
+- Biomes that are added through TerraBlender, like those of Biomes O' Plenty, do not have their own colors yet.
+- Trees, structures and caves are not shown.
+- The sea floor can be a few blocks off next to flooded caves.
+- Only the overworld is shown.
+
 ## Project layout
 
 | Folder | What is in it |
@@ -27,6 +39,7 @@ Press **TerraSketch** on the main menu or on the create world screen.
 | `core` | Terrain sampling, tiles and drawing. Plain Java without Minecraft, covered by unit tests. |
 | `common` | Reads Minecraft's generators and shows the screen. Works without a mod loader. |
 | `neoforge` | Connects `common` to NeoForge and builds the mod file. |
+| `neoforge/src/smokeTest` | Plays through the mod in the real game. Never part of the released file. |
 | `buildSrc` | Versions and build settings that all modules share. |
 
 ## Building
