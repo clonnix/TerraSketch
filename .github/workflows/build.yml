@@ -25,7 +25,8 @@ jobs:
         uses: gradle/actions/setup-gradle@v5
 
       - name: Build and test
-        run: ./gradlew build --continue
+        # Maven Central sometimes turns busy runners away for a minute, so a failed download gets a second try.
+        run: ./gradlew build --continue || (sleep 60 && ./gradlew build --continue)
 
       - name: Upload mod
         uses: actions/upload-artifact@v7
