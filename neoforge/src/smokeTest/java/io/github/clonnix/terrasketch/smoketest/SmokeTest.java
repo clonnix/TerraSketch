@@ -49,7 +49,7 @@ public final class SmokeTest {
     private static final double REQUIRED_MATCH = 0.95;
     /** Not everything, because structures such as villages change the ground around them. */
     private static final double REQUIRED_MATCH_ON_LAND = 0.98;
-    private static final int LEAVE = 9;
+    private static final int LEAVE = 12;
     private static final boolean CUSTOM_SETTINGS = Boolean.parseBoolean(System.getenv("SMOKE_TEST_CUSTOM_SETTINGS"));
 
     private final Minecraft minecraft = Minecraft.getInstance();
@@ -142,25 +142,41 @@ public final class SmokeTest {
                 }
             }
             case 6 -> {
-                // Large biomes come after superflat.
                 press(screen, "terrasketch.button.type");
+                press(screen, "selectWorld.customizeType");
+                this.next(5);
+            }
+            case 7 -> {
+                // The superflat screen, which the game made.
+                press(screen, "gui.done");
+                this.next(20);
+            }
+            case 8 -> {
+                if (screen instanceof TerraSketchScreen && isFinished(screen)) {
+                    this.save("4-superflat");
+                    this.checkRealChunks(screen);
+                    this.next(0);
+                }
+            }
+            case 9 -> {
+                // Large biomes come after superflat.
                 press(screen, "terrasketch.button.type");
                 TestPack.write(((CreateWorldScreen) read(screen, "parent")));
                 press(screen, "selectWorld.dataPacks");
                 this.next(20);
             }
-            case 7 -> {
+            case 10 -> {
                 if (screen instanceof PackSelectionScreen) {
                     TestPack.select((PackSelectionModel) read(screen, "model"));
                     screen.onClose();
                     this.next(20);
                 }
             }
-            case 8 -> {
+            case 11 -> {
                 if (screen instanceof ConfirmScreen) {
                     pressFirst(screen);
                 } else if (screen instanceof TerraSketchScreen && isFinished(screen)) {
-                    this.save("4-custom");
+                    this.save("5-custom");
                     this.checkRealChunks(screen);
                     TestPack.check(store(screen));
                     this.next(0);
@@ -182,7 +198,7 @@ public final class SmokeTest {
                 }
 
                 this.context = ((CreateWorldScreen) screen).getUiState().getSettings();
-                this.save("5-create-world");
+                this.save("6-create-world");
                 press(screen, "selectWorld.create");
                 this.next(20);
             }

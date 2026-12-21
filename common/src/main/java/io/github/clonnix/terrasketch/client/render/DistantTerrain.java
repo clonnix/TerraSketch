@@ -49,7 +49,7 @@ final class DistantTerrain implements DetailSelector.Source, AutoCloseable {
     private static final int UPLOADS_PER_FRAME = 6;
     private static final int BUFFER_SIZE = 1 << 20;
     /** Water in the game is see-through and darker than its texture because of that. */
-    private static final float WATER_LIGHT = 0.78F;
+    private static final float WATER_LIGHT = 0.92F;
 
     private final Sprites sprites = new Sprites();
     private final ShaderInstance shader;

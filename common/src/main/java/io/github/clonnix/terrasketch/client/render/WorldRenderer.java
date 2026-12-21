@@ -30,7 +30,7 @@ public final class WorldRenderer implements AutoCloseable {
     private static final int SKY = 0x78A7FF;
     private static final int HORIZON = 0xC0D8FF;
     /** Seen below the horizon through water, where the sea is too deep or too far away to see its ground. */
-    private static final int DEEP = 0x0A1A3C;
+    private static final int DEEP = 0x080E1E;
     private static final int CHUNK_UPLOADS_PER_FRAME = 4;
 
     private final DistantTerrain distant = new DistantTerrain();
@@ -128,7 +128,7 @@ public final class WorldRenderer implements AutoCloseable {
         this.target.bindWrite(true);
 
         RenderSystem.disableBlend();
-        this.drawSky(view);
+        this.drawSky(view, camera);
 
         RenderSystem.enableDepthTest();
         RenderSystem.depthMask(true);
@@ -155,7 +155,9 @@ public final class WorldRenderer implements AutoCloseable {
     }
 
     /** Pale at the horizon and blue above, like in the game. */
-    private void drawSky(Matrix4f view) {
+    private void drawSky(Matrix4f view, Camera camera) {
+        // Terrain ends a little below the horizon when the eye is high up, and the haze has to reach that far.
+        float end = (float) (-Math.max(0.0, camera.y() + 64.0) / VIEW_DISTANCE * 100.0) - 0.5F;
         RenderSystem.disableDepthTest();
         RenderSystem.disableCull();
         RenderSystem.setShader(GameRenderer::getPositionColorShader);
@@ -171,8 +173,12 @@ public final class WorldRenderer implements AutoCloseable {
             float z2 = (float) Math.sin((i + 1) * Math.TAU / sides) * 100.0F;
             builder.addVertex(view, x1, 0.0F, z1).setColor(0xFF000000 | HORIZON);
             builder.addVertex(view, x2, 0.0F, z2).setColor(0xFF000000 | HORIZON);
-            builder.addVertex(view, x2, -3.0F, z2).setColor(0xFF000000 | DEEP);
-            builder.addVertex(view, x1, -3.0F, z1).setColor(0xFF000000 | DEEP);
+            builder.addVertex(view, x2, end, z2).setColor(0xFF000000 | HORIZON);
+            builder.addVertex(view, x1, end, z1).setColor(0xFF000000 | HORIZON);
+            builder.addVertex(view, x1, end, z1).setColor(0xFF000000 | HORIZON);
+            builder.addVertex(view, x2, end, z2).setColor(0xFF000000 | HORIZON);
+            builder.addVertex(view, x2, end - 2.0F, z2).setColor(0xFF000000 | DEEP);
+            builder.addVertex(view, x1, end - 2.0F, z1).setColor(0xFF000000 | DEEP);
             builder.addVertex(view, x1, 0.0F, z1).setColor(0xFF000000 | HORIZON);
             builder.addVertex(view, x2, 0.0F, z2).setColor(0xFF000000 | HORIZON);
             builder.addVertex(view, x2, 45.0F, z2).setColor(0xFF000000 | SKY);

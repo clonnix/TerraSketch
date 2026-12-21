@@ -60,6 +60,10 @@ jobs:
             mods: biomes-o-plenty
           - name: c2me
             mods: c2me-neoforge
+          - name: mod-pack
+            mods: >-
+              terralith tectonic biomes-o-plenty regions-unexplored incendium nullscape c2me-neoforge
+              when-dungeons-arise towns-and-towers structory dungeons-and-taverns
 
     steps:
       - name: Checkout sources
