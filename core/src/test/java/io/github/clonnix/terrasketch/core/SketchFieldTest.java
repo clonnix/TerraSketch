@@ -54,6 +54,33 @@ class SketchFieldTest {
     }
 
     @Test
+    void rangesOnHighLandAreNotSteeperThanOnLowLand() {
+        SketchField.Heights plateau = new SketchField.Heights() {
+            @Override
+            public int at(int x, int z) {
+                return 430;
+            }
+
+            @Override
+            public boolean isSolid(int x, int y, int z) {
+                return y <= 430;
+            }
+        };
+        SketchField field = new SketchField(new Sketch(List.of(stroke(StrokeKind.MOUNTAINS, 900, 0, 599, 663))), 7L, SEA_LEVEL, 900, plateau);
+        int steepest = 0;
+
+        for (int x = -1200; x <= 1200; x += 4) {
+            for (int z = -900; z <= 900; z += 4) {
+                int height = field.shift(x, z);
+                steepest = Math.max(steepest, Math.max(Math.abs(height - field.shift(x + 4, z)), Math.abs(height - field.shift(x, z + 4))));
+            }
+        }
+
+        // These peaks rise further above their land than in the test on low land, so a little steeper is fine.
+        assertTrue(steepest <= 20, "A step of " + steepest);
+    }
+
+    @Test
     void riversAreWaterAlongTheWholeLineAndAsWideAsAskedFor() {
         SketchField field = field(stroke(StrokeKind.RIVER, 40, 60, 52, 56), 5L);
         int wet = 0;

@@ -227,7 +227,9 @@ public final class SketchField {
         double size = Math.clamp(width * 0.5, 50.0, 260.0);
         double ridge = Noise.ridges(this.seed + part.salt + 3, px / size, pz / size, layers(size));
         double[] result = part.numbers();
-        part.range.at(px, pz, this.seaLevel, ridge, result);
+        // Slopes start at the land around them, so a range on a high plateau is not as steep as one rising from the sea.
+        double foot = Math.clamp(state.height, this.seaLevel, Math.max(this.seaLevel, shape.low() - 40.0));
+        part.range.at(px, pz, foot, ridge, result);
         double inside = result[1];
 
         if (inside <= 0.0) {
@@ -235,7 +237,7 @@ public final class SketchField {
         }
 
         state.changed = true;
-        double mountain = this.seaLevel + result[0];
+        double mountain = foot + result[0];
         double base = state.height < this.seaLevel
                 ? Noise.lerp(state.height, this.seaLevel + 2.0, Noise.smooth(0.05, 0.35, inside))
                 : state.height;
