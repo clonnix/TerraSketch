@@ -10,6 +10,9 @@ import net.minecraft.world.level.levelgen.DensityFunctions;
  * shape of the ground, which would be lost if the terrain was replaced.
  */
 final class ShiftedDensity implements DensityFunction {
+    private static final int ABOVE_GROUND = 2;
+    private static final double AIR = -0.1;
+
     private final DensityFunction natural;
     private final SketchField field;
 
@@ -27,8 +30,18 @@ final class ShiftedDensity implements DensityFunction {
 
     @Override
     public double compute(FunctionContext context) {
-        int shift = this.field.shift(context.blockX(), context.blockZ());
-        return this.natural.compute(shift == 0 ? context : shifted(context, shift));
+        SketchField.Column column = this.field.at(context.blockX(), context.blockZ());
+        int shift = column == null ? 0 : column.height() - column.natural();
+
+        if (shift == 0) {
+            return this.natural.compute(context);
+        }
+
+        double density = this.natural.compute(shifted(context, shift));
+
+        // Under water the game's numbers are barely below zero, and reading them a little off makes floating blocks.
+        // Everything above the ground stays air, as it was.
+        return context.blockY() - shift > column.natural() + ABOVE_GROUND ? Math.min(density, AIR) : density;
     }
 
     @Override
