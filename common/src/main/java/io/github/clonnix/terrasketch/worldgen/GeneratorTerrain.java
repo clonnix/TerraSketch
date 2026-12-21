@@ -123,18 +123,30 @@ public final class GeneratorTerrain implements Terrain {
     }
 
     private SketchField.Heights heights() {
-        Queue<HeightSampler> samplers = new ConcurrentLinkedQueue<>();
+        Queue<TerrainSampler> samplers = new ConcurrentLinkedQueue<>();
 
-        return (x, z) -> {
-            HeightSampler sampler = samplers.poll();
-
-            if (sampler == null) {
-                sampler = new HeightSampler(this, this.openSampler());
+        return new SketchField.Heights() {
+            @Override
+            public int at(int x, int z) {
+                TerrainSampler sampler = this.take();
+                int height = new HeightSampler(GeneratorTerrain.this, sampler).approximate(x, z, GeneratorTerrain.this.cellHeight);
+                samplers.add(sampler);
+                return height;
             }
 
-            int height = sampler.approximate(x, z, this.cellHeight);
-            samplers.add(sampler);
-            return height;
+            @Override
+            public boolean isSolid(int x, int y, int z) {
+                TerrainSampler sampler = this.take();
+                boolean solid = sampler.density(x, y, z) > 0.0;
+                samplers.add(sampler);
+                return solid;
+            }
+
+            /** Samplers belong to one thread at a time, so threads borrow them. */
+            private TerrainSampler take() {
+                TerrainSampler sampler = samplers.poll();
+                return sampler == null ? GeneratorTerrain.this.openSampler() : sampler;
+            }
         };
     }
 

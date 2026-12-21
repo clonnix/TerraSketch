@@ -72,8 +72,7 @@ class SketchFieldTest {
 
     @Test
     void holesInTheGroundDoNotBecomeNeedles() {
-        SketchField.Heights withHoles = (x, z) -> Math.floorMod(x, 48) == 0 && Math.floorMod(z, 48) == 0 ? -40 : GROUND;
-        SketchField field = new SketchField(new Sketch(List.of(stroke(StrokeKind.HILLS, 900, 100, 90, 100))), 3L, SEA_LEVEL, 300, withHoles);
+        SketchField field = new SketchField(new Sketch(List.of(stroke(StrokeKind.HILLS, 900, 100, 90, 100))), 3L, SEA_LEVEL, 300, ground(48));
 
         for (int x = -400; x <= 400; x += 4) {
             assertTrue(field.shift(x, 0) <= 100 - GROUND, "The ground goes up too far at " + x);
@@ -96,8 +95,23 @@ class SketchFieldTest {
         }
     }
 
+    /** Flat ground, with a deep hole in every square of the given size unless that is zero. */
+    private static SketchField.Heights ground(int holes) {
+        return new SketchField.Heights() {
+            @Override
+            public int at(int x, int z) {
+                return holes > 0 && Math.floorMod(x, holes) == 0 && Math.floorMod(z, holes) == 0 ? -40 : GROUND;
+            }
+
+            @Override
+            public boolean isSolid(int x, int y, int z) {
+                return y <= this.at(x, z);
+            }
+        };
+    }
+
     private static SketchField field(Stroke stroke, long seed) {
-        return new SketchField(new Sketch(List.of(stroke)), seed, SEA_LEVEL, 300, (x, z) -> GROUND);
+        return new SketchField(new Sketch(List.of(stroke)), seed, SEA_LEVEL, 300, ground(0));
     }
 
     private static Stroke stroke(StrokeKind kind, double width, double edge, int low, int high) {

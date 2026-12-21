@@ -213,6 +213,7 @@ public final class SmokeTest {
             case DRAW + 1 -> {
                 if (isFinished(screen)) {
                     this.save("4-drawing");
+                    this.checkNeedles(screen);
                     this.checkRealChunks(screen);
                     press(screen, "terrasketch.button.search");
                     this.next(20 * 20);
@@ -387,6 +388,33 @@ public final class SmokeTest {
         if (chunks < 40) {
             throw new IllegalStateException("There are only " + chunks + " real chunks");
         }
+    }
+
+    /** Looks for thin towers that are in the drawn terrain but not in the natural one. */
+    private void checkNeedles(Screen screen) throws ReflectiveOperationException {
+        WorldCreationContext settings = ((CreateWorldScreen) read(screen, "parent")).getUiState().getSettings();
+        GeneratorTerrain natural = GeneratorTerrain.open(settings, LevelStem.OVERWORLD, SEED);
+        Sketch drawn = (Sketch) call(read(screen, "editor"), "sketch");
+        GeneratorTerrain bent = natural.withSketch(drawn);
+        HeightSampler before = new HeightSampler(natural, natural.openSampler());
+        HeightSampler after = new HeightSampler(bent, bent.openSampler());
+        Stroke.Point start = drawn.strokes().getFirst().points().getFirst();
+        int needles = 0;
+
+        for (int i = 0; i < 300 * 200; i++) {
+            int x = (int) start.x() / 4 * 4 + i % 300 * 4;
+            int z = (int) start.z() / 4 * 4 - 400 + i / 300 * 4;
+            int height = after.exact(x, z);
+
+            if (height > after.exact(x - 12, z) + 25 && height > after.exact(x + 12, z) + 25 && height > after.exact(x, z - 12) + 25
+                    && height > after.exact(x, z + 12) + 25 && ++needles <= 12) {
+                LOGGER.info("SMOKE TEST: needle at {} {}: {} was {}, around it {} {} {} {}, was {} {} {} {}", x, z, height, before.exact(x, z),
+                        after.exact(x - 4, z), after.exact(x + 4, z), after.exact(x, z - 4), after.exact(x, z + 4),
+                        before.exact(x - 4, z), before.exact(x + 4, z), before.exact(x, z - 4), before.exact(x, z + 4));
+            }
+        }
+
+        LOGGER.info("SMOKE TEST: {} needles", needles);
     }
 
     private static void drag(Screen screen, double... points) {

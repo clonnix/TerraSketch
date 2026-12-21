@@ -13,6 +13,8 @@ public final class SketchField {
     /** Terrain is generated with corners every four blocks, so there is nothing to know in between. */
     private static final int GRID = 4;
     private static final int CACHE = 1 << 12;
+    /** Ground that is this much higher on most sides makes a place a hole. */
+    private static final int HOLE = 12;
     /** Mountains only change the biome where they are clearly mountains. */
     private static final double SLOPE = 0.12;
 
@@ -100,13 +102,25 @@ public final class SketchField {
     }
 
     /**
-     * The middle one of five heights close together. Without this, a single hole in the ground would be taken for the
+     * The height of the ground, or what it is around a hole. Without this, the bottom of a hole would be taken for the
      * surface, and everything above it would be pushed up into a needle.
      */
     private int typicalHeight(int x, int z) {
         Cache cache = this.caches.get();
+        int height = this.naturalHeight(cache, x, z);
+        int walls = 0;
+
+        for (int i = 0; i < 4; i++) {
+            int side = (i & 1) * 2 - 1;
+            walls += this.natural.isSolid(i < 2 ? x + side * GRID : x, height + HOLE, i < 2 ? z : z + side * GRID) ? 1 : 0;
+        }
+
+        if (walls < 3) {
+            return height;
+        }
+
         int[] around = cache.around;
-        around[0] = this.naturalHeight(cache, x, z);
+        around[0] = height;
         around[1] = this.naturalHeight(cache, x - GRID, z);
         around[2] = this.naturalHeight(cache, x + GRID, z);
         around[3] = this.naturalHeight(cache, x, z - GRID);
@@ -272,10 +286,12 @@ public final class SketchField {
         }
     }
 
-    /** The natural height of the ground at any place. Must be safe to call from any thread. */
-    @FunctionalInterface
+    /** The natural ground. Must be safe to read from any thread. */
     public interface Heights {
+        /** The highest solid block. */
         int at(int blockX, int blockZ);
+
+        boolean isSolid(int blockX, int blockY, int blockZ);
     }
 
     /**
