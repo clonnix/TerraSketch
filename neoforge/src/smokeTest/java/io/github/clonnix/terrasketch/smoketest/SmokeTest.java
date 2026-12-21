@@ -24,6 +24,7 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
@@ -47,8 +48,8 @@ public final class SmokeTest {
     private static final int FAR_CHUNK = 400;
     private static final int CHUNKS = 5;
     private static final double REQUIRED_MATCH = 0.95;
-    /** Not everything, because structures such as villages change the ground around them. */
-    private static final double REQUIRED_MATCH_ON_LAND = 0.98;
+    /** Only counts land that no structure such as a village changed. */
+    private static final double REQUIRED_MATCH_ON_LAND = 0.99;
     private static final int LEAVE = 12;
     private static final boolean CUSTOM_SETTINGS = Boolean.parseBoolean(System.getenv("SMOKE_TEST_CUSTOM_SETTINGS"));
 
@@ -245,12 +246,15 @@ public final class SmokeTest {
         int land = 0;
         int sameLand = 0;
         int higher = 0;
+        int changed = 0;
 
         for (int i = 0; i < CHUNKS * CHUNKS; i++) {
             // Spread out, and stopped before trees and caves are added.
             int chunkX = FAR_CHUNK + (i % CHUNKS) * 37;
             int chunkZ = -FAR_CHUNK + (i / CHUNKS) * 41;
             ChunkAccess chunk = level.getChunk(chunkX, chunkZ, ChunkStatus.NOISE);
+            boolean structures = isChangedByStructures(chunk);
+            changed += structures ? 1 : 0;
 
             for (int column = 0; column < 256; column++) {
                 int height = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, column & 15, column >> 4);
@@ -261,16 +265,21 @@ public final class SmokeTest {
                 largest = Math.max(largest, Math.abs(height - expected));
                 total++;
 
-                if (Math.max(height, expected) >= terrain.seaLevel()) {
+                if (!structures && Math.max(height, expected) >= terrain.seaLevel()) {
                     land++;
                     sameLand += equal ? 1 : 0;
                 }
             }
         }
 
-        LOGGER.info("SMOKE TEST: {} of {} columns are exactly right, on land {} of {}. The largest difference is {} blocks, the world is higher in {} columns",
-                same, total, sameLand, land, largest, higher);
+        LOGGER.info("SMOKE TEST: {} of {} columns are exactly right, on land {} of {}. The largest difference is {} blocks, the world is higher in {} columns. Structures changed the ground in {} chunks, which do not count as land",
+                same, total, sameLand, land, largest, higher, changed);
         return new Match((double) same / total, land == 0 ? 1.0 : (double) sameLand / land);
+    }
+
+    private static boolean isChangedByStructures(ChunkAccess chunk) {
+        return chunk.getAllReferences().entrySet().stream().anyMatch(entry ->
+                !entry.getValue().isEmpty() && entry.getKey().terrainAdaptation() != TerrainAdjustment.NONE);
     }
 
     /** The part of the columns where the map and the generated blocks have exactly the same height. */

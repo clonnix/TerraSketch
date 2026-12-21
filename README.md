@@ -39,6 +39,7 @@ Known limits:
 - Biomes that are added through TerraBlender, like those of Biomes O' Plenty, do not have their own colors yet.
 - Trees far away are not at their exact places, and structures and caves far away are not shown.
 - Chests, beds, signs and other blocks with special models are left out, and so are animals and monsters.
+- The ground is not adjusted for villages and other structures until you are close to them.
 - The sea floor can be a few blocks off next to flooded caves.
 - Only the overworld is shown.
 
