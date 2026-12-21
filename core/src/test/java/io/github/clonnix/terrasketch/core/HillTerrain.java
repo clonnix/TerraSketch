@@ -40,7 +40,7 @@ final class HillTerrain implements Terrain {
 
             @Override
             public double density(int x, int y, int z) {
-                double hills = 80.0 + 60.0 * Math.sin(x / 70.0) * Math.cos(z / 90.0);
+                double hills = 140.0 + 60.0 * Math.sin(x / 70.0) * Math.cos(z / 90.0);
                 return hills - y + 9.0 * Math.sin(x / 9.0) * Math.sin(y / 11.0);
             }
 

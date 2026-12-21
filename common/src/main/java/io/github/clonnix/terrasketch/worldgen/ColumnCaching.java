@@ -16,7 +16,7 @@ import java.util.Map;
 final class ColumnCaching implements DensityFunction.Visitor {
     private final Map<DensityFunction, DensityFunction> replaced = new HashMap<>();
 
-    static DensityFunction apply(DensityFunction function) {
+    static DensityFunction forPoints(DensityFunction function) {
         return function.mapAll(new ColumnCaching());
     }
 

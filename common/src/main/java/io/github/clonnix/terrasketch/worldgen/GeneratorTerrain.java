@@ -89,7 +89,7 @@ public final class GeneratorTerrain implements Terrain {
 
     @Override
     public TerrainSampler openSampler() {
-        return new Sampler(this.noiseBased ? ColumnCaching.apply(this.random.router().finalDensity()) : null);
+        return new Sampler(this.noiseBased ? ColumnCaching.forPoints(this.random.router().finalDensity()) : null);
     }
 
     private final class Sampler implements TerrainSampler {
