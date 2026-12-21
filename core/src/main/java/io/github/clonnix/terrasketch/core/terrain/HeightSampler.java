@@ -2,6 +2,9 @@ package io.github.clonnix.terrasketch.core.terrain;
 
 /** Finds the highest solid block of a column. */
 public final class HeightSampler {
+    /** Caves only cut slightly below zero. Anything lower than this is open air, so the cell can be skipped. */
+    private static final double OPEN_AIR = -0.15;
+
     private final Terrain terrain;
     private final TerrainSampler sampler;
 
@@ -10,7 +13,7 @@ public final class HeightSampler {
         this.sampler = sampler;
     }
 
-    /** The exact height. Looks at every block of a cell unless the whole cell is air. */
+    /** The exact height. Looks at every block of a cell unless it is clearly open air. */
     public int exact(int x, int z) {
         if (!this.sampler.hasDensity()) {
             return this.sampler.surfaceHeight(x, z);
@@ -18,13 +21,12 @@ public final class HeightSampler {
 
         int cell = this.terrain.cellHeight();
         int top = Math.ceilDiv(this.terrain.maxY(), cell) * cell;
-        boolean solidAbove = this.sampler.density(x, top, z) > 0.0;
+        boolean airAbove = this.sampler.density(x, top, z) < OPEN_AIR;
 
         for (int bottom = top - cell; bottom + cell > this.terrain.minY(); bottom -= cell) {
-            boolean solidBelow = this.sampler.density(x, bottom, z) > 0.0;
+            boolean airBelow = this.sampler.density(x, bottom, z) < OPEN_AIR;
 
-            // Density runs in a straight line inside a cell, and caves can only take away from it.
-            if (solidAbove || solidBelow) {
+            if (!airAbove || !airBelow) {
                 for (int y = Math.min(bottom + cell, this.terrain.maxY()) - 1; y >= Math.max(bottom, this.terrain.minY()); y--) {
                     if (this.sampler.density(x, y, z) > 0.0) {
                         return y;
@@ -32,7 +34,7 @@ public final class HeightSampler {
                 }
             }
 
-            solidAbove = solidBelow;
+            airAbove = airBelow;
         }
 
         return this.terrain.minY() - 1;

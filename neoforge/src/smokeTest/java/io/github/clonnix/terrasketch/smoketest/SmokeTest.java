@@ -10,6 +10,7 @@ import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
@@ -42,7 +43,7 @@ public final class SmokeTest {
     private static final long SEED = 20261221L;
     private static final int FAR_CHUNK = 400;
     private static final int CHUNKS = 5;
-    private static final double REQUIRED_MATCH = 0.97;
+    private static final double REQUIRED_MATCH = 0.99;
 
     private final Minecraft minecraft = Minecraft.getInstance();
     private WorldCreationContext context;
@@ -126,6 +127,13 @@ public final class SmokeTest {
                 this.next(20);
             }
             case 6 -> {
+                if (screen instanceof ConfirmScreen) {
+                    // Terrain mods with a taller world make the game ask whether experimental settings are fine.
+                    ((AbstractButton) screen.children().stream().filter(AbstractButton.class::isInstance).findFirst().orElseThrow()).onPress();
+                    this.wait = 20;
+                    return;
+                }
+
                 if (this.minecraft.level != null && this.minecraft.player != null && this.minecraft.getSingleplayerServer() != null) {
                     ServerLevel level = this.minecraft.getSingleplayerServer().overworld();
                     this.comparison = this.minecraft.getSingleplayerServer().submit(() -> this.compare(level));

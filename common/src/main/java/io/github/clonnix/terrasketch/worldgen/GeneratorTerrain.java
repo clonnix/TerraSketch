@@ -1,5 +1,6 @@
 package io.github.clonnix.terrasketch.worldgen;
 
+import io.github.clonnix.terrasketch.TerraSketch;
 import io.github.clonnix.terrasketch.core.terrain.Terrain;
 import io.github.clonnix.terrasketch.core.terrain.TerrainSampler;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
@@ -27,27 +28,31 @@ public final class GeneratorTerrain implements Terrain {
     private final ChunkGenerator generator;
     private final RandomState random;
     private final LevelHeightAccessor bounds;
+    private final NoiseGeneratorSettings settings;
+    private final long seed;
     private final boolean noiseBased;
     private final int minY;
     private final int maxY;
     private final int cellWidth;
     private final int cellHeight;
+    private volatile boolean compiled;
 
     private GeneratorTerrain(ChunkGenerator generator, DimensionType type, RegistryAccess registries, long seed) {
         this.generator = generator;
         this.bounds = LevelHeightAccessor.create(type.minY(), type.height());
         this.noiseBased = generator instanceof NoiseBasedChunkGenerator;
 
-        NoiseGeneratorSettings settings = generator instanceof NoiseBasedChunkGenerator noise
+        this.seed = seed;
+        this.settings = generator instanceof NoiseBasedChunkGenerator noise
                 ? noise.generatorSettings().value()
                 : NoiseGeneratorSettings.dummy();
-        this.random = RandomState.create(settings, registries.lookupOrThrow(Registries.NOISE), seed);
+        this.random = RandomState.create(this.settings, registries.lookupOrThrow(Registries.NOISE), seed);
 
         if (this.noiseBased) {
-            this.minY = Math.max(type.minY(), settings.noiseSettings().minY());
-            this.maxY = Math.min(type.minY() + type.height(), settings.noiseSettings().minY() + settings.noiseSettings().height());
-            this.cellWidth = settings.noiseSettings().getCellWidth();
-            this.cellHeight = settings.noiseSettings().getCellHeight();
+            this.minY = Math.max(type.minY(), this.settings.noiseSettings().minY());
+            this.maxY = Math.min(type.minY() + type.height(), this.settings.noiseSettings().minY() + this.settings.noiseSettings().height());
+            this.cellWidth = this.settings.noiseSettings().getCellWidth();
+            this.cellHeight = this.settings.noiseSettings().getCellHeight();
         } else {
             this.minY = type.minY();
             this.maxY = type.minY() + type.height();
@@ -89,7 +94,21 @@ public final class GeneratorTerrain implements Terrain {
 
     @Override
     public TerrainSampler openSampler() {
-        return new Sampler(this.noiseBased ? PointReading.prepare(this.random.router().finalDensity(), this) : null);
+        return new Sampler(this.noiseBased ? this.finalDensity() : null);
+    }
+
+    private DensityFunction finalDensity() {
+        if (!this.compiled) {
+            try {
+                return PointReading.prepare(this.random.router().finalDensity(), this);
+            } catch (RuntimeException error) {
+                TerraSketch.LOGGER.info("Another mod compiled the terrain formulas, reading the original ones instead");
+                TerraSketch.LOGGER.debug("The compiled formulas failed with", error);
+                this.compiled = true;
+            }
+        }
+
+        return PointReading.prepare(NoiseWiring.finalDensity(this.settings, this.random, this.seed), this);
     }
 
     private final class Sampler implements TerrainSampler {
