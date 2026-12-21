@@ -30,12 +30,17 @@ final class Noise {
 
     /** Sharp crests that branch, from 0 to 1. Each finer layer is strongest on the crest of the one before. */
     static double ridges(int seed, double x, double z) {
+        return ridges(seed, x, z, 6);
+    }
+
+    /** @param layers how many ever finer layers; each one is about half as wide as the one before */
+    static double ridges(int seed, double x, double z, int layers) {
         double sum = 0.0;
         double strength = 0.5;
         double weight = 1.0;
         double frequency = 1.0;
 
-        for (int layer = 0; layer < 6; layer++) {
+        for (int layer = 0; layer < layers; layer++) {
             double crest = 1.0 - Math.abs(at(seed + layer * 1013, x * frequency, z * frequency));
             crest *= crest * weight;
             sum += crest * strength;

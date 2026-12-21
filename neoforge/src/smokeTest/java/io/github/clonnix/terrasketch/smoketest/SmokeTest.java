@@ -398,6 +398,7 @@ public final class SmokeTest {
         GeneratorTerrain bent = natural.withSketch(drawn);
         HeightSampler before = new HeightSampler(natural, natural.openSampler());
         HeightSampler after = new HeightSampler(bent, bent.openSampler());
+        var field = natural.fieldOf(drawn);
         Stroke.Point start = drawn.strokes().getFirst().points().getFirst();
         int needles = 0;
 
@@ -411,6 +412,8 @@ public final class SmokeTest {
                 LOGGER.info("SMOKE TEST: needle at {} {}: {} was {}, around it {} {} {} {}, was {} {} {} {}", x, z, height, before.exact(x, z),
                         after.exact(x - 4, z), after.exact(x + 4, z), after.exact(x, z - 4), after.exact(x, z + 4),
                         before.exact(x - 4, z), before.exact(x + 4, z), before.exact(x, z - 4), before.exact(x, z + 4));
+                LOGGER.info("SMOKE TEST: the drawing says {}, natural rough {}, next to it {} {}", field.at(x, z),
+                        before.approximate(x, z, natural.cellHeight()), field.at(x + 4, z), field.at(x - 4, z));
             }
         }
 

@@ -117,8 +117,13 @@ public final class GeneratorTerrain implements Terrain {
         }
     }
 
+    /** How a drawing changes this terrain. */
+    public SketchField fieldOf(Sketch sketch) {
+        return new SketchField(sketch, this.seed, this.seaLevel(), this.maxY - 16, this.heights());
+    }
+
     private void bend(RandomState target, Sketch sketch) {
-        SketchField field = new SketchField(sketch, this.seed, this.seaLevel(), this.maxY - 16, this.heights());
+        SketchField field = this.fieldOf(sketch);
         TerrainBending.apply(target, this.originalRouter(), this.settings, this.generator.getBiomeSource(), field);
     }
 

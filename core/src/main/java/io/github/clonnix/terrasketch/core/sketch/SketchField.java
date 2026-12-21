@@ -13,6 +13,7 @@ public final class SketchField {
     /** Terrain is generated with corners every four blocks, so there is nothing to know in between. */
     private static final int GRID = 4;
     private static final int CACHE = 1 << 12;
+    private static final double SMALLEST_RIDGE = 40.0;
     /** Ground that is this much higher on most sides makes a place a hole. */
     private static final int HOLE = 12;
     /** Mountains only change the biome where they are clearly mountains. */
@@ -224,7 +225,7 @@ public final class SketchField {
         double px = x + wander * Noise.at(this.seed + part.salt, x / 240.0, z / 240.0);
         double pz = z + wander * Noise.at(this.seed + part.salt + 1, x / 240.0, z / 240.0);
         double size = Math.clamp(width * 0.5, 50.0, 260.0);
-        double ridge = Noise.ridges(this.seed + part.salt + 3, px / size, pz / size);
+        double ridge = Noise.ridges(this.seed + part.salt + 3, px / size, pz / size, layers(size));
         double[] result = part.numbers();
         part.range.at(px, pz, this.seaLevel, ridge, result);
         double inside = result[1];
@@ -247,6 +248,11 @@ public final class SketchField {
         } else if (raised > this.seaLevel + 25.0) {
             state.mountain = Math.max(state.mountain, inside);
         }
+    }
+
+    /** As many layers of crests as fit without any of them being thinner than real ridges, which would make spikes. */
+    private static int layers(double size) {
+        return Math.clamp(1 + (int) (Math.log(size / SMALLEST_RIDGE) / Math.log(2.07)), 1, 6);
     }
 
     private void addArea(State state, Part part, int x, int z) {

@@ -36,6 +36,24 @@ class SketchFieldTest {
     }
 
     @Test
+    void mountainsHaveNoSpikes() {
+        for (int width : new int[]{200, 900, 3000}) {
+            SketchField field = field(stroke(StrokeKind.MOUNTAINS, width, 0, 140, 230), 7L);
+            int steepest = 0;
+
+            for (int x = -1200; x <= 1200; x += 4) {
+                for (int z = -width; z <= width; z += 4) {
+                    int height = field.shift(x, z);
+                    steepest = Math.max(steepest, Math.max(Math.abs(height - field.shift(x + 4, z)), Math.abs(height - field.shift(x, z + 4))));
+                }
+            }
+
+            // As steep as the steepest natural mountains, which go up about three blocks for every block.
+            assertTrue(steepest <= (width < 500 ? 28 : 14), width + " blocks wide has a step of " + steepest);
+        }
+    }
+
+    @Test
     void riversAreWaterAlongTheWholeLineAndAsWideAsAskedFor() {
         SketchField field = field(stroke(StrokeKind.RIVER, 40, 60, 52, 56), 5L);
         int wet = 0;
