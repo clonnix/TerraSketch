@@ -43,11 +43,12 @@ public final class SmokeTest {
     private static final long SEED = 20261221L;
     private static final int FAR_CHUNK = 400;
     private static final int CHUNKS = 5;
-    private static final double REQUIRED_MATCH = 0.99;
+    private static final double REQUIRED_MATCH = 0.95;
+    private static final double REQUIRED_MATCH_ON_LAND = 0.995;
 
     private final Minecraft minecraft = Minecraft.getInstance();
     private WorldCreationContext context;
-    private CompletableFuture<Double> comparison;
+    private CompletableFuture<Match> comparison;
     private int step;
     private int wait;
 
@@ -142,10 +143,10 @@ public final class SmokeTest {
             }
             case 7 -> {
                 if (this.comparison.isDone()) {
-                    double match = this.comparison.get();
+                    Match match = this.comparison.get();
 
-                    if (match < REQUIRED_MATCH) {
-                        throw new IllegalStateException("Only " + match + " of the map matches the world");
+                    if (match.all < REQUIRED_MATCH || match.land < REQUIRED_MATCH_ON_LAND) {
+                        throw new IllegalStateException("The map does not match the world: " + match);
                     }
 
                     LOGGER.info("SMOKE TEST PASSED");
@@ -156,13 +157,19 @@ public final class SmokeTest {
         }
     }
 
-    /** The part of all columns where the map and the generated blocks have exactly the same height. */
-    private double compare(ServerLevel level) {
+    /**
+     * Compares the map with generated chunks. Columns under water may differ a little: the game puts stone walls between
+     * the sea and flooded caves, and the map leaves those out because they cost a lot of time and cannot be seen.
+     */
+    private Match compare(ServerLevel level) {
         GeneratorTerrain terrain = GeneratorTerrain.open(this.context, LevelStem.OVERWORLD, SEED);
         HeightSampler sampler = new HeightSampler(terrain, terrain.openSampler());
         int same = 0;
         int total = 0;
         int largest = 0;
+        int land = 0;
+        int sameLand = 0;
+        int higher = 0;
 
         for (int i = 0; i < CHUNKS * CHUNKS; i++) {
             // Spread out, and stopped before trees and caves are added.
@@ -172,15 +179,27 @@ public final class SmokeTest {
 
             for (int column = 0; column < 256; column++) {
                 int height = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, column & 15, column >> 4);
-                int difference = Math.abs(height - sampler.exact((chunkX << 4) + (column & 15), (chunkZ << 4) + (column >> 4)));
-                same += difference == 0 ? 1 : 0;
-                largest = Math.max(largest, difference);
+                int expected = sampler.exact((chunkX << 4) + (column & 15), (chunkZ << 4) + (column >> 4));
+                boolean equal = height == expected;
+                same += equal ? 1 : 0;
+                higher += height > expected ? 1 : 0;
+                largest = Math.max(largest, Math.abs(height - expected));
                 total++;
+
+                if (Math.max(height, expected) >= terrain.seaLevel()) {
+                    land++;
+                    sameLand += equal ? 1 : 0;
+                }
             }
         }
 
-        LOGGER.info("SMOKE TEST: {} of {} columns are exactly right, the largest difference is {} blocks", same, total, largest);
-        return (double) same / total;
+        LOGGER.info("SMOKE TEST: {} of {} columns are exactly right, on land {} of {}. The largest difference is {} blocks, the world is higher in {} columns",
+                same, total, sameLand, land, largest, higher);
+        return new Match((double) same / total, land == 0 ? 1.0 : (double) sameLand / land);
+    }
+
+    /** The part of the columns where the map and the generated blocks have exactly the same height. */
+    private record Match(double all, double land) {
     }
 
     private void next(int ticks) {
