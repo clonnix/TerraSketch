@@ -28,6 +28,11 @@ final class PointReading implements DensityFunction.Visitor {
         return function.mapAll(new PointReading(terrain));
     }
 
+    /** Without cells, which is faster for places that are far apart. */
+    static DensityFunction prepareRough(DensityFunction function) {
+        return function.mapAll(new PointReading(null));
+    }
+
     @Override
     public DensityFunction apply(DensityFunction function) {
         DensityFunction known = this.replaced.get(function);
@@ -45,7 +50,7 @@ final class PointReading implements DensityFunction.Visitor {
             return switch (marker.type()) {
                 case FlatCache -> new Column(marker.wrapped(), 2);
                 case Cache2D -> new Column(marker.wrapped(), 0);
-                case Interpolated -> new Interpolated(marker.wrapped(), this.terrain);
+                case Interpolated -> this.terrain == null ? marker.wrapped() : new Interpolated(marker.wrapped(), this.terrain);
                 default -> marker.wrapped();
             };
         }

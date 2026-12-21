@@ -45,6 +45,15 @@ jobs:
         include:
           - name: vanilla
             mods: ""
+          - name: drawing
+            mods: ""
+            drawing: true
+          - name: drawing-jjthunder
+            mods: jjthunder-to-the-max
+            drawing: true
+          - name: drawing-c2me
+            mods: terralith tectonic c2me-neoforge
+            drawing: true
           - name: custom-settings
             mods: ""
             custom: true
@@ -64,6 +73,7 @@ jobs:
             mods: >-
               terralith tectonic biomes-o-plenty regions-unexplored incendium nullscape c2me-neoforge
               when-dungeons-arise towns-and-towers structory dungeons-and-taverns
+            drawing: true
 
     steps:
       - name: Checkout sources
@@ -90,8 +100,9 @@ jobs:
         run: python3 .github/scripts/download_mods.py neoforge/run/smoketest/mods ${{ matrix.mods }}
 
       - name: Play through the mod
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
+          SMOKE_TEST_DRAWING: ${{ matrix.drawing || false }}
           SMOKE_TEST_CUSTOM_SETTINGS: ${{ matrix.custom || false }}
         run: xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :neoforge:runSmokeTest
 

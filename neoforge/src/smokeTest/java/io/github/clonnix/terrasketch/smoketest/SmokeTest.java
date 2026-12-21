@@ -4,6 +4,8 @@ import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.logging.LogUtils;
 import io.github.clonnix.terrasketch.client.gui.TerraSketchScreen;
 import io.github.clonnix.terrasketch.client.render.WorldRenderer;
+import io.github.clonnix.terrasketch.core.sketch.Sketch;
+import io.github.clonnix.terrasketch.core.sketch.Stroke;
 import io.github.clonnix.terrasketch.core.terrain.HeightSampler;
 import io.github.clonnix.terrasketch.core.tile.TileStore;
 import io.github.clonnix.terrasketch.core.view.Camera;
@@ -19,6 +21,7 @@ import net.minecraft.client.gui.screens.packs.PackSelectionScreen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
 import net.minecraft.client.resources.language.I18n;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
@@ -51,12 +54,16 @@ public final class SmokeTest {
     /** Only counts land that no structure such as a village changed. */
     private static final double REQUIRED_MATCH_ON_LAND = 0.99;
     private static final int LEAVE = 12;
+    private static final int DRAW = 20;
+    private static final boolean DRAWING = Boolean.parseBoolean(System.getenv("SMOKE_TEST_DRAWING"));
     private static final boolean CUSTOM_SETTINGS = Boolean.parseBoolean(System.getenv("SMOKE_TEST_CUSTOM_SETTINGS"));
 
     private final Minecraft minecraft = Minecraft.getInstance();
     private WorldCreationContext context;
     private CompletableFuture<Match> comparison;
     private Screen lastScreen;
+    private Sketch sketch = Sketch.EMPTY;
+    private long seed = SEED;
     private int step;
     private int wait;
 
@@ -137,7 +144,9 @@ public final class SmokeTest {
                     this.save("3-only-3d");
                     this.next(0);
 
-                    if (!CUSTOM_SETTINGS) {
+                    if (DRAWING) {
+                        this.step = DRAW;
+                    } else if (!CUSTOM_SETTINGS) {
                         this.step = LEAVE;
                     }
                 }
@@ -183,6 +192,51 @@ public final class SmokeTest {
                     this.next(0);
                 }
             }
+            case DRAW -> {
+                press(screen, "terrasketch.button.layout");
+                press(screen, "terrasketch.button.draw");
+                double x = screen.width * 0.42;
+                double y = screen.height * 0.5;
+                screen.mouseScrolled(x, y, 0.0, -4.0);
+                press(screen, "terrasketch.tool.mountains");
+                drag(screen, x - 50, y - 30, x, y - 38, x + 50, y - 25);
+                press(screen, "terrasketch.tool.river");
+                drag(screen, x - 55, y + 30, x, y + 22, x + 55, y + 38);
+                press(screen, "terrasketch.tool.canyon");
+                drag(screen, x - 45, y + 52, x + 5, y + 58, x + 50, y + 50);
+                this.next(60);
+            }
+            case DRAW + 1 -> {
+                if (isFinished(screen)) {
+                    this.save("4-drawing");
+                    this.checkRealChunks(screen);
+                    press(screen, "terrasketch.button.search");
+                    this.next(20 * 20);
+                }
+            }
+            case DRAW + 2 -> {
+                press(screen, "terrasketch.button.stop");
+                LOGGER.info("SMOKE TEST: search result: {}", ((Component) read(screen, "searchResult")).getString());
+                this.next(60);
+            }
+            case DRAW + 3 -> {
+                if (isFinished(screen)) {
+                    this.save("5-found-seed");
+                    this.sketch = ((Sketch) call(read(screen, "editor"), "sketch"));
+                    this.seed = (long) read(screen, "seed");
+                    Stroke.Point peak = this.sketch.strokes().getFirst().points().getFirst();
+                    write(screen, "camera", new Camera(peak.x() - 500.0, 190.0, peak.z() + 1400.0, 0.5, -0.08));
+                    press(screen, "terrasketch.button.layout");
+                    press(screen, "terrasketch.button.layout");
+                    this.next(60);
+                }
+            }
+            case DRAW + 4 -> {
+                if (isFinished(screen)) {
+                    this.save("5-found-seed-3d");
+                    this.step = LEAVE;
+                }
+            }
             case LEAVE -> {
                 press(screen, "terrasketch.button.use");
                 this.next(5);
@@ -194,7 +248,7 @@ public final class SmokeTest {
 
                 String seed = ((CreateWorldScreen) screen).getUiState().getSeed();
 
-                if (!seed.equals(Long.toString(SEED))) {
+                if (!seed.equals(Long.toString(this.seed))) {
                     throw new IllegalStateException("The create world screen has seed " + seed);
                 }
 
@@ -238,7 +292,10 @@ public final class SmokeTest {
      * the sea and flooded caves, and the map leaves those out because they cost a lot of time and cannot be seen.
      */
     private Match compare(ServerLevel level) {
-        GeneratorTerrain terrain = GeneratorTerrain.open(this.context, LevelStem.OVERWORLD, SEED);
+        GeneratorTerrain terrain = GeneratorTerrain.open(this.context, LevelStem.OVERWORLD, this.seed).withSketch(this.sketch);
+        int middleX = this.sketch.isEmpty() ? FAR_CHUNK : (int) this.sketch.strokes().getFirst().points().getFirst().x() >> 4;
+        int middleZ = this.sketch.isEmpty() ? -FAR_CHUNK : (int) this.sketch.strokes().getFirst().points().getFirst().z() >> 4;
+        LOGGER.info("SMOKE TEST: spawn is at {}", level.getSharedSpawnPos());
         HeightSampler sampler = new HeightSampler(terrain, terrain.openSampler());
         int same = 0;
         int total = 0;
@@ -250,8 +307,8 @@ public final class SmokeTest {
 
         for (int i = 0; i < CHUNKS * CHUNKS; i++) {
             // Spread out, and stopped before trees and caves are added.
-            int chunkX = FAR_CHUNK + (i % CHUNKS) * 37;
-            int chunkZ = -FAR_CHUNK + (i / CHUNKS) * 41;
+            int chunkX = middleX + (i % CHUNKS) * (this.sketch.isEmpty() ? 37 : 16);
+            int chunkZ = middleZ + (i / CHUNKS) * (this.sketch.isEmpty() ? 41 : 15);
             ChunkAccess chunk = level.getChunk(chunkX, chunkZ, ChunkStatus.NOISE);
             boolean structures = isChangedByStructures(chunk);
             changed += structures ? 1 : 0;
@@ -309,6 +366,19 @@ public final class SmokeTest {
         if (chunks < 40) {
             throw new IllegalStateException("There are only " + chunks + " real chunks");
         }
+    }
+
+    private static void drag(Screen screen, double... points) {
+        screen.mouseClicked(points[0], points[1], 0);
+
+        for (int i = 2; i < points.length; i += 2) {
+            for (int part = 1; part <= 10; part++) {
+                screen.mouseDragged(points[i - 2] + (points[i] - points[i - 2]) * part / 10.0,
+                        points[i - 1] + (points[i + 1] - points[i - 1]) * part / 10.0, 0, 5.0, 0.0);
+            }
+        }
+
+        screen.mouseReleased(points[points.length - 2], points[points.length - 1], 0);
     }
 
     private static TileStore store(Screen screen) throws ReflectiveOperationException {

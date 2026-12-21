@@ -3,12 +3,16 @@ package io.github.clonnix.terrasketch.client.gui;
 import com.mojang.blaze3d.platform.InputConstants;
 import io.github.clonnix.terrasketch.TerraSketch;
 import io.github.clonnix.terrasketch.client.ScreenButtons;
+import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
+import io.github.clonnix.terrasketch.core.sketch.Sketch;
 import io.github.clonnix.terrasketch.core.tile.TileStore;
 import io.github.clonnix.terrasketch.core.view.Camera;
 import io.github.clonnix.terrasketch.core.view.Frame;
 import io.github.clonnix.terrasketch.core.view.FrameLoop;
 import io.github.clonnix.terrasketch.core.view.MapRenderer;
 import io.github.clonnix.terrasketch.core.view.MapView;
+import io.github.clonnix.terrasketch.sketch.SketchedWorlds;
+import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -43,6 +47,8 @@ public final class TerraSketchScreen extends Screen {
     /** Single blocks cannot be seen from higher than this, so fewer real chunks are made there. */
     private static final double HIGH = 350.0;
     private static final long MAP_INTERVAL = 500L;
+    private static final long SEARCH_TIME = 60_000L;
+    private static final double GOOD_MATCH = 0.97;
 
     private final CreateWorldScreen parent;
     private final FrameTexture mapTexture = new FrameTexture("map");
@@ -51,6 +57,14 @@ public final class TerraSketchScreen extends Screen {
 
     /** What the world was opened with, to notice when the player changed something on another screen. */
     private WorldCreationContext shownSettings;
+    private final SketchEditor editor;
+    private SketchPanel panel;
+    private boolean drawing;
+    /** What the terrain was last changed to, which waits until the mouse is let go. */
+    private Sketch shownSketch;
+    private SeedSearch search;
+    private long searchUntil;
+    private Component searchResult;
     private Layout layout = Layout.BOTH;
     private boolean leaving;
     private long seed;
@@ -68,6 +82,7 @@ public final class TerraSketchScreen extends Screen {
     private long lastRender;
 
     private Area dragged;
+    private int dragButton;
     private boolean moved;
 
     public TerraSketchScreen(CreateWorldScreen parent) {
@@ -75,7 +90,9 @@ public final class TerraSketchScreen extends Screen {
         this.parent = parent;
         this.preview = new WorldPreview(parent);
         this.seed = parent.getUiState().getSettings().options().seed();
-        this.preview.open(this.seed);
+        this.editor = new SketchEditor(SketchedWorlds.draft(parent));
+        this.shownSketch = this.editor.sketch();
+        this.preview.open(this.seed, this.shownSketch);
         this.shownSettings = parent.getUiState().getSettings();
     }
 
@@ -85,8 +102,17 @@ public final class TerraSketchScreen extends Screen {
             return;
         }
 
+        GeneratorTerrain natural = this.preview.natural();
+        this.drawing &= natural != null && natural.canBeSketched();
         this.placePanels();
         this.addTopButtons();
+        this.panel = null;
+
+        if (this.drawing) {
+            this.panel = new SketchPanel(this.editor, MARGIN, TOP, natural.minY() + 8, natural.maxHeight(),
+                    this::addRenderableWidget, this::chooseBiome, this::toggleSearch);
+            this.panel.showSearching(this.search != null);
+        }
 
         int y = this.height - BOTTOM + 6;
         int buttonWidth = Math.min(100, (this.width - MARGIN * 5) / 4);
@@ -108,15 +134,16 @@ public final class TerraSketchScreen extends Screen {
 
     private void placePanels() {
         int panelHeight = this.height - TOP - BOTTOM;
-        int fullWidth = this.width - MARGIN * 2;
+        int left = this.drawing ? MARGIN * 2 + SketchPanel.WIDTH : MARGIN;
+        int fullWidth = this.width - left - MARGIN;
         int halfWidth = (fullWidth - MARGIN) / 2;
-        Area full = new Area(MARGIN, TOP, fullWidth, panelHeight);
+        Area full = new Area(left, TOP, fullWidth, panelHeight);
         Area hidden = new Area(0, 0, 0, 0);
 
         switch (this.layout) {
             case BOTH -> {
-                this.mapArea = new Area(MARGIN, TOP, halfWidth, panelHeight);
-                this.worldArea = new Area(MARGIN * 2 + halfWidth, TOP, halfWidth, panelHeight);
+                this.mapArea = new Area(left, TOP, halfWidth, panelHeight);
+                this.worldArea = new Area(left + MARGIN + halfWidth, TOP, halfWidth, panelHeight);
             }
             case MAP -> {
                 this.mapArea = full;
@@ -132,24 +159,114 @@ public final class TerraSketchScreen extends Screen {
     }
 
     private void addTopButtons() {
-        int width = (this.width - MARGIN * 5) / 4;
+        int space = this.width - MARGIN * 6;
+        int small = space * 17 / 100;
+        int large = space - small * 4;
+        int x = MARGIN;
         WorldCreationUiState state = this.parent.getUiState();
 
         this.addRenderableWidget(Button.builder(Component.translatable("terrasketch.button.type", state.getWorldType().describePreset()),
-                        button -> this.nextWorldType())
-                .bounds(MARGIN, 5, width, 20).build());
+                button -> this.nextWorldType()).bounds(x, 5, large, 20).build());
+        x += large + MARGIN;
 
         Button customize = this.addRenderableWidget(Button.builder(Component.translatable("selectWorld.customizeType"),
-                        button -> this.customize())
-                .bounds(MARGIN * 2 + width, 5, width, 20).build());
+                button -> this.customize()).bounds(x, 5, small, 20).build());
         customize.active = state.getPresetEditor() != null;
+        x += small + MARGIN;
 
-        this.addRenderableWidget(Button.builder(Component.translatable("selectWorld.dataPacks"), button -> this.chooseDataPacks())
-                .bounds(MARGIN * 3 + width * 2, 5, width, 20).build());
+        this.addRenderableWidget(Button.builder(Component.translatable("selectWorld.dataPacks"),
+                button -> this.chooseDataPacks()).bounds(x, 5, small, 20).build());
+        x += small + MARGIN;
+
         this.addRenderableWidget(Button.builder(Component.translatable("terrasketch.button.layout", this.layout.title()), button -> {
             this.layout = this.layout.next();
             this.rebuildWidgets();
-        }).bounds(MARGIN * 4 + width * 3, 5, width, 20).build());
+        }).bounds(x, 5, small, 20).build());
+        x += small + MARGIN;
+
+        Button draw = this.addRenderableWidget(Button.builder(
+                Component.translatable(this.drawing ? "terrasketch.button.done" : "terrasketch.button.draw"), button -> {
+                    this.drawing = !this.drawing;
+
+                    if (this.drawing && this.layout == Layout.WORLD) {
+                        this.layout = Layout.BOTH;
+                    }
+
+                    this.rebuildWidgets();
+                }).bounds(x, 5, small, 20).build());
+        draw.active = this.preview.natural() != null && this.preview.natural().canBeSketched();
+    }
+
+    private void chooseBiome() {
+        this.minecraft.setScreen(new BiomeScreen(this, this.preview.natural().biomes(), biome -> {
+            this.editor.changeShape(shape -> shape.withBiome(biome));
+            this.editor.endShapeChange();
+        }));
+    }
+
+    private void toggleSearch() {
+        if (this.search != null) {
+            this.finishSearch();
+            return;
+        }
+
+        GeneratorTerrain natural = this.preview.natural();
+        Sketch sketch = this.editor.sketch();
+        boolean biomes = sketch.strokes().stream().anyMatch(stroke -> stroke.shape().biome() != null);
+        this.searchResult = null;
+        this.searchUntil = Util.getMillis() + SEARCH_TIME;
+        this.search = new SeedSearch(sketch, natural.seaLevel(), natural.searchWorlds(biomes),
+                Math.max(1, Runtime.getRuntime().availableProcessors() - 2), TerraSketchScreen::logError);
+        this.panel.showSearching(true);
+    }
+
+    private void updateSearch() {
+        if (this.search != null) {
+            SeedSearch.Match best = this.search.best();
+
+            if (Util.getMillis() > this.searchUntil || best != null && best.score() >= GOOD_MATCH) {
+                this.finishSearch();
+            }
+        }
+    }
+
+    /** Goes to the best world that was found, and moves the drawing to the place where it fits. */
+    private void finishSearch() {
+        SeedSearch.Match best = this.search.best();
+        int seeds = this.search.triedSeeds();
+        this.stopSearch();
+
+        if (best == null) {
+            return;
+        }
+
+        this.editor.move(best.moveX(), best.moveZ());
+        this.view = new MapView(this.view.centerX() + best.moveX(), this.view.centerZ() + best.moveZ(), this.view.blocksPerPixel());
+        this.camera = this.camera.withPosition(this.camera.x() + best.moveX(), this.camera.y(), this.camera.z() + best.moveZ());
+        this.showSeed(best.seed());
+        this.searchResult = Component.translatable("terrasketch.search.result", Math.round(best.score() * 100.0), seeds);
+    }
+
+    private void stopSearch() {
+        if (this.search != null) {
+            this.search.close();
+            this.search = null;
+        }
+
+        if (this.panel != null) {
+            this.panel.showSearching(false);
+        }
+    }
+
+    /** Changes the terrain as soon as the player is done with a line or a slider. */
+    private void followSketch() {
+        if (!this.isDragging() && this.dragged == null && !this.editor.sketch().equals(this.shownSketch)) {
+            this.stopSearch();
+            this.searchResult = null;
+            this.shownSketch = this.editor.sketch();
+            this.preview.changeSketch(this.shownSketch);
+            this.mapChanged = true;
+        }
     }
 
     private void nextWorldType() {
@@ -219,12 +336,15 @@ public final class TerraSketchScreen extends Screen {
 
     private void useSeed() {
         this.parent.getUiState().setSeed(Long.toString(this.seed));
+        SketchedWorlds.useForNextWorld(this.seed, this.editor.sketch());
         this.onClose();
     }
 
     private void openWorld() {
         this.shownSettings = this.parent.getUiState().getSettings();
-        this.preview.open(this.seed);
+        this.stopSearch();
+        this.shownSketch = this.editor.sketch();
+        this.preview.open(this.seed, this.shownSketch);
         this.mapChanged = true;
     }
 
@@ -250,6 +370,14 @@ public final class TerraSketchScreen extends Screen {
 
         if (this.camera == null) {
             this.camera = new Camera(0.0, store.terrain().seaLevel() + 110.0, 0.0, 0.0, -0.25);
+        }
+
+        this.updateSearch();
+        this.followSketch();
+        store = this.preview.store();
+
+        if (store == null) {
+            return;
         }
 
         this.fly();
@@ -286,6 +414,7 @@ public final class TerraSketchScreen extends Screen {
         }
 
         this.mapTexture.draw(graphics, this.mapArea);
+        this.editor.draw(graphics, this.view, this.mapArea);
         this.drawEye(graphics);
     }
 
@@ -377,7 +506,7 @@ public final class TerraSketchScreen extends Screen {
     }
 
     private void drawLabels(GuiGraphics graphics, int mouseX, int mouseY) {
-        Component mapText = Component.translatable("terrasketch.map.help");
+        Component mapText = Component.translatable(this.drawing ? "terrasketch.map.draw" : "terrasketch.map.help");
 
         if (this.mapArea.contains(mouseX, mouseY)) {
             int x = (int) Math.floor(this.view.blockX(mouseX - this.mapArea.x(), this.mapArea.width()));
@@ -393,6 +522,14 @@ public final class TerraSketchScreen extends Screen {
 
         this.drawLabel(graphics, mapText, this.mapArea, false);
         this.drawLabel(graphics, worldText, this.worldArea, false);
+
+        if (this.search != null) {
+            SeedSearch.Match best = this.search.best();
+            this.drawLabel(graphics, Component.translatable("terrasketch.search.running", this.search.triedSeeds(),
+                    best == null ? 0 : Math.round(best.score() * 100.0)), this.mapArea, true);
+        } else if (this.searchResult != null) {
+            this.drawLabel(graphics, this.searchResult, this.mapArea, true);
+        }
 
         if (this.preview.hasFailed()) {
             this.drawLabel(graphics, Component.translatable("terrasketch.error"), this.mapArea, true);
@@ -418,20 +555,39 @@ public final class TerraSketchScreen extends Screen {
         return !this.leaving && this.preview.store() != null && this.camera != null;
     }
 
+    private double mapX(double mouseX) {
+        return this.view.blockX(mouseX - this.mapArea.x(), this.mapArea.width());
+    }
+
+    private double mapZ(double mouseY) {
+        return this.view.blockZ(mouseY - this.mapArea.y(), this.mapArea.height());
+    }
+
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (this.canUsePanels() && button == InputConstants.MOUSE_BUTTON_LEFT) {
+        if (this.canUsePanels() && this.dragged == null) {
             this.dragged = this.mapArea.contains(mouseX, mouseY) ? this.mapArea
                     : this.worldArea.contains(mouseX, mouseY) ? this.worldArea : null;
+            this.dragButton = button;
             this.moved = false;
 
             if (this.dragged != null) {
                 this.setFocused(null);
+
+                if (this.isDrawingLine()) {
+                    this.editor.startLine(this.mapX(mouseX), this.mapZ(mouseY));
+                }
+
                 return true;
             }
         }
 
         return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    /** The left button draws while the tools are open, and every other button still moves the map. */
+    private boolean isDrawingLine() {
+        return this.drawing && this.dragged == this.mapArea && this.dragButton == InputConstants.MOUSE_BUTTON_LEFT;
     }
 
     @Override
@@ -442,7 +598,9 @@ public final class TerraSketchScreen extends Screen {
 
         this.moved |= Math.abs(dragX) + Math.abs(dragY) > 0.5;
 
-        if (this.dragged == this.mapArea) {
+        if (this.isDrawingLine()) {
+            this.editor.continueLine(this.mapX(mouseX), this.mapZ(mouseY), this.view.blocksPerPixel());
+        } else if (this.dragged == this.mapArea) {
             this.view = this.view.moved(dragX, dragY);
             this.mapChanged = true;
         } else {
@@ -454,15 +612,20 @@ public final class TerraSketchScreen extends Screen {
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
-        if (this.dragged == null) {
-            return super.mouseReleased(mouseX, mouseY, button);
+        this.editor.endShapeChange();
+
+        if (this.dragged == null || button != this.dragButton) {
+            boolean handled = super.mouseReleased(mouseX, mouseY, button);
+            this.refreshPanel();
+            return handled;
         }
 
-        if (this.dragged == this.mapArea && !this.moved && this.canUsePanels()) {
+        if (this.isDrawingLine()) {
+            this.editor.endLine(this.view.blocksPerPixel());
+            this.refreshPanel();
+        } else if (this.dragged == this.mapArea && !this.moved && this.canUsePanels()) {
             double above = this.camera.y() - this.groundBelow(this.camera);
-            Camera target = this.camera.withPosition(
-                    this.view.blockX(mouseX - this.mapArea.x(), this.mapArea.width()), this.camera.y(),
-                    this.view.blockZ(mouseY - this.mapArea.y(), this.mapArea.height()));
+            Camera target = this.camera.withPosition(this.mapX(mouseX), this.camera.y(), this.mapZ(mouseY));
             this.camera = target.withPosition(target.x(), this.groundBelow(target) + above, target.z());
         }
 
@@ -470,8 +633,20 @@ public final class TerraSketchScreen extends Screen {
         return true;
     }
 
+    private void refreshPanel() {
+        if (this.panel != null) {
+            this.panel.refresh();
+        }
+    }
+
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (this.drawing && this.editor.hasSelection() && hasShiftDown() && this.mapArea.contains(mouseX, mouseY)) {
+            // Minecraft turns scrolling sideways on some systems while Shift is held.
+            this.editor.widen(this.mapX(mouseX), this.mapZ(mouseY), Math.pow(1.15, scrollY + scrollX));
+            return true;
+        }
+
         if (this.mapArea.contains(mouseX, mouseY)) {
             this.view = this.view.zoomed(Math.pow(0.8, scrollY), mouseX - this.mapArea.x(), mouseY - this.mapArea.y(),
                     this.mapArea.width(), this.mapArea.height());
@@ -489,6 +664,20 @@ public final class TerraSketchScreen extends Screen {
             return true;
         }
 
+        if (this.drawing && !this.seedBox.isFocused()) {
+            if (keyCode == GLFW.GLFW_KEY_DELETE || keyCode == GLFW.GLFW_KEY_BACKSPACE) {
+                this.editor.deleteSelected();
+                this.refreshPanel();
+                return true;
+            }
+
+            if (keyCode == GLFW.GLFW_KEY_Z && hasControlDown()) {
+                this.editor.undo();
+                this.refreshPanel();
+                return true;
+            }
+        }
+
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
@@ -496,6 +685,8 @@ public final class TerraSketchScreen extends Screen {
     public void onClose() {
         if (!this.leaving) {
             this.leaving = true;
+            this.stopSearch();
+            SketchedWorlds.keepDraft(this.parent, this.editor.sketch());
             this.clearWidgets();
             this.preview.close();
             this.mapLoop.close();

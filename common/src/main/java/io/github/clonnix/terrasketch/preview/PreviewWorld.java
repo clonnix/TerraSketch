@@ -1,12 +1,14 @@
 package io.github.clonnix.terrasketch.preview;
 
 import io.github.clonnix.terrasketch.TerraSketch;
+import io.github.clonnix.terrasketch.core.sketch.Sketch;
 import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
 import net.minecraft.Util;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.TicketType;
+import net.minecraft.util.DirectoryLock;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
@@ -29,6 +31,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 /**
  * Real chunks around the eye. Starts a hidden world, asks it for chunks nearest first, and builds meshes from copies of
@@ -36,6 +39,7 @@ import java.util.function.Consumer;
  */
 public final class PreviewWorld implements AutoCloseable {
     private static final TicketType<ChunkPos> TICKET = TicketType.create("terrasketch", Comparator.comparingLong(ChunkPos::toLong));
+    private static final String FOLDER = "terrasketch-";
     private static final int GENERATING = 24;
     private static final int MESHING = 8;
 
@@ -57,11 +61,11 @@ public final class PreviewWorld implements AutoCloseable {
     private volatile boolean gone;
 
     /** @param onRemoved called for chunks that are too far away to be drawn any longer */
-    public PreviewWorld(CreateWorldScreen screen, long seed, Consumer<ChunkPos> onRemoved) {
+    public PreviewWorld(CreateWorldScreen screen, long seed, Sketch sketch, Consumer<ChunkPos> onRemoved) {
         this.onRemoved = onRemoved;
 
         try {
-            this.folder = Files.createTempDirectory("terrasketch-");
+            this.folder = Files.createTempDirectory(FOLDER);
         } catch (IOException error) {
             throw new UncheckedIOException(error);
         }
@@ -69,7 +73,7 @@ public final class PreviewWorld implements AutoCloseable {
         CompletableFuture<PreviewServer> loading;
 
         try {
-            loading = PreviewLoader.start(screen, seed, this.folder);
+            loading = PreviewLoader.start(screen, seed, sketch, this.folder);
         } catch (RuntimeException error) {
             loading = CompletableFuture.failedFuture(error);
         }
@@ -83,6 +87,22 @@ public final class PreviewWorld implements AutoCloseable {
         });
     }
 
+    /** Deletes what is left of preview worlds when the game crashed or was closed while the map was open. */
+    public static void deleteLeftovers() {
+        try (Stream<Path> folders = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
+            for (Path folder : folders.filter(path -> path.getFileName().toString().startsWith(FOLDER)).toList()) {
+                Path world = folder.resolve("preview");
+
+                // Another game that is running now keeps its world locked.
+                if (!Files.exists(world.resolve("session.lock")) || !DirectoryLock.isLocked(world)) {
+                    FileUtils.deleteQuietly(folder.toFile());
+                }
+            }
+        } catch (IOException | RuntimeException error) {
+            TerraSketch.LOGGER.warn("Could not look for old preview worlds", error);
+        }
+    }
+
     /** Whether real chunks can be asked for. */
     public boolean isReady() {
         return this.level != null;
@@ -92,7 +112,7 @@ public final class PreviewWorld implements AutoCloseable {
         return this.failed;
     }
 
-    /** The terrain of the running world, including everything other mods changed while it started. */
+    /** The natural terrain of the running world, including everything other mods changed while it started. */
     public GeneratorTerrain terrain() {
         return GeneratorTerrain.of(this.level);
     }

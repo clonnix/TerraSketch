@@ -1,6 +1,10 @@
 package io.github.clonnix.terrasketch.worldgen;
 
 import io.github.clonnix.terrasketch.TerraSketch;
+import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
+import io.github.clonnix.terrasketch.core.sketch.Sketch;
+import io.github.clonnix.terrasketch.core.sketch.SketchField;
+import io.github.clonnix.terrasketch.core.terrain.HeightSampler;
 import io.github.clonnix.terrasketch.core.terrain.Terrain;
 import io.github.clonnix.terrasketch.core.terrain.TerrainSampler;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
@@ -19,7 +23,12 @@ import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.RandomState;
+
+import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
  * The terrain of whatever generator the player selected, vanilla or modded. Asks the generator's own formulas, so
@@ -29,6 +38,7 @@ public final class GeneratorTerrain implements Terrain {
     private static final int SAMPLES = 256;
 
     private final ChunkGenerator generator;
+    private final RegistryAccess registries;
     private final RandomState random;
     private final LevelHeightAccessor bounds;
     private final NoiseGeneratorSettings settings;
@@ -40,26 +50,26 @@ public final class GeneratorTerrain implements Terrain {
     private final int cellHeight;
     private volatile boolean compiled;
 
-    private GeneratorTerrain(ChunkGenerator generator, DimensionType type, RegistryAccess registries, long seed, RandomState random) {
+    private GeneratorTerrain(ChunkGenerator generator, LevelHeightAccessor bounds, RegistryAccess registries, long seed) {
         this.generator = generator;
-        this.bounds = LevelHeightAccessor.create(type.minY(), type.height());
+        this.registries = registries;
+        this.bounds = bounds;
         this.noiseBased = generator instanceof NoiseBasedChunkGenerator;
 
         this.seed = seed;
         this.settings = generator instanceof NoiseBasedChunkGenerator noise
                 ? noise.generatorSettings().value()
                 : NoiseGeneratorSettings.dummy();
-        this.random = random != null ? random
-                : RandomState.create(this.settings, registries.lookupOrThrow(Registries.NOISE), seed);
+        this.random = RandomState.create(this.settings, registries.lookupOrThrow(Registries.NOISE), seed);
 
         if (this.noiseBased) {
-            this.minY = Math.max(type.minY(), this.settings.noiseSettings().minY());
-            this.maxY = Math.min(type.minY() + type.height(), this.settings.noiseSettings().minY() + this.settings.noiseSettings().height());
+            this.minY = Math.max(bounds.getMinBuildHeight(), this.settings.noiseSettings().minY());
+            this.maxY = Math.min(bounds.getMaxBuildHeight(), this.settings.noiseSettings().minY() + this.settings.noiseSettings().height());
             this.cellWidth = this.settings.noiseSettings().getCellWidth();
             this.cellHeight = this.settings.noiseSettings().getCellHeight();
         } else {
-            this.minY = type.minY();
-            this.maxY = type.minY() + type.height();
+            this.minY = bounds.getMinBuildHeight();
+            this.maxY = bounds.getMaxBuildHeight();
             this.cellWidth = 4;
             this.cellHeight = 8;
         }
@@ -68,13 +78,87 @@ public final class GeneratorTerrain implements Terrain {
     /** Opens a dimension the way it would be generated with the current choices on the create world screen. */
     public static GeneratorTerrain open(WorldCreationContext context, ResourceKey<LevelStem> dimension, long seed) {
         LevelStem stem = context.selectedDimensions().bake(context.datapackDimensions()).dimensions().getOrThrow(dimension);
-        return new GeneratorTerrain(stem.generator(), stem.type().value(), context.worldgenLoadContext(), seed, null);
+        return new GeneratorTerrain(stem.generator(), boundsOf(stem.type().value()), context.worldgenLoadContext(), seed);
     }
 
-    /** Reads the generator of a running world. */
+    /** The natural terrain of a running world, even if that world has a drawing in it. */
     public static GeneratorTerrain of(ServerLevel level) {
-        return new GeneratorTerrain(level.getChunkSource().getGenerator(), level.dimensionType(), level.registryAccess(),
-                level.getSeed(), level.getChunkSource().randomState());
+        return new GeneratorTerrain(level.getChunkSource().getGenerator(), boundsOf(level.dimensionType()), level.registryAccess(),
+                level.getSeed());
+    }
+
+    private static LevelHeightAccessor boundsOf(DimensionType type) {
+        return LevelHeightAccessor.create(type.minY(), type.height());
+    }
+
+    /** Whether drawings can change this terrain. Superflat worlds, for example, have no formulas to change. */
+    public boolean canBeSketched() {
+        return this.noiseBased && !this.settings.useLegacyRandomSource();
+    }
+
+    /** The same terrain with a drawing in it. */
+    public GeneratorTerrain withSketch(Sketch sketch) {
+        if (sketch.isEmpty() || !this.canBeSketched()) {
+            return this;
+        }
+
+        GeneratorTerrain bent = new GeneratorTerrain(this.generator, this.bounds, this.registries, this.seed);
+        this.bend(bent.random, sketch);
+        return bent;
+    }
+
+    /** Puts a drawing into a world. Has to happen before any chunk of it is made. */
+    public static void bend(ServerLevel level, Sketch sketch) {
+        GeneratorTerrain natural = of(level);
+
+        if (!sketch.isEmpty() && natural.canBeSketched()) {
+            natural.bend(level.getChunkSource().randomState(), sketch);
+        }
+    }
+
+    private void bend(RandomState target, Sketch sketch) {
+        SketchField field = new SketchField(sketch, this.seed, this.seaLevel(), this.maxY - 16, this.heights());
+        TerrainBending.apply(target, this.originalRouter(), this.settings, this.generator.getBiomeSource(), field);
+    }
+
+    private SketchField.Heights heights() {
+        Queue<HeightSampler> samplers = new ConcurrentLinkedQueue<>();
+
+        return (x, z) -> {
+            HeightSampler sampler = samplers.poll();
+
+            if (sampler == null) {
+                sampler = new HeightSampler(this, this.openSampler());
+            }
+
+            int height = sampler.approximate(x, z, this.cellHeight);
+            samplers.add(sampler);
+            return height;
+        };
+    }
+
+    private NoiseRouter originalRouter() {
+        return NoiseWiring.router(this.settings, this.registries.lookupOrThrow(Registries.NOISE), this.seed);
+    }
+
+    /** Opens other seeds of the same generator, only as precisely as needed to compare them with a drawing. */
+    public SeedSearch.Worlds searchWorlds(boolean withBiomes) {
+        return seed -> {
+            NoiseRouter router = NoiseWiring.router(this.settings, this.registries.lookupOrThrow(Registries.NOISE), seed);
+            return new SearchTerrain(router, TerrainBending.sampler(router, this.settings),
+                    withBiomes ? this.generator.getBiomeSource() : null, this.minY, this.maxY);
+        };
+    }
+
+    /** The ids of all biomes that this generator can make. */
+    public List<String> biomes() {
+        return this.generator.getBiomeSource().possibleBiomes().stream()
+                .flatMap(biome -> biome.unwrapKey().stream()).map(key -> key.location().toString()).sorted().toList();
+    }
+
+    /** The highest place that a drawing can reach. */
+    public int maxHeight() {
+        return this.maxY - 16;
     }
 
     /**
@@ -148,7 +232,7 @@ public final class GeneratorTerrain implements Terrain {
             }
         }
 
-        return PointReading.prepare(NoiseWiring.finalDensity(this.settings, this.random, this.seed), this);
+        return PointReading.prepare(this.originalRouter().finalDensity(), this);
     }
 
     private final class Sampler implements TerrainSampler {

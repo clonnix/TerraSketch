@@ -1,0 +1,97 @@
+package io.github.clonnix.terrasketch.core;
+
+import io.github.clonnix.terrasketch.core.sketch.Bounds;
+import io.github.clonnix.terrasketch.core.sketch.Sketch;
+import io.github.clonnix.terrasketch.core.sketch.SketchField;
+import io.github.clonnix.terrasketch.core.sketch.Stroke;
+import io.github.clonnix.terrasketch.core.sketch.StrokeKind;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SketchFieldTest {
+    private static final int SEA_LEVEL = 63;
+    private static final int GROUND = 80;
+
+    @Test
+    void mountainsReachTheHeightThatWasAskedFor() {
+        for (long seed = 0; seed < 20; seed++) {
+            SketchField field = field(stroke(StrokeKind.MOUNTAINS, 900, 0, 140, 230), seed);
+            int highest = 0;
+
+            for (int x = -1500; x <= 1500; x += 4) {
+                for (int z = -600; z <= 600; z += 4) {
+                    highest = Math.max(highest, GROUND + field.shift(x, z));
+                }
+            }
+
+            assertTrue(highest <= 230, "seed " + seed + " is too high: " + highest);
+            assertTrue(highest >= 218, "seed " + seed + " is too low: " + highest);
+        }
+    }
+
+    @Test
+    void riversAreWaterAlongTheWholeLineAndAsWideAsAskedFor() {
+        SketchField field = field(stroke(StrokeKind.RIVER, 40, 60, 52, 56), 5L);
+        int wet = 0;
+
+        for (int x = -900; x <= 900; x += 4) {
+            int width = 0;
+
+            for (int z = -200; z <= 200; z += 4) {
+                width += GROUND + field.shift(x, z) < SEA_LEVEL - 1 ? 4 : 0;
+            }
+
+            assertTrue(width > 0, "The river is interrupted at " + x);
+            wet += width;
+        }
+
+        // Bends make a river look a little wider when it is measured straight across.
+        assertEquals(42.0, wet / 451.0, 8.0);
+    }
+
+    @Test
+    void canyonsHaveTheirFloorAndTheirRim() {
+        SketchField field = field(stroke(StrokeKind.CANYON, 60, 40, 66, 130), 9L);
+        int lowest = Integer.MAX_VALUE;
+        int highest = 0;
+
+        for (int z = -400; z <= 400; z += 4) {
+            lowest = Math.min(lowest, GROUND + field.shift(0, z));
+            highest = Math.max(highest, GROUND + field.shift(0, z));
+        }
+
+        assertEquals(66, lowest);
+        assertEquals(130, highest, 7);
+    }
+
+    @ParameterizedTest
+    @EnumSource(StrokeKind.class)
+    void nothingChangesOutsideOfTheBounds(StrokeKind kind) {
+        Stroke stroke = new Stroke(kind, kind.standard(), List.of(new Stroke.Point(-900, 0, 1.0), new Stroke.Point(900, 0, 2.0)));
+        Bounds bounds = Bounds.of(stroke);
+
+        for (long seed = 0; seed < 5; seed++) {
+            SketchField field = field(stroke, seed);
+
+            for (int x = (int) bounds.minX(); x <= bounds.maxX(); x += 8) {
+                assertTrue(field.at(x, (int) bounds.minZ() + 8) == null, "The top edge is changed at " + x);
+                assertTrue(field.at(x, (int) bounds.maxZ() - 8) == null, "The bottom edge is changed at " + x);
+            }
+        }
+    }
+
+    private static SketchField field(Stroke stroke, long seed) {
+        return new SketchField(new Sketch(List.of(stroke)), seed, SEA_LEVEL, 300, (x, z) -> GROUND);
+    }
+
+    private static Stroke stroke(StrokeKind kind, double width, double edge, int low, int high) {
+        return new Stroke(kind, new Stroke.Shape(width, edge, low, high, null),
+                List.of(new Stroke.Point(-1000, 0, 1.0), new Stroke.Point(0, 0, 1.0), new Stroke.Point(1000, 0, 1.0)));
+    }
+}
