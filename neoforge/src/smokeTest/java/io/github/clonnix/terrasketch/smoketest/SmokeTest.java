@@ -54,8 +54,6 @@ public final class SmokeTest {
     private static final double REQUIRED_MATCH = 0.95;
     /** Only counts land that no structure such as a village changed. */
     private static final double REQUIRED_MATCH_ON_LAND = 0.99;
-    /** Steep drawings can cut into flooded caves, and the game puts stone walls next to those. */
-    private static final double REQUIRED_MATCH_WITH_DRAWING = 0.95;
     private static final int LEAVE = 12;
     private static final int DRAW = 20;
     private static final boolean DRAWING = Boolean.parseBoolean(System.getenv("SMOKE_TEST_DRAWING"));
@@ -280,7 +278,7 @@ public final class SmokeTest {
                 if (this.comparison.isDone()) {
                     Match match = this.comparison.get();
 
-                    if (match.all < REQUIRED_MATCH || match.land < (DRAWING ? REQUIRED_MATCH_WITH_DRAWING : REQUIRED_MATCH_ON_LAND)) {
+                    if (match.all < REQUIRED_MATCH || match.land < REQUIRED_MATCH_ON_LAND) {
                         throw new IllegalStateException("The map does not match the world: " + match);
                     }
 
@@ -326,7 +324,6 @@ public final class SmokeTest {
         int sameLand = 0;
         int higher = 0;
         int changed = 0;
-        int logged = 0;
 
         for (int i = 0; i < CHUNKS * CHUNKS; i++) {
             // Spread out, and stopped before trees and caves are added.
@@ -337,24 +334,13 @@ public final class SmokeTest {
             changed += structures ? 1 : 0;
 
             for (int column = 0; column < 256; column++) {
-                int height = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, column & 15, column >> 4);
+                // The game's own way of reading the height, which makes the same blocks as new chunks. Chunks that were
+                // finished before also have trees, and those would count as ground.
+                int height = level.getChunkSource().getGenerator().getBaseHeight((chunkX << 4) + (column & 15),
+                        (chunkZ << 4) + (column >> 4), Heightmap.Types.OCEAN_FLOOR_WG, level, level.getChunkSource().randomState()) - 1;
                 int expected = sampler.exact((chunkX << 4) + (column & 15), (chunkZ << 4) + (column >> 4));
                 boolean equal = height == expected;
 
-                if (!equal && Math.max(height, expected) >= terrain.seaLevel() && ++logged <= 8) {
-                    int x = (chunkX << 4) + (column & 15);
-                    int z = (chunkZ << 4) + (column >> 4);
-                    int base = level.getChunkSource().getGenerator().getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level,
-                            level.getChunkSource().randomState()) - 1;
-                    StringBuilder blocks = new StringBuilder();
-
-                    for (int y = Math.min(height, expected) - 2; y <= Math.max(height, expected) + 1; y++) {
-                        blocks.append(' ').append(chunk.getBlockState(new net.minecraft.core.BlockPos(x, y, z)).getBlock().getName().getString().charAt(0));
-                    }
-
-                    LOGGER.info("SMOKE TEST: at {} {} the world is {}, the map {}, the game's own estimate {}, blocks from below:{}",
-                            x, z, height, expected, base, blocks);
-                }
                 same += equal ? 1 : 0;
                 higher += height > expected ? 1 : 0;
                 largest = Math.max(largest, Math.abs(height - expected));

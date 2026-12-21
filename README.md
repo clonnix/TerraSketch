@@ -61,7 +61,6 @@ Known limits:
 - Biomes that are added through TerraBlender only show up once the hidden world has started. When you draw one of
   those, it only appears in parts of the world where that mod puts its biomes.
 - Superflat worlds, and dimensions with old-style generation, cannot be drawn on.
-- Next to steep drawn slopes, a few blocks of stone can be left standing where a flooded cave was cut open.
 - Trees far away are not at their exact places, and structures and caves far away are not shown.
 - Chests, beds, signs and other blocks with special models are left out, and so are animals and monsters.
 - The ground is not adjusted for villages and other structures until you are close to them.
