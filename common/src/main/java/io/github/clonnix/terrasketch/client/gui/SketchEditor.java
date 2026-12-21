@@ -13,11 +13,14 @@ import java.util.Deque;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntSupplier;
 import java.util.function.UnaryOperator;
 
 /** The drawing on the map: what is in it, what is selected, and the line that is being drawn right now. */
 final class SketchEditor {
     private static final int NONE = -1;
+    /** The height of most land in a vanilla world, which the standard shapes are made for. */
+    private static final int USUAL_LAND = 75;
     private static final int MAX_UNDO = 100;
     /** Points closer together than this many pixels say nothing new. */
     private static final double SPACING = 3.0;
@@ -29,6 +32,7 @@ final class SketchEditor {
     private final List<Stroke.Point> drawing = new ArrayList<>();
 
     private Sketch sketch;
+    private boolean started;
     private List<StrokeLine> lines = List.of();
     private StrokeKind kind = StrokeKind.MOUNTAINS;
     private int selected = NONE;
@@ -40,6 +44,22 @@ final class SketchEditor {
         }
 
         this.show(sketch);
+    }
+
+    /** Makes new strokes start with heights that fit the world. Only the first call does something. */
+    void startWith(IntSupplier landHeight) {
+        if (this.started) {
+            return;
+        }
+
+        this.started = true;
+        int raise = landHeight.getAsInt() - USUAL_LAND;
+
+        if (raise > 20) {
+            for (StrokeKind value : new StrokeKind[]{StrokeKind.MOUNTAINS, StrokeKind.HILLS, StrokeKind.LAND, StrokeKind.CANYON}) {
+                this.shapes.put(value, value.standard().raised(raise));
+            }
+        }
     }
 
     Sketch sketch() {

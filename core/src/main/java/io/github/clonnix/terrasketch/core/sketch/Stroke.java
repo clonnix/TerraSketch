@@ -77,6 +77,10 @@ public record Stroke(StrokeKind kind, Shape shape, List<Point> points) {
             return new Shape(this.width, this.edge, Math.min(this.low, high), high, this.biome);
         }
 
+        public Shape raised(int blocks) {
+            return new Shape(this.width, this.edge, this.low + blocks, this.high + blocks, this.biome);
+        }
+
         public Shape withBiome(String biome) {
             return new Shape(this.width, this.edge, this.low, this.high, biome);
         }

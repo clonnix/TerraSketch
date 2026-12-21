@@ -1,5 +1,6 @@
 package io.github.clonnix.terrasketch.core.sketch;
 
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.stream.IntStream;
@@ -76,7 +77,7 @@ public final class SketchField {
     }
 
     private Column calculate(int x, int z) {
-        int ground = this.natural.at(x, z);
+        int ground = this.typicalHeight(x, z);
         State state = new State(ground);
 
         for (Part part : this.parts) {
@@ -96,6 +97,35 @@ public final class SketchField {
 
         int height = (int) Math.round(Math.min(state.height, this.highest));
         return new Column(ground, height, state.biome, state.mountain, state.river && height < this.seaLevel - 1);
+    }
+
+    /**
+     * The middle one of five heights close together. Without this, a single hole in the ground would be taken for the
+     * surface, and everything above it would be pushed up into a needle.
+     */
+    private int typicalHeight(int x, int z) {
+        Cache cache = this.caches.get();
+        int[] around = cache.around;
+        around[0] = this.naturalHeight(cache, x, z);
+        around[1] = this.naturalHeight(cache, x - GRID, z);
+        around[2] = this.naturalHeight(cache, x + GRID, z);
+        around[3] = this.naturalHeight(cache, x, z - GRID);
+        around[4] = this.naturalHeight(cache, x, z + GRID);
+        Arrays.sort(around);
+        return around[2];
+    }
+
+    private int naturalHeight(Cache cache, int x, int z) {
+        long key = (long) x << 32 | z & 0xFFFFFFFFL;
+        int slot = (int) (key * 0x9E3779B97F4A7C15L >>> 52);
+
+        if (!cache.heightFilled[slot] || cache.heightKeys[slot] != key) {
+            cache.heights[slot] = this.natural.at(x, z);
+            cache.heightKeys[slot] = key;
+            cache.heightFilled[slot] = true;
+        }
+
+        return cache.heights[slot];
     }
 
     private void addRiver(State state, Part part, int x, int z) {
@@ -194,9 +224,8 @@ public final class SketchField {
         double base = state.height < this.seaLevel
                 ? Noise.lerp(state.height, this.seaLevel + 2.0, Noise.smooth(0.05, 0.35, inside))
                 : state.height;
-        // Drawn mountains replace natural ones, so the heights that were asked for are kept.
-        double raised = Noise.lerp(Math.max(base, mountain), Math.min(Math.max(base, mountain), Math.max(mountain, shape.high())),
-                Noise.smooth(0.0, 0.3, inside));
+        // Natural mountains that are even higher stay, because nobody expects this to dig a hole.
+        double raised = Math.max(base, mountain);
         state.height = raised;
 
         if (shape.biome() != null && inside > SLOPE) {
@@ -288,5 +317,9 @@ public final class SketchField {
         private final long[] keys = new long[CACHE];
         private final boolean[] filled = new boolean[CACHE];
         private final Column[] columns = new Column[CACHE];
+        private final long[] heightKeys = new long[CACHE];
+        private final boolean[] heightFilled = new boolean[CACHE];
+        private final int[] heights = new int[CACHE];
+        private final int[] around = new int[5];
     }
 }

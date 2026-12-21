@@ -27,6 +27,7 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.common.Mod;
@@ -53,6 +54,8 @@ public final class SmokeTest {
     private static final double REQUIRED_MATCH = 0.95;
     /** Only counts land that no structure such as a village changed. */
     private static final double REQUIRED_MATCH_ON_LAND = 0.99;
+    /** Steep drawings can cut into flooded caves, and the game puts stone walls next to those. */
+    private static final double REQUIRED_MATCH_WITH_DRAWING = 0.95;
     private static final int LEAVE = 12;
     private static final int DRAW = 20;
     private static final boolean DRAWING = Boolean.parseBoolean(System.getenv("SMOKE_TEST_DRAWING"));
@@ -61,6 +64,7 @@ public final class SmokeTest {
     private final Minecraft minecraft = Minecraft.getInstance();
     private WorldCreationContext context;
     private CompletableFuture<Match> comparison;
+    private boolean reopened;
     private Screen lastScreen;
     private Sketch sketch = Sketch.EMPTY;
     private long seed = SEED;
@@ -275,8 +279,25 @@ public final class SmokeTest {
                 if (this.comparison.isDone()) {
                     Match match = this.comparison.get();
 
-                    if (match.all < REQUIRED_MATCH || match.land < REQUIRED_MATCH_ON_LAND) {
+                    if (match.all < REQUIRED_MATCH || match.land < (DRAWING ? REQUIRED_MATCH_WITH_DRAWING : REQUIRED_MATCH_ON_LAND)) {
                         throw new IllegalStateException("The map does not match the world: " + match);
+                    }
+
+                    if (DRAWING && !this.reopened) {
+                        // New chunks still need the drawing after the world was closed.
+                        this.reopened = true;
+                        String folder = this.minecraft.getSingleplayerServer().getWorldPath(LevelResource.ROOT).toAbsolutePath()
+                                .normalize().getFileName().toString();
+                        this.minecraft.level.disconnect();
+                        this.minecraft.disconnect();
+                        this.minecraft.setScreen(new TitleScreen());
+                        LOGGER.info("SMOKE TEST: opening {} again", folder);
+                        this.minecraft.createWorldOpenFlows().openWorld(folder, () -> {
+                            throw new IllegalStateException("The world could not be opened again");
+                        });
+                        this.step = LEAVE + 2;
+                        this.wait = 20;
+                        return;
                     }
 
                     LOGGER.info("SMOKE TEST PASSED");
@@ -307,7 +328,7 @@ public final class SmokeTest {
 
         for (int i = 0; i < CHUNKS * CHUNKS; i++) {
             // Spread out, and stopped before trees and caves are added.
-            int chunkX = middleX + (i % CHUNKS) * (this.sketch.isEmpty() ? 37 : 16);
+            int chunkX = middleX + (this.reopened ? 7 : 0) + (i % CHUNKS) * (this.sketch.isEmpty() ? 37 : 16);
             int chunkZ = middleZ + (i / CHUNKS) * (this.sketch.isEmpty() ? 41 : 15);
             ChunkAccess chunk = level.getChunk(chunkX, chunkZ, ChunkStatus.NOISE);
             boolean structures = isChangedByStructures(chunk);

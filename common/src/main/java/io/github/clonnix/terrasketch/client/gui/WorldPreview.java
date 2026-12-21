@@ -30,6 +30,8 @@ import java.util.stream.Stream;
 final class WorldPreview implements AutoCloseable {
     /** Waits until the player is done typing a seed, because starting a world is a lot of work. */
     private static final long SETTLE_TIME = 600L;
+    /** Most drawings have more than one line, so this waits a bit longer. */
+    private static final long DRAWING_TIME = 2000L;
 
     private final CreateWorldScreen parent;
     private final WorldRenderer renderer = new WorldRenderer();
@@ -93,7 +95,7 @@ final class WorldPreview implements AutoCloseable {
 
         this.stopWorld();
         this.compared = false;
-        this.startAt = Util.getMillis() + SETTLE_TIME;
+        this.startAt = Util.getMillis() + DRAWING_TIME;
     }
 
     private static List<Bounds> changes(Sketch before, Sketch after) {

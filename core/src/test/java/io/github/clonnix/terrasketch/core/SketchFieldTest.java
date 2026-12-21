@@ -70,6 +70,16 @@ class SketchFieldTest {
         assertEquals(130, highest, 7);
     }
 
+    @Test
+    void holesInTheGroundDoNotBecomeNeedles() {
+        SketchField.Heights withHoles = (x, z) -> Math.floorMod(x, 48) == 0 && Math.floorMod(z, 48) == 0 ? -40 : GROUND;
+        SketchField field = new SketchField(new Sketch(List.of(stroke(StrokeKind.HILLS, 900, 100, 90, 100))), 3L, SEA_LEVEL, 300, withHoles);
+
+        for (int x = -400; x <= 400; x += 4) {
+            assertTrue(field.shift(x, 0) <= 100 - GROUND, "The ground goes up too far at " + x);
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(StrokeKind.class)
     void nothingChangesOutsideOfTheBounds(StrokeKind kind) {

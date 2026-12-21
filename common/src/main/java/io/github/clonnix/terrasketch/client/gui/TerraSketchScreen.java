@@ -109,6 +109,7 @@ public final class TerraSketchScreen extends Screen {
         this.panel = null;
 
         if (this.drawing) {
+            this.editor.startWith(natural::typicalLandHeight);
             this.panel = new SketchPanel(this.editor, MARGIN, TOP, natural.minY() + 8, natural.maxHeight(),
                     this::addRenderableWidget, this::chooseBiome, this::toggleSearch);
             this.panel.showSearching(this.search != null);
@@ -242,9 +243,14 @@ public final class TerraSketchScreen extends Screen {
 
         this.editor.move(best.moveX(), best.moveZ());
         this.view = new MapView(this.view.centerX() + best.moveX(), this.view.centerZ() + best.moveZ(), this.view.blocksPerPixel());
-        this.camera = this.camera.withPosition(this.camera.x() + best.moveX(), this.camera.y(), this.camera.z() + best.moveZ());
+        this.camera = this.camera.withPosition(this.camera.x() + best.moveX(), this.heightAbove(this.editor.sketch()), this.camera.z() + best.moveZ());
         this.showSeed(best.seed());
         this.searchResult = Component.translatable("terrasketch.search.result", Math.round(best.score() * 100.0), seeds);
+    }
+
+    /** High enough to see everything that was drawn. */
+    private double heightAbove(Sketch sketch) {
+        return sketch.strokes().stream().mapToInt(stroke -> stroke.shape().high()).max().orElse(0) + 40.0;
     }
 
     private void stopSearch() {

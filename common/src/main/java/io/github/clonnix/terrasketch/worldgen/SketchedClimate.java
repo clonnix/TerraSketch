@@ -43,7 +43,7 @@ final class SketchedClimate implements DensityFunction.SimpleFunction {
 
         return switch (this.number) {
             case CONTINENTS -> this.continents(value, column);
-            case EROSION -> column.mountain() > 0.3 ? Math.min(value, column.mountain() > 0.55 ? -0.85 : -0.5) : value;
+            case EROSION -> this.isPeak(column) ? Math.min(value, -0.85) : this.isSlope(column) ? Math.min(value, -0.5) : value;
             case RIDGES -> this.ridges(value, column);
             default -> value;
         };
@@ -63,11 +63,15 @@ final class SketchedClimate implements DensityFunction.SimpleFunction {
 
     /** Peaks are in the middle of this number's range and slopes around it, while rivers are close to zero. */
     private double ridges(double value, SketchField.Column column) {
-        if (column.mountain() <= 0.3 || column.height() < this.seaLevel) {
-            return value;
-        }
+        return this.isPeak(column) ? Math.copySign(0.66, value) : this.isSlope(column) ? Math.copySign(0.45, value) : value;
+    }
 
-        return Math.copySign(column.mountain() > 0.55 ? 0.66 : 0.45, value);
+    private boolean isPeak(SketchField.Column column) {
+        return column.mountain() > 0.5 && column.height() > this.seaLevel + 75;
+    }
+
+    private boolean isSlope(SketchField.Column column) {
+        return column.mountain() > 0.3 && column.height() > this.seaLevel + 40;
     }
 
     @Override

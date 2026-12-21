@@ -37,7 +37,7 @@
   "terrasketch.biome.title": "Choose a biome",
   "terrasketch.biome.any": "Any biome",
   "terrasketch.biome.search": "Search",
-  "terrasketch.map.draw": "Drag to draw, right-drag to move",
+  "terrasketch.map.draw": "Drag to draw",
   "terrasketch.search.running": "%s seeds, best %s%%",
   "terrasketch.search.result": "%s%% alike, %s seeds"
 }

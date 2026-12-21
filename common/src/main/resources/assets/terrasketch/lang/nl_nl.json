@@ -37,7 +37,7 @@
   "terrasketch.biome.title": "Kies een biome",
   "terrasketch.biome.any": "Elk biome",
   "terrasketch.biome.search": "Zoeken",
-  "terrasketch.map.draw": "Sleep om te tekenen, rechts om te schuiven",
+  "terrasketch.map.draw": "Sleep om te tekenen",
   "terrasketch.search.running": "%s seeds, beste %s%%",
   "terrasketch.search.result": "%s%% gelijk, %s seeds"
 }

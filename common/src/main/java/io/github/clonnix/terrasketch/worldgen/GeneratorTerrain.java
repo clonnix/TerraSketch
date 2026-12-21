@@ -29,6 +29,7 @@ import net.minecraft.world.level.levelgen.RandomState;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.stream.IntStream;
 
 /**
  * The terrain of whatever generator the player selected, vanilla or modded. Asks the generator's own formulas, so
@@ -148,6 +149,14 @@ public final class GeneratorTerrain implements Terrain {
             return new SearchTerrain(router, TerrainBending.sampler(router, this.settings),
                     withBiomes ? this.generator.getBiomeSource() : null, this.minY, this.maxY);
         };
+    }
+
+    /** About how high the land is, for drawings to start with heights that fit. */
+    public int typicalLandHeight() {
+        SeedSearch.World world = this.searchWorlds(false).open(this.seed);
+        int[] land = IntStream.range(0, 100).map(i -> world.height((i % 10 - 5) * 700, (i / 10 - 5) * 700))
+                .filter(height -> height >= this.seaLevel()).sorted().toArray();
+        return land.length == 0 ? this.seaLevel() + 12 : land[land.length / 2];
     }
 
     /** The ids of all biomes that this generator can make. */
