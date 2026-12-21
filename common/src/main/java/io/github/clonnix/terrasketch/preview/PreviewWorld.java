@@ -157,7 +157,7 @@ public final class PreviewWorld implements AutoCloseable {
         if (this.server != null && this.level == null && !this.failed) {
             if (this.server.isStarted()) {
                 this.level = this.server.overworld();
-            } else if (this.server.isStopped()) {
+            } else if (this.server.hasEnded()) {
                 this.fail(new IllegalStateException("The preview world did not start"));
             }
         }

@@ -50,7 +50,7 @@ public final class PreviewServer extends MinecraftServer {
         return this.started && this.isRunning();
     }
 
-    boolean isStopped() {
+    boolean hasEnded() {
         return !this.getRunningThread().isAlive();
     }
 
