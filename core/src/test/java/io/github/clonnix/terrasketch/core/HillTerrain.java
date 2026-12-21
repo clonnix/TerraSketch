@@ -1,5 +1,6 @@
 package io.github.clonnix.terrasketch.core;
 
+import io.github.clonnix.terrasketch.core.terrain.CellInterpolator;
 import io.github.clonnix.terrasketch.core.terrain.Terrain;
 import io.github.clonnix.terrasketch.core.terrain.TerrainSampler;
 
@@ -32,6 +33,8 @@ final class HillTerrain implements Terrain {
 
     @Override
     public TerrainSampler openSampler() {
+        CellInterpolator cells = new CellInterpolator(HillTerrain::density, this.cellWidth(), this.cellHeight(), this.minY(), this.maxY());
+
         return new TerrainSampler() {
             @Override
             public boolean hasDensity() {
@@ -40,8 +43,7 @@ final class HillTerrain implements Terrain {
 
             @Override
             public double density(int x, int y, int z) {
-                double hills = 140.0 + 60.0 * Math.sin(x / 70.0) * Math.cos(z / 90.0);
-                return hills - y + 9.0 * Math.sin(x / 9.0) * Math.sin(y / 11.0);
+                return cells.at(x, y, z);
             }
 
             @Override
@@ -54,5 +56,10 @@ final class HillTerrain implements Terrain {
                 return underwater ? 0x3F76E4 : 0x79C05A;
             }
         };
+    }
+
+    private static double density(int x, int y, int z) {
+        double hills = 140.0 + 60.0 * Math.sin(x / 70.0) * Math.cos(z / 90.0);
+        return hills - y + 9.0 * Math.sin(x / 9.0) * Math.sin(y / 11.0);
     }
 }

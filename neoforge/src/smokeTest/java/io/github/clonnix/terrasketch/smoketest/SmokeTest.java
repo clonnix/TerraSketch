@@ -161,11 +161,10 @@ public final class SmokeTest {
             int chunkX = FAR_CHUNK + (i % CHUNKS) * 37;
             int chunkZ = -FAR_CHUNK + (i / CHUNKS) * 41;
             ChunkAccess chunk = level.getChunk(chunkX, chunkZ, ChunkStatus.NOISE);
-            int[] expected = sampler.area(chunkX << 4, chunkZ << 4, 16, 1);
 
-            for (int column = 0; column < expected.length; column++) {
+            for (int column = 0; column < 256; column++) {
                 int height = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, column & 15, column >> 4);
-                int difference = Math.abs(height - expected[column]);
+                int difference = Math.abs(height - sampler.exact((chunkX << 4) + (column & 15), (chunkZ << 4) + (column >> 4)));
                 same += difference == 0 ? 1 : 0;
                 largest = Math.max(largest, difference);
                 total++;

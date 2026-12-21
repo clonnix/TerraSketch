@@ -5,9 +5,9 @@
   "terrasketch.button.use": "Deze seed gebruiken",
   "terrasketch.seed": "Seed",
   "terrasketch.map.info": "X %s, Z %s, hoogte %s",
-  "terrasketch.map.help": "Sleep om te bewegen, scrol om te zoomen, klik om erheen te vliegen",
+  "terrasketch.map.help": "Sleep, scrol, of klik om erheen te gaan",
   "terrasketch.view.info": "X %s, Y %s, Z %s",
-  "terrasketch.view.help": "Sleep om te kijken, WASD om te vliegen, spatie en shift voor hoogte",
+  "terrasketch.view.help": "Sleep om te kijken, WASD, spatie, shift",
   "terrasketch.loading": "Terrein wordt gemaakt...",
   "terrasketch.error": "Dit wereldtype kan niet worden getoond. Kijk in het logboek."
 }

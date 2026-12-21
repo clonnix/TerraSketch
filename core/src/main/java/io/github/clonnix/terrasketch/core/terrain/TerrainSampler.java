@@ -8,7 +8,7 @@ public interface TerrainSampler {
     /** Whether {@link #density} works. If not, only {@link #surfaceHeight} can be used. */
     boolean hasDensity();
 
-    /** Above zero is solid, zero or below is air or water. */
+    /** The density of one block, exactly like the game would use it. Above zero is solid, the rest is air or water. */
     double density(int x, int y, int z);
 
     /** The highest solid block of a column. Only called when there is no density to read. */

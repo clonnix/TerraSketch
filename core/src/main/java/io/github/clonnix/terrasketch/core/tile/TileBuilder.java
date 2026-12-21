@@ -57,16 +57,14 @@ public final class TileBuilder {
         int startX = key.startX() - cell;
         int startZ = key.startZ() - cell;
 
-        if (cell < terrain.cellWidth()) {
-            return reader.area(startX, startZ, BORDER, cell);
-        }
-
         // Distant cells are wide, so looking twice as coarsely is not visible there.
         int step = cell >= 32 ? terrain.cellHeight() * 2 : terrain.cellHeight();
         int[] heights = new int[BORDER * BORDER];
 
         for (int i = 0; i < heights.length; i++) {
-            heights[i] = reader.column(startX + (i % BORDER) * cell, startZ + (i / BORDER) * cell, step);
+            int x = startX + (i % BORDER) * cell;
+            int z = startZ + (i / BORDER) * cell;
+            heights[i] = cell < terrain.cellWidth() ? reader.exact(x, z) : reader.approximate(x, z, step);
         }
 
         return heights;

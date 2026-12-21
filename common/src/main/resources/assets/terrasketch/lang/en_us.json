@@ -5,9 +5,9 @@
   "terrasketch.button.use": "Use this seed",
   "terrasketch.seed": "Seed",
   "terrasketch.map.info": "X %s, Z %s, height %s",
-  "terrasketch.map.help": "Drag to move, scroll to zoom, click to fly there",
+  "terrasketch.map.help": "Drag, scroll, or click to fly there",
   "terrasketch.view.info": "X %s, Y %s, Z %s",
-  "terrasketch.view.help": "Drag to look, WASD to fly, Space and Shift for height",
+  "terrasketch.view.help": "Drag to look, WASD, Space, Shift",
   "terrasketch.loading": "Building terrain...",
   "terrasketch.error": "This world type can't be shown. See the log for details."
 }
