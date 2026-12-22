@@ -197,8 +197,8 @@ final class Wishes {
 
         double off = Math.abs(height - dot.point.height()) - dot.point.heightOff();
         boolean right = off <= 0.0;
-        // Just missing it is clearly worse than being right.
-        double rating = right ? 1.0 : Math.clamp(1.0 - off / FADE, 0.0, 1.0) * 0.8;
+        // Just missing it is clearly worse than being right, and closer is always better.
+        double rating = right ? 1.0 : 0.8 / (1.0 + off * off / 625.0);
 
         if (kind.isWater() && height >= this.seaLevel - 1 || (kind == StrokeKind.LAND || kind == StrokeKind.HILLS) && height < this.seaLevel - 1) {
             right = false;

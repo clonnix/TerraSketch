@@ -123,7 +123,7 @@ public final class SeedSearch implements AutoCloseable {
             Match match = new Match(rough.seed, moveX, moveZ, score, !lenient);
             Match winner = this.best.accumulateAndGet(match, (a, b) -> a == null || b.isBetterThan(a) ? b : a);
 
-            if (winner.complete && winner.score >= this.cutoff) {
+            if (winner.complete && winner.score >= this.cutoff - 1.0e-9) {
                 this.stopped.set(true);
             }
         }
