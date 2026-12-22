@@ -27,6 +27,8 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     /** How many batches are with the card at the same time. */
     private static final int TURNS_AHEAD = 3;
     private static final int FIRST_SEEDS = 256;
+    /** The part of the seeds that should pass the coarse look. Less of them would save hardly any time, but lose good ones. */
+    private static final double PASSING = 0.08;
     private static final long TELL_AFTER = 20_000_000_000L;
     private static final int FEWEST_SEEDS = 64;
     private static final float FULL_SCORE = 1048575.0F;
@@ -59,6 +61,9 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     private long lastRead;
     private long allSeeds;
     private long opened;
+    /** Only seeds with a better coarse score get a closer look. Follows from how many of them do. */
+    private double coarseNeeded = -1.0;
+    private long passedSeeds;
     private boolean told;
 
     /** Has to be used and closed by the thread that opens it. */
@@ -107,6 +112,8 @@ final class GraphicsScout implements SeedSearch.BulkScout {
             }
 
             this.compare(scout);
+            this.coarseNeeded = 0.0;
+            this.passedSeeds = 0L;
             this.shuffleTime = 0L;
             this.lookTime = 0L;
             this.opened = System.nanoTime();
@@ -240,6 +247,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         GL43C.glUniform1ui(5, MOST_RESULTS);
         GL43C.glUniform2i(6, this.grid[0], this.grid[1]);
         GL43C.glUniform1i(7, this.grid[2]);
+        GL43C.glUniform1f(8, (float) this.coarseNeeded);
         GL43C.glBeginQuery(GL43C.GL_TIME_ELAPSED, this.clocks[slot * 2 + 1]);
         GL43C.glDispatchCompute(count, 1, 1);
         GL43C.glEndQuery(GL43C.GL_TIME_ELAPSED);
@@ -249,6 +257,13 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         this.waiting.addLast(new Batch(seeds, slot, lenient, start));
     }
 
+    /** Drawings without coarse probes never report that a seed passed, so the number goes down and does nothing. */
+    private void chooseCoarse(int passed, int seeds) {
+        this.passedSeeds += passed;
+        double change = Math.log(Math.max(0.25, passed) / seeds / PASSING) / Math.log(2.0);
+        this.coarseNeeded = Math.clamp(this.coarseNeeded + Math.clamp(change, -2.0, 2.0) * 0.01, 0.0, 0.99);
+    }
+
     private List<SeedSearch.Match> read(Batch batch) {
         GL43C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, this.resultBuffers[batch.slot]);
         // Waits until the card is done.
@@ -256,6 +271,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         GL43C.glGetBufferSubData(GL43C.GL_SHADER_STORAGE_BUFFER, 0L, head);
         this.shuffleTime += GL43C.glGetQueryObjectui64(this.clocks[batch.slot * 2], GL43C.GL_QUERY_RESULT);
         this.lookTime += GL43C.glGetQueryObjectui64(this.clocks[batch.slot * 2 + 1], GL43C.GL_QUERY_RESULT);
+        this.chooseCoarse(head[1], batch.seeds.length);
         int problem = GL43C.glGetError();
 
         if (problem != GL43C.GL_NO_ERROR) {
@@ -290,10 +306,11 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     private void tellSpeed() {
         if (this.allSeeds > 0L) {
             TerraSketch.LOGGER.info("The graphics card looked at {} seeds, {} per second, about {} at once. A seed takes {} microseconds and a turn {} more. "
-                            + "The card itself says {} for shuffling and {} for looking",
+                            + "The card itself says {} for shuffling and {} for looking. {}",
                     this.allSeeds, (long) (this.allSeeds * 1.0e9 / (System.nanoTime() - this.opened)), this.size.usual(),
                     String.format(Locale.ROOT, "%.2f", this.size.perSeed() * 1.0e6), (long) (this.size.perTurn() * 1.0e6),
-                    String.format(Locale.ROOT, "%.2f", this.shuffleTime / 1.0e3 / this.allSeeds), String.format(Locale.ROOT, "%.2f", this.lookTime / 1.0e3 / this.allSeeds));
+                    String.format(Locale.ROOT, "%.2f", this.shuffleTime / 1.0e3 / this.allSeeds), String.format(Locale.ROOT, "%.2f", this.lookTime / 1.0e3 / this.allSeeds),
+                    this.passedSeeds == 0L ? "There was no coarse look" : String.format(Locale.ROOT, "%.1f%% passed the coarse look, which now needs %.2f", this.passedSeeds * 100.0 / this.allSeeds, this.coarseNeeded));
         }
     }
 

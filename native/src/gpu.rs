@@ -429,7 +429,7 @@ layout(local_size_x = {THREADS}) in;
 struct Probe {{ ivec4 what; ivec4 cells; ivec4 weight_depth; }};
 layout(std430, binding = 1) readonly buffer Tables {{ uint shuffled[]; }};
 layout(std430, binding = 2) readonly buffer Probes {{ Probe probes[]; }};
-layout(std430, binding = 3) buffer Results {{ uint found; uint space[3]; uvec4 results[]; }};
+layout(std430, binding = 3) buffer Results {{ uint found; uint passed; uint space[2]; uvec4 results[]; }};
 layout(location = 0) uniform uint count;
 layout(location = 1) uniform int probe_count;
 layout(location = 2) uniform int step_size;
@@ -439,6 +439,8 @@ layout(location = 5) uniform uint most_results;
 layout(std140, binding = 0) uniform Numbers {{ vec4 numbers[{}]; }};
 layout(location = 6) uniform ivec2 origin;
 layout(location = 7) uniform int columns;
+// The coarse probes come first, and only seeds with more than this go on to the others.
+layout(location = 8) uniform float coarse_needed;
 // The ground at the cells of the grid, two in one number. The highest bit of each half says that it is known, or that it
 // is in the queue.
 shared uint heights[{}];
@@ -514,8 +516,19 @@ void main() {{
     int now = 0;
     // The heights for all probes before this one are known, for every move that is left.
     int ready = 0;
+    bool coarse = probes[0].weight_depth.z == 1;
     for (int p = 0; p < probe_count; p++) {{
         Probe probe = probes[p];
+        if (coarse && probe.weight_depth.z == 0) {{
+            // Starts again with all moves, and what the coarse probes asked for is still known.
+            coarse = false;
+            for (int i = int(thread); i < {moves}; i += {THREADS}) {{ moves[now][i] = i; scores[now][i] = 0.0; }}
+            alive = {moves}u;
+            possible = 1.0;
+            ready = p;
+            if (thread == 0u) atomicAdd(passed, 1u);
+            barrier();
+        }}
         if (p >= ready) {{
             // Calculating a height is nearly all of the work, and takes the same time for one thread as for all of them.
             // So the missing ones are collected first, and what the next probes need fills up the last turn.
@@ -526,7 +539,7 @@ void main() {{
             barrier();
             if (asked > 0u) {{
                 uint full = (asked + {THREADS}u - 1u) / {THREADS}u * {THREADS}u;
-                for (int more = 0; more < {AHEAD} && ready < probe_count && asked < full; more++) {{
+                for (int more = 0; more < {AHEAD} && ready < probe_count && asked < full && (probes[ready].weight_depth.z == 1) == coarse; more++) {{
                     ask(probes[ready], now, thread, alive, full);
                     barrier();
                     asked = queued;
@@ -559,7 +572,7 @@ void main() {{
                 if (sides_of(probe) == 3) sides = max(ground(move + probe.cells.y), ground(move + probe.cells.z));
                 score += weight * rate(kind, height, sides, probe.what.y, probe.what.z, intBitsToFloat(probe.weight_depth.y));
             }}
-            if (score + possible > needed) {{
+            if (score + possible > (coarse ? coarse_needed : needed)) {{
                 uint slot = atomicAdd(left, 1u);
                 moves[1 - now][slot] = number;
                 scores[1 - now][slot] = score;

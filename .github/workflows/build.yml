@@ -114,6 +114,11 @@ jobs:
             mods: jjthunder-to-the-max
             drawing: true
             graphics: true
+          - name: drawing-large
+            mods: ""
+            drawing: true
+            graphics: true
+            large: true
           - name: drawing-c2me
             mods: terralith tectonic c2me-neoforge
             drawing: true
@@ -201,6 +206,7 @@ jobs:
           SMOKE_TEST_GRAPHICS: ${{ matrix.graphics || false }}
           SMOKE_TEST_EXPORT: ${{ contains(github.event.head_commit.message, '[export]') }}
           SMOKE_TEST_CUSTOM_SETTINGS: ${{ matrix.custom || false }}
+          SMOKE_TEST_LARGE: ${{ matrix.large || false }}
           SMOKE_TEST_TYPE: ${{ matrix.type }}
         run: xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :neoforge:runSmokeTest
 

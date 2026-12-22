@@ -13,6 +13,7 @@
 - Search for a seed that is like the drawing, until it is as good as you want
 - The search uses all threads of the processor and the graphics card
 - The graphics card no longer waits for single heights, which makes large drawings a lot faster
+- Large drawings without strict points start with a coarse look, which sorts out most seeds a lot faster
 - The game keeps running while slow terrain mods such as Sprez's Realistic Terrain Generator answer questions
 - Heights above flooded caves at the coast are right more often
 - Preview worlds that were left behind by a crash are deleted when the game starts

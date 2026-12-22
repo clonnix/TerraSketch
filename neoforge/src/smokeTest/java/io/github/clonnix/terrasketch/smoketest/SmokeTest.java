@@ -79,6 +79,9 @@ public final class SmokeTest {
     /** A world type that is only looked at, or empty. */
     private static final String TYPE = Objects.requireNonNullElse(System.getenv("SMOKE_TEST_TYPE"), "");
     private static final boolean DRAWING = Boolean.parseBoolean(System.getenv("SMOKE_TEST_DRAWING"));
+    /** A drawing with many points and no strict ones, which the search starts with a coarse look for. */
+    private static final boolean LARGE = Boolean.parseBoolean(System.getenv("SMOKE_TEST_LARGE"));
+    private static final Strictness STRICTNESS = LARGE ? Strictness.MAYBE : Strictness.STRICT;
     private static final boolean EXPORT = Boolean.parseBoolean(System.getenv("SMOKE_TEST_EXPORT"));
     private static final boolean CUSTOM_SETTINGS = Boolean.parseBoolean(System.getenv("SMOKE_TEST_CUSTOM_SETTINGS"));
 
@@ -263,7 +266,7 @@ public final class SmokeTest {
                 this.next(5);
             }
             case DRAW + 4 -> {
-                click(screen, Strictness.STRICT);
+                click(screen, STRICTNESS);
                 double[] dot = hit(screen, "graph1");
                 screen.mouseMoved(dot[0], dot[1]);
                 screen.mouseClicked(dot[0], dot[1], 0);
@@ -275,7 +278,7 @@ public final class SmokeTest {
                 Stroke.Point point = ((TerraSketchUi) read(screen, "ui")).editor().sketch().strokes().getFirst().points().get(1);
                 LOGGER.info("SMOKE TEST: the strict point is {}", point);
 
-                if (point.strictness() != Strictness.STRICT || point.height() <= StrokeKind.MOUNTAINS.standardHeight()) {
+                if (point.strictness() != STRICTNESS || point.height() <= StrokeKind.MOUNTAINS.standardHeight()) {
                     throw new IllegalStateException("The point did not change");
                 }
 
@@ -286,6 +289,12 @@ public final class SmokeTest {
                 }
 
                 this.save("4-drawing-mountains");
+
+                if (LARGE) {
+                    this.draw(screen, StrokeKind.MOUNTAINS, 0.2, 0.2, 0.3, 0.17, 0.45, 0.17, 0.55, 0.2);
+                    this.draw(screen, StrokeKind.HILLS, 0.2, 0.6, 0.3, 0.63, 0.45, 0.6, 0.55, 0.63);
+                }
+
                 this.draw(screen, StrokeKind.RIVER, 0.15, 0.5, 0.3, 0.46, 0.45, 0.5, 0.6, 0.47);
                 this.draw(screen, StrokeKind.STRUCTURE, 0.63, 0.3);
                 this.draw(screen, StrokeKind.BIOME, 0.14, 0.24);

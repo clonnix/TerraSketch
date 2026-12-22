@@ -13,6 +13,8 @@ const SLACK: i32 = 25;
 const FADE: f32 = 50.0;
 const SMALLEST_MOVE: i32 = 24;
 const UNKNOWN: i32 = i32::MIN;
+/// About how many probes are enough to see whether a seed is worth a closer look.
+const COARSE: usize = 30;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -83,15 +85,52 @@ impl Sketch {
 impl Sketch {
     /// The probes for the graphics card, twelve numbers for each. Strict rivers and canyons are there twice, the first time
     /// without their sides and without a weight, so the sides are only looked at where the middle is right.
+    ///
+    /// Large drawings start with some coarse probes, which are marked with a one. Those sort out most seeds.
     pub fn words(&self) -> Vec<u32> {
-        self.probes.iter().flat_map(|probe| {
+        let coarse = self.coarse();
+        coarse.iter().map(|probe| (probe, 1)).chain(self.probes.iter().map(|probe| (probe, 0))).flat_map(|(probe, coarse)| {
             let words = |only_middle: bool| {
                 [probe.kind as i32, probe.height, probe.height_off, i32::from(probe.required), probe.middle, probe.left, probe.right, i32::from(only_middle),
-                    if only_middle { 0 } else { probe.weight.to_bits() as i32 }, probe.depth.to_bits() as i32, 0, 0].map(|number| number as u32)
+                    if only_middle { 0 } else { probe.weight.to_bits() as i32 }, probe.depth.to_bits() as i32, coarse, 0].map(|number| number as u32)
             };
             let first = (probe.required && matches!(probe.kind, Kind::River | Kind::Canyon)).then(|| words(true));
             first.into_iter().chain([words(false)]).flatten()
         }).collect()
+    }
+}
+
+impl Sketch {
+    /// A part of the probes, moved to every second cell of the grid. The drawing also moves by two cells, so this asks for
+    /// a quarter of all heights at most, and still finds nearly all of the best seeds. Empty when it would not help: small
+    /// drawings do not need many heights, and strict points already sort out more than this could.
+    pub fn coarse(&self) -> Vec<Probe> {
+        if self.probes.len() < COARSE * 5 / 4 || self.probes.iter().any(|probe| probe.required) {
+            return Vec::new();
+        }
+
+        let every = (self.probes.len() / COARSE).max(1);
+        let mut kept: Vec<Probe> = self.probes.iter().skip(every / 2).step_by(every).cloned().collect();
+        let all: f32 = kept.iter().map(|probe| probe.weight).sum();
+        let columns = self.columns;
+        let place = |cell: i32| (cell % columns, cell / columns);
+        // Sides stay outside of the river or canyon.
+        let away = |by: i32| by.signum() * ((by.abs() + 1) & !1);
+        let inside = |cell: i32, size: i32| if cell < RANGE { RANGE } else if cell >= size - RANGE { cell - 2 } else { cell };
+
+        for probe in &mut kept {
+            let (x, z) = place(probe.middle);
+            let middle = (x & !1, z & !1);
+            let side = |cell: i32| {
+                let (side_x, side_z) = place(cell);
+                inside(middle.1 + away(side_z - z), self.rows) * columns + inside(middle.0 + away(side_x - x), columns)
+            };
+            (probe.left, probe.right) = (side(probe.left), side(probe.right));
+            probe.middle = middle.1 * columns + middle.0;
+            probe.weight /= all;
+        }
+
+        kept
     }
 }
 
@@ -172,6 +211,11 @@ impl<'a> Scout<'a> {
         let best = self.best_of_moves(needed, true)?;
         let step = self.sketch.step;
         Some(Match { seed, move_x: self.move_x(best.0) * step, move_z: self.move_z(best.0) * step, score: best.1 })
+    }
+
+    /// How many heights the last look had to calculate.
+    pub fn asked(&self) -> usize {
+        self.heights.iter().filter(|&&height| height != UNKNOWN).count()
     }
 
     /// The score of the drawing on the grid, after moving it by so many cells.
