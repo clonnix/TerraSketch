@@ -8,6 +8,7 @@
 - Try seeds and use the one you like for a new world
 - Draw mountains, hills, land, sea, rivers, canyons, biomes and structures as points with lines between them
 - Every point has its own height and strictness, and strict points rule worlds out
+- Lines can count as a whole, so mountains also have to be there between the points
 - A graph with the height along the line, and what the found world has there
 - Search for a seed that is like the drawing, until it is as good as you want
 - The search uses all threads of the processor and the graphics card

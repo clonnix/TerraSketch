@@ -13,7 +13,14 @@ final class Wishes {
     /** A world that misses a strict point. */
     static final double RULED_OUT = -1.0;
 
-    private static final double POINTS_PART = 0.6;
+    /** Every so many blocks along a line that has to be right everywhere, up to this many times. */
+    private static final double LINE_SPACING = 80.0;
+    private static final int MOST_LINE_PLACES = 32;
+    /** One in this many places may miss it. Even the longest mountain range has a pass. */
+    static final int GAPS = 10;
+    /** Lines may always be this far off, because nothing natural is perfectly straight. */
+    private static final double SMALLEST_REACH = 100.0;
+    private static final double[] SIDEWAYS = {0.0, 0.5, -0.5, 1.0, -1.0};
     private static final int SECTIONS = 8;
     private static final int PROFILE = 120;
     /** Natural rivers wind, so water this close to the line still counts. */
@@ -23,6 +30,7 @@ final class Wishes {
     private static final double FADE = 60.0;
 
     private final List<Dot> dots = new ArrayList<>();
+    private final List<Dot> places = new ArrayList<>();
     private final List<Section> sections = new ArrayList<>();
     private final int strokes;
     private final int seaLevel;
@@ -40,6 +48,8 @@ final class Wishes {
                 .thenComparing(dot -> dot.stroke.kind() == StrokeKind.STRUCTURE)
                 // Biomes take longer than heights.
                 .thenComparing(dot -> dot.stroke.shape().id() != null));
+        this.places.sort(Comparator.comparing((Dot place) -> place.stroke.shape().id() != null).thenComparing(place -> place.stroke.shape().line() != LineRule.STRICT)
+                .thenComparingInt(place -> place.number * 7 % MOST_LINE_PLACES));
         // Every stroke gets a turn early on, so worlds that are bad at one of them are dropped quickly.
         this.sections.sort(Comparator.comparing((Section section) -> section.stroke.shape().id() != null)
                 .thenComparingInt(section -> section.number * 5 % SECTIONS));
@@ -64,7 +74,8 @@ final class Wishes {
         StrokeLine line = new StrokeLine(stroke.points());
         boolean onlyPoints = stroke.kind() == StrokeKind.STRUCTURE;
         double weights = stroke.points().stream().mapToDouble(point -> point.strictness().weight()).sum();
-        double part = (onlyPoints ? 1.0 : POINTS_PART) / this.strokes;
+        LineRule rule = stroke.points().size() == 1 ? LineRule.LOOSE : stroke.shape().line();
+        double part = (onlyPoints ? 1.0 : rule.pointsPart()) / this.strokes;
 
         for (int i = 0; i < stroke.points().size(); i++) {
             Stroke.Point point = stroke.points().get(i);
@@ -75,13 +86,21 @@ final class Wishes {
             return;
         }
 
+        if (rule.isWhole()) {
+            double[] places = line.everywhere(LINE_SPACING, MOST_LINE_PLACES);
+
+            for (int i = 0; i < places.length; i++) {
+                this.places.add(new Dot(stroke, line.at(places[i]), line.side(places[i]), rule.linePart() / this.strokes / places.length, number, i));
+            }
+        }
+
         int count = line.end() == 0.0 ? 1 : SECTIONS;
 
         for (int i = 0; i < count; i++) {
             double place = count == 1 ? 0.0 : line.end() * i / (count - 1);
             Stroke.Point point = line.at(place);
             this.sections.add(new Section(stroke, point, line.side(place), stroke.shape().width() * point.widthFactor() / 2.0,
-                    (1.0 - POINTS_PART) / this.strokes / count, i, number));
+                    (1.0 - rule.pointsPart() - rule.linePart()) / this.strokes / count, i, number));
         }
     }
 
@@ -110,6 +129,23 @@ final class Wishes {
             }
         }
 
+        int[] missed = new int[this.places.isEmpty() ? 0 : this.strokes];
+
+        for (Dot place : this.places) {
+            Found found = this.lookBeside(place, world, moveX, moveZ);
+
+            if (!found.right && place.stroke.shape().line() == LineRule.STRICT && ++missed[place.strokeNumber] > this.allowedGaps(place.strokeNumber) && !lenient) {
+                return RULED_OUT;
+            }
+
+            score += found.rating * place.weight;
+            left -= place.weight;
+
+            if (score + left <= needed) {
+                return score;
+            }
+        }
+
         for (Section section : this.sections) {
             score += this.rate(section, world, moveX, moveZ) * section.weight;
             left -= section.weight;
@@ -120,6 +156,10 @@ final class Wishes {
         }
 
         return Math.min(1.0, score);
+    }
+
+    private int allowedGaps(int stroke) {
+        return (int) this.places.stream().filter(place -> place.strokeNumber == stroke).count() / GAPS;
     }
 
     /** What is really there for every point, in the order of the sketch. */
@@ -139,6 +179,16 @@ final class Wishes {
                 }
             }
 
+            Boolean[] places = new Boolean[(int) this.places.stream().filter(place -> place.strokeNumber == number).count()];
+
+            for (Dot place : this.places) {
+                if (place.strokeNumber == number) {
+                    Found found = this.lookBeside(place, world, moveX, moveZ);
+                    score += found.rating * place.weight;
+                    places[place.number] = found.right;
+                }
+            }
+
             for (Section section : this.sections) {
                 if (section.strokeNumber == number) {
                     score += this.rate(section, world, moveX, moveZ) * section.weight;
@@ -153,7 +203,7 @@ final class Wishes {
                 profile.add(world.height((int) (point.x() + moveX), (int) (point.z() + moveZ)));
             }
 
-            reports.add(new SeedSearch.StrokeReport(Math.min(1.0, score * this.strokes), Arrays.asList(points), profile));
+            reports.add(new SeedSearch.StrokeReport(Math.min(1.0, score * this.strokes), Arrays.asList(points), profile, Arrays.asList(places)));
         }
 
         return reports;
@@ -181,6 +231,27 @@ final class Wishes {
             }
 
             if (found.right || point.placeOff() < 4) {
+                break;
+            }
+        }
+
+        return best;
+    }
+
+    /** Like for a point, but only across the line. Otherwise a single peak could fill the gaps next to it. */
+    private Found lookBeside(Dot place, SeedSearch.World world, int moveX, int moveZ) {
+        Stroke.Point point = place.point;
+        double reach = Math.min(point.placeOff(), Math.max(SMALLEST_REACH, place.stroke.shape().width() * point.widthFactor() / 4.0));
+        Found best = null;
+
+        for (double sideways : SIDEWAYS) {
+            Found found = this.lookAt(place, world, (int) (point.x() + moveX + place.side[0] * sideways * reach), (int) (point.z() + moveZ + place.side[1] * sideways * reach));
+
+            if (best == null || found.rating > best.rating) {
+                best = found;
+            }
+
+            if (found.right) {
                 break;
             }
         }

@@ -1,5 +1,6 @@
 package io.github.clonnix.terrasketch.core.ui;
 
+import io.github.clonnix.terrasketch.core.sketch.LineRule;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import io.github.clonnix.terrasketch.core.sketch.Sketch;
 import io.github.clonnix.terrasketch.core.sketch.Stroke;
@@ -11,6 +12,7 @@ import io.github.clonnix.terrasketch.core.view.Frame;
 import io.github.clonnix.terrasketch.core.view.MapView;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -329,7 +331,9 @@ public final class TerraSketchUi {
 
         if (path.length > 1) {
             painter.line(path, selected ? 10.0 : 8.0, Painter.DARK, false);
-            painter.line(path, selected ? 5.0 : 4.0, color, false);
+            LineRule rule = stroke.shape().line();
+            // A line that only connects the points looks like it.
+            painter.line(path, (selected ? 5.0 : 4.0) + (rule.isWhole() ? 2.0 : 0.0), rule == LineRule.STRICT ? Painter.ACCENT : color, !rule.isWhole());
         }
 
         for (int i = 0; i < path.length; i++) {
@@ -590,6 +594,10 @@ public final class TerraSketchUi {
             if (this.editor.point() != null) {
                 y = this.paintPoints(painter, stroke, x, y);
                 y = this.paintStrictness(painter, stroke, x, y);
+
+                if (stroke.points().size() > 1) {
+                    y = this.paintLineRule(painter, stroke, x, y);
+                }
             } else {
                 y = this.wrapped(painter, this.host.text(kind == StrokeKind.STRUCTURE ? "hint.structure" : "hint.draw"), x, y) + 14.0;
             }
@@ -704,6 +712,26 @@ public final class TerraSketchUi {
         return y + cardHeight + 18.0;
     }
 
+    private double paintLineRule(Painter painter, Stroke stroke, double x, double y) {
+        LineRule chosen = stroke.shape().line();
+        painter.text(this.host.text("line.title"), x, y + 9.0, 16.0, Weight.BOLD, Painter.TEXT);
+        painter.box(x, y + 27.0, INNER, 42.0, 9.0, Painter.FIELD);
+        double part = (INNER - 6.0) / LineRule.values().length;
+
+        for (LineRule rule : LineRule.values()) {
+            this.choice(painter, rule, x + 3.0 + part * rule.ordinal(), y + 30.0, part, 36.0, this.host.text("line." + rule.name().toLowerCase(Locale.ROOT)),
+                    rule == chosen, Painter.ACCENT, Painter.ON_ACCENT, () -> {
+                        this.editor.changeShape(shape -> shape.withLine(rule));
+                        this.editor.endChange();
+                        this.repaint();
+                    });
+        }
+
+        painter.text(Painter.fit(this.host.text("line." + chosen.name().toLowerCase(Locale.ROOT) + ".hint"), 14.0, Weight.REGULAR, INNER),
+                x, y + 86.0, 14.0, Weight.REGULAR, Painter.MUTED);
+        return y + 112.0;
+    }
+
     private String blocks(int count) {
         return this.host.text("blocks", count);
     }
@@ -774,8 +802,8 @@ public final class TerraSketchUi {
 
                 if (found != null) {
                     long missed = found.points().stream().filter(point -> !point.right()).count();
-                    subtitle = missed == 0 ? this.host.text("result.all") : this.host.text("result.missed", missed, found.points().size());
-                    painter.right(percent(found.score()) + "%", x + INNER - 12.0, y + 31.0, 18.0, Weight.BOLD, missed == 0 ? Painter.GOOD : Painter.ACCENT);
+                    subtitle = missed > 0 ? this.host.text("result.missed", missed, found.points().size()) : this.host.text(found.hasLine() ? "result.all" : "result.gaps");
+                    painter.right(percent(found.score()) + "%", x + INNER - 12.0, y + 31.0, 18.0, Weight.BOLD, missed == 0 && found.hasLine() ? Painter.GOOD : Painter.ACCENT);
                 }
             }
 
@@ -874,6 +902,13 @@ public final class TerraSketchUi {
             }
 
             painter.icon(found.right() ? Icons.CHECK : Icons.CROSS, x + INNER - 17.0, y - 8.0, 16.0, found.right() ? Painter.GOOD : Painter.ACCENT);
+            y += 29.0;
+        }
+
+        if (!report.line().isEmpty()) {
+            painter.text(this.host.text("line.title"), x, y, 15.0, Weight.REGULAR, Painter.MUTED);
+            painter.right(report.rightParts() * 100 / report.line().size() + "%", x + INNER - 26.0, y, 15.0, Weight.SEMIBOLD, Painter.TEXT);
+            painter.icon(report.hasLine() ? Icons.CHECK : Icons.CROSS, x + INNER - 17.0, y - 8.0, 16.0, report.hasLine() ? Painter.GOOD : Painter.ACCENT);
             y += 29.0;
         }
 
@@ -1018,6 +1053,15 @@ public final class TerraSketchUi {
             painter.area(below, 0x478FD46B);
             painter.area(band, 0x1CFFFFFF);
             painter.line(ground, 3.0, Painter.GOOD, false);
+
+            for (int i = 0; i < report.line().size(); i++) {
+                if (!report.line().get(i)) {
+                    // The parts where the line has a gap.
+                    int from = i * (count - 1) / report.line().size();
+                    int to = (i + 1) * (count - 1) / report.line().size();
+                    painter.line(Arrays.copyOfRange(ground, from, to + 1), 4.0, Painter.ACCENT, false);
+                }
+            }
         } else {
             painter.area(band, 0x38FF7A4D);
         }

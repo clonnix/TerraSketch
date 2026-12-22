@@ -14,6 +14,7 @@ final class RoughLook {
     /** How many grid cells the sketch can move to each side. An even number, because every second place is tried first. */
     static final int RANGE = 14;
     private static final int SECTIONS = 6;
+    private static final int WHOLE_SECTIONS = 12;
     /** Estimated heights are about this far off, and the grid can just miss a peak. */
     private static final int SLACK = 25;
     private static final double FADE = 50.0;
@@ -67,15 +68,22 @@ final class RoughLook {
     private void addProbes(Stroke stroke, int strokes, List<Probe> all) {
         StrokeLine line = new StrokeLine(stroke.points());
         double weights = stroke.points().stream().mapToDouble(point -> point.strictness().weight()).sum();
+        LineRule rule = stroke.shape().line();
         boolean onlyPoints = stroke.kind() == StrokeKind.STRUCTURE || line.end() == 0.0;
 
         for (int i = 0; i < stroke.points().size(); i++) {
             Stroke.Point point = stroke.points().get(i);
-            all.add(this.probe(stroke, line, i, point.strictness().weight() / weights * (onlyPoints ? 1.0 : 0.6) / strokes, point.strictness().isRequired()));
+            all.add(this.probe(stroke, line, i, point.strictness().weight() / weights * (onlyPoints ? 1.0 : rule.pointsPart()) / strokes, point.strictness().isRequired()));
         }
 
-        for (int i = 0; i < SECTIONS && !onlyPoints; i++) {
-            all.add(this.probe(stroke, line, (i + 0.5) / SECTIONS * line.end(), 0.4 / SECTIONS / strokes, false));
+        if (onlyPoints) {
+            return;
+        }
+
+        int count = rule.isWhole() ? WHOLE_SECTIONS : SECTIONS;
+
+        for (double place : line.everywhere(1.0, count)) {
+            all.add(this.probe(stroke, line, place, (1.0 - rule.pointsPart()) / count / strokes, false));
         }
     }
 

@@ -1,5 +1,6 @@
 package io.github.clonnix.terrasketch.core;
 
+import io.github.clonnix.terrasketch.core.sketch.LineRule;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import io.github.clonnix.terrasketch.core.sketch.Sketch;
 import io.github.clonnix.terrasketch.core.sketch.Strictness;
@@ -69,8 +70,58 @@ class SeedSearchTest {
         }
     }
 
+    /** Two peaks with a deep gap between them are fine for a loose line, but not for one that has to be there. */
+    @Test
+    void strictLinesNeedEverythingInBetween() throws InterruptedException {
+        for (LineRule rule : LineRule.values()) {
+            for (boolean gap : new boolean[]{true, false}) {
+                Stroke.Shape shape = new Stroke.Shape(400, 0, 0, 0, null).withLine(rule);
+                Sketch sketch = new Sketch(List.of(new Stroke(StrokeKind.MOUNTAINS, shape,
+                        List.of(new Stroke.Point(0, 0, 180, Strictness.CLOSE), new Stroke.Point(2400, 0, 180, Strictness.CLOSE)))));
+
+                try (SeedSearch search = search(sketch, 1.0, seed -> new Ridge(gap))) {
+                    while (search.triedSeeds() < 100 && !search.isDone()) {
+                        Thread.sleep(5);
+                    }
+
+                    SeedSearch.StrokeReport report = search.report(search.best()).getFirst();
+                    assertEquals(!gap || rule != LineRule.STRICT, search.best().complete(), rule + " " + gap);
+                    assertEquals(rule.isWhole(), !report.line().isEmpty());
+                    assertEquals(!gap || !rule.isWhole(), report.hasLine());
+                }
+            }
+        }
+    }
+
+    /** From west to east, the same everywhere along it except for the gap. */
+    private record Ridge(boolean gap) implements SeedSearch.World {
+        @Override
+        public int height(int x, int z) {
+            return Math.abs(z) < 250 && x > -300 && x < 2700 && !(this.gap && x > 700 && x < 1700) ? 180 : 80;
+        }
+
+        @Override
+        public int roughHeight(int x, int z) {
+            return this.height(x, z);
+        }
+
+        @Override
+        public String biome(int x, int y, int z) {
+            return "";
+        }
+
+        @Override
+        public double structureDistance(String id, int x, int z, double largest, boolean confirmed) {
+            return largest;
+        }
+    }
+
     private static SeedSearch search(Sketch sketch, double cutoff) {
-        return new SeedSearch(sketch, 63, cutoff, FakeWorld::new, 2, error -> {
+        return search(sketch, cutoff, FakeWorld::new);
+    }
+
+    private static SeedSearch search(Sketch sketch, double cutoff, SeedSearch.Worlds worlds) {
+        return new SeedSearch(sketch, 63, cutoff, worlds, 2, error -> {
             throw new AssertionError(error);
         });
     }

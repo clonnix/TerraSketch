@@ -360,11 +360,22 @@ public final class SeedSearch implements AutoCloseable {
      * How much one stroke is alike, and what is at each of its points.
      *
      * @param profile the heights along the line, evenly spread between the first and the last point
+     * @param line    for evenly spread parts of the line whether they are right, or empty when only the points matter
      */
-    public record StrokeReport(double score, List<PointReport> points, List<Integer> profile) {
+    public record StrokeReport(double score, List<PointReport> points, List<Integer> profile, List<Boolean> line) {
         public StrokeReport {
             points = List.copyOf(points);
             profile = List.copyOf(profile);
+            line = List.copyOf(line);
+        }
+
+        public int rightParts() {
+            return (int) this.line.stream().filter(right -> right).count();
+        }
+
+        /** Whether the line has at most a few small gaps. */
+        public boolean hasLine() {
+            return this.line.size() - this.rightParts() <= this.line.size() / Wishes.GAPS;
         }
     }
 

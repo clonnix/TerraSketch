@@ -95,6 +95,24 @@ public final class StrokeLine {
         return places;
     }
 
+    /**
+     * Places along a line that has to be right everywhere, each in the middle of an equally long part.
+     *
+     * @param distance about how many blocks are between them
+     */
+    double[] everywhere(double distance, int most) {
+        double[] lengths = this.lengths();
+        int count = Math.clamp(Math.round(lengths[lengths.length - 1] / distance), 1, most);
+        double[] all = this.evenly(count * 2 + 1);
+        double[] places = new double[count];
+
+        for (int i = 0; i < count; i++) {
+            places[i] = all[i * 2 + 1];
+        }
+
+        return places;
+    }
+
     private static double lerp(double from, double to, double amount) {
         return from + (to - from) * amount;
     }

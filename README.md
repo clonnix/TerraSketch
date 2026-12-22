@@ -42,6 +42,7 @@ can also hold the button and draw. Click a point to change it, or drag it somewh
 | Height | How high the ground is at this point, or the bottom of water. Also by dragging the point in the graph below the map |
 | Maybe, Close, Strict, Exact | How sure it has to be that this point is in the world, see below |
 | Height may be off by, Place may be off by | How much room for error the point has |
+| Line between the points: Loose, Counts, Strict | Whether everything between the points has to be there too, see below |
 | Width, banks, walls, depth, steepness | The shape of the whole line |
 | Biome, Structure | Every biome and structure of the game, your mods and your data packs |
 | Shift and scroll | Makes the line wider or narrower at the selected point only |
@@ -55,6 +56,12 @@ Every point has its own strictness:
 - **Close** counts, but a world can still miss it.
 - **Strict** skips every world that misses it.
 - **Exact** does the same, with almost no room for error.
+
+Every line has a setting for what is between its points:
+
+- **Loose** mostly looks at the points. The line is dashed on the map.
+- **Counts** checks the whole line every 80 blocks or so, and wants it as high as the line between the points.
+- **Strict** does the same, and skips every world where more than a tenth of the line is missing.
 
 Every strict point makes a matching world much rarer. When none has all of them, you get to see the closest one, and
 which points are off.

@@ -97,26 +97,35 @@ public record Stroke(StrokeKind kind, Shape shape, List<Point> points) {
      * @param depth     how far the floor of a canyon is below its rim
      * @param steepness from 0, when it does not matter, to 100 for cliffs
      * @param id        the id of a biome, or of a structure for {@link StrokeKind#STRUCTURE}, or null if it does not matter
+     * @param line      what is asked of everything between the points
      */
-    public record Shape(double width, double edge, int depth, int steepness, String id) {
+    public record Shape(double width, double edge, int depth, int steepness, String id, LineRule line) {
+        public Shape(double width, double edge, int depth, int steepness, String id) {
+            this(width, edge, depth, steepness, id, LineRule.LOOSE);
+        }
+
         public Shape withWidth(double width) {
-            return new Shape(width, this.edge, this.depth, this.steepness, this.id);
+            return new Shape(width, this.edge, this.depth, this.steepness, this.id, this.line);
         }
 
         public Shape withEdge(double edge) {
-            return new Shape(this.width, edge, this.depth, this.steepness, this.id);
+            return new Shape(this.width, edge, this.depth, this.steepness, this.id, this.line);
         }
 
         public Shape withDepth(int depth) {
-            return new Shape(this.width, this.edge, depth, this.steepness, this.id);
+            return new Shape(this.width, this.edge, depth, this.steepness, this.id, this.line);
         }
 
         public Shape withSteepness(int steepness) {
-            return new Shape(this.width, this.edge, this.depth, steepness, this.id);
+            return new Shape(this.width, this.edge, this.depth, steepness, this.id, this.line);
         }
 
         public Shape withId(String id) {
-            return new Shape(this.width, this.edge, this.depth, this.steepness, id);
+            return new Shape(this.width, this.edge, this.depth, this.steepness, id, this.line);
+        }
+
+        public Shape withLine(LineRule line) {
+            return new Shape(this.width, this.edge, this.depth, this.steepness, this.id, line);
         }
     }
 }

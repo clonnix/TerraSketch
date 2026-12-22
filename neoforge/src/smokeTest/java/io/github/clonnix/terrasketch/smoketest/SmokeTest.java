@@ -5,6 +5,7 @@ import com.mojang.logging.LogUtils;
 import io.github.clonnix.terrasketch.client.Settings;
 import io.github.clonnix.terrasketch.client.gui.TerraSketchScreen;
 import io.github.clonnix.terrasketch.client.render.WorldRenderer;
+import io.github.clonnix.terrasketch.core.sketch.LineRule;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import io.github.clonnix.terrasketch.core.sketch.Sketch;
 import io.github.clonnix.terrasketch.core.sketch.Stroke;
@@ -256,6 +257,12 @@ public final class SmokeTest {
 
                 if (point.strictness() != Strictness.STRICT || point.height() <= StrokeKind.MOUNTAINS.standardHeight()) {
                     throw new IllegalStateException("The point did not change");
+                }
+
+                click(screen, LineRule.COUNTS);
+
+                if (((TerraSketchUi) read(screen, "ui")).editor().sketch().strokes().getFirst().shape().line() != LineRule.COUNTS) {
+                    throw new IllegalStateException("The line did not change");
                 }
 
                 this.save("4-drawing-mountains");
