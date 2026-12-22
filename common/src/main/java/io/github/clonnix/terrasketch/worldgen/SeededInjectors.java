@@ -124,8 +124,9 @@ final class SeededInjectors implements SeededBiomes {
             return;
         }
 
-        Optional<DensityFunction> function = (Optional<DensityFunction>) Lithostitched.field(regions.getClass(), "regionFunction").get(regions);
-        Object copied = regions.getClass().getConstructors()[0].newInstance(function.map(this::follow), Map.of(), null, List.of());
+        Object copied = regions.getClass().getConstructors()[0].newInstance(Optional.empty(), Map.of(), null, List.of());
+        Field function = Lithostitched.field(regions.getClass(), "regionFunction");
+        function.set(copied, ((Optional<DensityFunction>) function.get(regions)).map(this::follow));
         Field byBiome = Lithostitched.field(regions.getClass(), "regionsByBiome");
         byBiome.set(copied, byBiome.get(regions));
         field.set(this.copy, copied);

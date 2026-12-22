@@ -252,6 +252,8 @@ public final class TerraSketchScreen extends Screen {
         this.stopSearch();
 
         if (best == null) {
+            // Stopped before the first seed was done, or something went wrong.
+            this.searchResult = Component.translatable("terrasketch.search.nothing");
             return;
         }
 

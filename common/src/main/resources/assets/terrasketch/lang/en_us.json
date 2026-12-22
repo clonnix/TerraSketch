@@ -43,5 +43,6 @@
   "terrasketch.tool.structure": "Building",
   "terrasketch.slider.cutoff": "Stop at: %s%%",
   "terrasketch.structure.title": "Choose a structure",
-  "terrasketch.search.waiting": "Waiting for the world..."
+  "terrasketch.search.waiting": "Waiting for the world...",
+  "terrasketch.search.nothing": "No seed found yet"
 }

@@ -43,5 +43,6 @@
   "terrasketch.tool.structure": "Gebouw",
   "terrasketch.slider.cutoff": "Stop bij: %s%%",
   "terrasketch.structure.title": "Kies een gebouw",
-  "terrasketch.search.waiting": "Wachten op de wereld..."
+  "terrasketch.search.waiting": "Wachten op de wereld...",
+  "terrasketch.search.nothing": "Nog geen seed gevonden"
 }

@@ -112,6 +112,10 @@ jobs:
         if: matrix.mods != ''
         run: python3 .github/scripts/download_mods.py neoforge/run/smoketest/mods ${{ matrix.mods }}
 
+      # Maven Central sometimes turns busy runners away for a while.
+      - name: Download libraries
+        run: for i in 1 2 3 4; do ./gradlew :neoforge:smokeTestClasses && break || sleep 60; done
+
       - name: Play through the mod
         timeout-minutes: 40
         env:
