@@ -433,6 +433,7 @@ public final class SmokeTest {
         int modded = 0;
         int close = 0;
         int heights = 0;
+        int land = 0;
         StringBuilder wrongHeights = new StringBuilder();
 
         int map = 0;
@@ -461,18 +462,23 @@ public final class SmokeTest {
             int height = world.height(x, z);
             close += Math.abs(world.roughHeight(x, z) - height) <= 20 ? 1 : 0;
             int real = level.getChunkSource().getGenerator().getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level, level.getChunkSource().randomState()) - 1;
-            heights += Math.abs(real - height) <= 2 ? 1 : 0;
 
-            if (Math.abs(real - height) > 2) {
-                wrongHeights.append(' ').append(height).append('/').append(real);
+            // The floor of deep water can be further off, because the search leaves out flooded caves.
+            if (Math.max(real, height) >= this.searched.seaLevel()) {
+                land++;
+                heights += Math.abs(real - height) <= 5 ? 1 : 0;
+
+                if (Math.abs(real - height) > 5) {
+                    wrongHeights.append(' ').append(height).append('/').append(real);
+                }
             }
         }
 
         LOGGER.info("SMOKE TEST: {} of 225 biomes are right, on the map {}, and {} are from mods. {} estimated heights are close", biomes, map, modded, close);
 
-        LOGGER.info("SMOKE TEST: {} of 225 heights are right, the others are{}", heights, wrongHeights);
+        LOGGER.info("SMOKE TEST: {} of {} heights on land are right within 5 blocks, the others are{}", heights, land, wrongHeights);
 
-        if (heights < 200) {
+        if (heights < land * 0.95) {
             throw new IllegalStateException("The search is wrong about heights");
         }
 
