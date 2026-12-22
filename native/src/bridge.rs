@@ -246,14 +246,14 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_score
     })
 }
 
-/// How many octaves there are, the two programs for the graphics card, and the numbers for each, with a line of dashes in between.
+/// How many octaves there are, how many numbers each has, the two programs for the graphics card, and the numbers for each, with a line of dashes in between.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_shaders(mut env: JNIEnv, _: JClass, scout: jlong) -> jstring {
     guard(&mut env, |env| {
         let open: &mut OpenScout = unsafe { borrow(scout) };
         let shaders = crate::gpu::write(&open.generator, &open.sketch)?;
         let list = |words: &mut dyn Iterator<Item = u32>| words.map(|word| (word as i32).to_string()).collect::<Vec<_>>().join(" ");
-        let all = [shaders.octaves.to_string(), shaders.shuffle, shaders.look, list(&mut shaders.names.iter().copied()),
+        let all = [shaders.octaves.to_string(), shaders.table.to_string(), shaders.shuffle, shaders.look, list(&mut shaders.names.iter().copied()),
             list(&mut shaders.numbers.iter().map(|number| number.to_bits()))].join("\n----\n");
         env.new_string(all).map(|string| Pointer(string.into_raw())).map_err(text)
     }).0

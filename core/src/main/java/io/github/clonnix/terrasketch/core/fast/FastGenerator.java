@@ -60,19 +60,23 @@ public final class FastGenerator {
 
     /**
      * @param octaves how many shuffled tables every seed needs
+     * @param table   how many numbers each of them has
      * @param shuffle makes the tables
      * @param look    slides the drawing over the estimated heights of every seed
      * @param names   the numbers that the first one reads
      * @param numbers the numbers that the second one reads
      */
-    public record Shaders(int octaves, String shuffle, String look, int[] names, int[] numbers) {
-        /** The size of one shuffled table. */
-        public static final int TABLE_BYTES = 196 * 4;
+    public record Shaders(int octaves, int table, String shuffle, String look, int[] names, int[] numbers) {
         public static final int PROBE_BYTES = 12 * 4;
         /** How far the drawing can move to each side, in steps of the grid. */
         public static final int RANGE = 14;
         /** Only every second step is tried. */
         public static final int ACROSS = RANGE + 1;
+
+        /** The memory for the tables of one seed. */
+        public long seedBytes() {
+            return (long) this.octaves * this.table * Integer.BYTES;
+        }
     }
 
     /** Whether there are heights without the underground. Some formulas have no caves in them. */
@@ -230,7 +234,7 @@ public final class FastGenerator {
         public Shaders shaders() {
             try {
                 String[] parts = Native.shaders(this.pointer).split("\n----\n");
-                return new Shaders(Integer.parseInt(parts[0]), parts[1], parts[2], numbers(parts[3]), numbers(parts[4]));
+                return new Shaders(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), parts[2], parts[3], numbers(parts[4]), numbers(parts[5]));
             } catch (IllegalStateException error) {
                 throw new UnsupportedOperationException(error.getMessage());
             } finally {

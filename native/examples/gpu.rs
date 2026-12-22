@@ -25,7 +25,7 @@ fn main() {
         std::fs::write(folder.join("seeds.bin"), bytes(&seeds)).unwrap();
         std::fs::write(folder.join("names.bin"), bytes(&shaders.names)).unwrap();
         std::fs::write(folder.join("numbers.bin"), bytes(&shaders.numbers.iter().map(|number| number.to_bits()).collect::<Vec<_>>())).unwrap();
-        std::fs::write(folder.join("layout.txt"), format!("{} {} {} {} {}", shaders.octaves, sketch.origin_x, sketch.origin_z, sketch.columns, sketch.step)).unwrap();
+        std::fs::write(folder.join("layout.txt"), format!("{} {} {} {} {} {}", shaders.octaves, sketch.origin_x, sketch.origin_z, sketch.columns, sketch.step, shaders.table)).unwrap();
         std::fs::write(folder.join("probes.bin"), bytes(&sketch.words())).unwrap();
         println!("{} numbers, {} octaves, {} probes, {} letters", shaders.numbers.len(), shaders.octaves, sketch.probes.len(), shaders.look.len());
         return;

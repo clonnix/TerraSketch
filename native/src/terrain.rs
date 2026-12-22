@@ -238,26 +238,37 @@ impl Generator {
         }
     }
 
-    /// How much every octave of every noise changes the ground, from the least to the most: the step, the octave, and the
+    /// How much every octave of every noise changes the ground, from the least to the most: the steps, the octave, and the
     /// average square of the difference in blocks. Mods combine dozens of noises, and most of them hardly do anything.
-    pub fn influences(&self) -> Vec<(usize, u32, f32)> {
+    /// Slopes come from the same noise a few blocks further, so all of these have to lose the same octaves.
+    pub fn influences(&self) -> Vec<(Vec<usize>, u32, f32)> {
         let places = self.places();
         let whole = self.heights_at(&self.glimpse, &places);
         let mut masks = vec![u32::MAX; self.glimpse.nodes.len()];
         let mut influences = Vec::new();
         let needed = self.glimpse.needed(self.depth);
 
-        for id in 0..masks.len() {
-            if let Step::Noise { noise, .. } = self.glimpse.nodes[id].step && needed[id] {
-                for octave in 0..self.glimpse.noises[noise].len() as u32 / 2 {
-                    masks[id] = !(1 << octave);
-                    let without = self.heights_at(&self.glimpse.trimmed(self.depth, &masks), &places);
-                    let change = whole.iter().zip(&without).map(|(a, b)| (a - b).pow(2) as f32).sum::<f32>() / whole.len() as f32;
-                    influences.push((id, octave, change));
-                }
+        let mut together: Vec<(usize, u64, u64, Spot, Vec<usize>)> = Vec::new();
 
-                masks[id] = u32::MAX;
+        for (id, node) in self.glimpse.nodes.iter().enumerate().filter(|(id, _)| needed[*id]) {
+            let Step::Noise { noise, scale_xz, scale_y, spot, .. } = node.step else { continue };
+            let same = (noise, scale_xz.to_bits(), scale_y.to_bits(), spot);
+
+            match together.iter_mut().find(|group| (group.0, group.1, group.2, group.3) == same) {
+                Some(group) => group.4.push(id),
+                None => together.push((same.0, same.1, same.2, same.3, vec![id])),
             }
+        }
+
+        for (noise, .., ids) in together {
+            for octave in 0..self.glimpse.noises[noise].len() as u32 / 2 {
+                ids.iter().for_each(|&id| masks[id] = !(1 << octave));
+                let without = self.heights_at(&self.glimpse.trimmed(self.depth, &masks), &places);
+                let change = whole.iter().zip(&without).map(|(a, b)| (a - b).pow(2) as f32).sum::<f32>() / whole.len() as f32;
+                influences.push((ids.clone(), octave, change));
+            }
+
+            ids.iter().for_each(|&id| masks[id] = u32::MAX);
         }
 
         influences.sort_by(|a, b| a.2.total_cmp(&b.2));
@@ -265,11 +276,11 @@ impl Generator {
     }
 
     /// The program without so many of the octaves that matter the least, and how far that is off for most places.
-    pub fn without(&self, influences: &[(usize, u32, f32)], count: usize) -> (Program, i32) {
+    pub fn without(&self, influences: &[(Vec<usize>, u32, f32)], count: usize) -> (Program, i32) {
         let mut masks = vec![u32::MAX; self.glimpse.nodes.len()];
 
-        for &(id, octave, _) in &influences[..count] {
-            masks[id] &= !(1 << octave);
+        for (ids, octave, _) in &influences[..count] {
+            ids.iter().for_each(|&id| masks[id] &= !(1 << octave));
         }
 
         let places = self.places();

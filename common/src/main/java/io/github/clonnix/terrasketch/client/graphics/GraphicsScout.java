@@ -28,7 +28,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     private static final int TURNS_AHEAD = 3;
     private static final int FIRST_SEEDS = 256;
     /** The part of the seeds that should pass the coarse look. Less of them would save hardly any time, but lose good ones. */
-    private static final double PASSING = 0.08;
+    private static final double PASSING = 0.04;
     private static final long TELL_AFTER = 20_000_000_000L;
     private static final int FEWEST_SEEDS = 64;
     private static final float FULL_SCORE = 1048575.0F;
@@ -90,7 +90,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
             int[] words = scout.words();
             this.probes = words.length * Integer.BYTES / Shaders.PROBE_BYTES;
             long memory = Math.min(MOST_MEMORY, GL43C.glGetInteger(GL43C.GL_MAX_SHADER_STORAGE_BLOCK_SIZE) & 0xFFFFFFFFL);
-            this.mostSeeds = (int) Math.min(60_000L, memory / ((long) this.shaders.octaves() * Shaders.TABLE_BYTES));
+            this.mostSeeds = (int) Math.min(60_000L, memory / this.shaders.seedBytes());
             this.size = new BatchSize(FIRST_SEEDS, FEWEST_SEEDS, this.mostSeeds);
             GL43C.glGenBuffers(this.buffers);
             GL43C.glGenBuffers(this.numberBuffers);
@@ -101,7 +101,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
             GL43C.glGenQueries(this.clocks);
             GL43C.glGenBuffers(this.seedBuffers);
             GL43C.glGenBuffers(this.resultBuffers);
-            this.fill(this.buffers[0], (long) this.mostSeeds * this.shaders.octaves() * Shaders.TABLE_BYTES);
+            this.fill(this.buffers[0], this.mostSeeds * this.shaders.seedBytes());
             GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 1, this.buffers[0]);
             GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 2, this.buffers[1]);
             GL43C.glBufferData(GL43C.GL_SHADER_STORAGE_BUFFER, words, GL43C.GL_STATIC_DRAW);
