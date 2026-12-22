@@ -7,6 +7,7 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.NoiseRouter;
+import net.minecraft.world.level.levelgen.Noises;
 import net.minecraft.world.level.levelgen.PositionalRandomFactory;
 import net.minecraft.world.level.levelgen.synth.BlendedNoise;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
@@ -42,8 +43,9 @@ final class NoiseWiring implements DensityFunction.Visitor {
     @Override
     public DensityFunction.NoiseHolder visitNoise(DensityFunction.NoiseHolder holder) {
         ResourceKey<NormalNoise.NoiseParameters> key = holder.noiseData().unwrapKey().orElseThrow();
-        return new DensityFunction.NoiseHolder(holder.noiseData(), this.noises.computeIfAbsent(key, missing ->
-                NormalNoise.create(this.positions.fromHashOf(key.location()), this.parameters.getOrThrow(key).value())));
+        // Has to go through this method of the game, because Tectonic changes which noise gets which seed in there.
+        return new DensityFunction.NoiseHolder(holder.noiseData(),
+                this.noises.computeIfAbsent(key, missing -> Noises.instantiate(this.parameters, this.positions, missing)));
     }
 
     @Override
