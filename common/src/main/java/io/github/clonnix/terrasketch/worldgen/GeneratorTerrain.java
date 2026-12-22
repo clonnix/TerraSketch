@@ -14,6 +14,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.dimension.LevelStem;
@@ -153,13 +154,15 @@ public final class GeneratorTerrain implements Terrain {
     public boolean looksLike(GeneratorTerrain other) {
         TerrainSampler mine = this.openSampler();
         TerrainSampler theirs = other.openSampler();
+        Climate.Sampler myClimate = this.openClimate();
+        Climate.Sampler theirClimate = other.openClimate();
 
         for (int i = 0; i < SAMPLES; i++) {
             int x = (i % 16 - 8) * 1021;
             int z = (i / 16 - 8) * 977;
             int y = this.seaLevel() + 8;
 
-            if (!this.biome(x, y, z).unwrapKey().equals(other.biome(x, y, z).unwrapKey())) {
+            if (!this.biome(myClimate, x, y, z).unwrapKey().equals(other.biome(theirClimate, x, y, z).unwrapKey())) {
                 return false;
             }
 
@@ -172,8 +175,13 @@ public final class GeneratorTerrain implements Terrain {
         return true;
     }
 
-    private Holder<Biome> biome(int x, int y, int z) {
-        return this.generator.getBiomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, this.random.sampler());
+    /** For one thread, because it remembers places. */
+    private Climate.Sampler openClimate() {
+        return this.canBeSearched() ? PointReading.climate(this.originalRouter(), this.settings) : this.random.sampler();
+    }
+
+    private Holder<Biome> biome(Climate.Sampler climate, int x, int y, int z) {
+        return this.generator.getBiomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, climate);
     }
 
     @Override
@@ -222,6 +230,7 @@ public final class GeneratorTerrain implements Terrain {
 
     private final class Sampler implements TerrainSampler {
         private final DensityFunction density;
+        private final Climate.Sampler climate = GeneratorTerrain.this.openClimate();
 
         private Sampler(DensityFunction density) {
             this.density = density;
@@ -244,8 +253,13 @@ public final class GeneratorTerrain implements Terrain {
         }
 
         @Override
+        public String biome(int x, int y, int z) {
+            return GeneratorTerrain.this.biome(this.climate, x, y, z).unwrapKey().map(key -> key.location().toString()).orElse("");
+        }
+
+        @Override
         public long surface(int x, int y, int z, boolean underwater) {
-            return BiomeSurfaces.of(GeneratorTerrain.this.biome(x, y, z), new BlockPos(x, y, z), underwater);
+            return BiomeSurfaces.of(GeneratorTerrain.this.biome(this.climate, x, y, z), new BlockPos(x, y, z), underwater);
         }
     }
 }

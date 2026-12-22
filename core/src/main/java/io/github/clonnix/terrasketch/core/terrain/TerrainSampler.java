@@ -11,6 +11,9 @@ public interface TerrainSampler {
     /** The highest solid block of a column. Only called when there is no density to read. */
     int surfaceHeight(int x, int z);
 
+    /** The id of the biome at a place. */
+    String biome(int x, int y, int z);
+
     /** The {@link Surface} of the ground, or of the water above it. */
     long surface(int x, int y, int z, boolean underwater);
 }

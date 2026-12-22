@@ -9,6 +9,7 @@ import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import io.github.clonnix.terrasketch.core.sketch.Sketch;
 import io.github.clonnix.terrasketch.core.sketch.Stroke;
 import io.github.clonnix.terrasketch.core.terrain.HeightSampler;
+import io.github.clonnix.terrasketch.core.terrain.TerrainSampler;
 import io.github.clonnix.terrasketch.core.tile.TileStore;
 import io.github.clonnix.terrasketch.core.view.Camera;
 import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
@@ -360,35 +361,25 @@ public final class SmokeTest {
         int modded = 0;
         int close = 0;
 
-        for (int i = 0; i < 900; i++) {
-            int x = (i % 30 - 15) * 211;
-            int z = (i / 30 - 15) * 223;
-            String expected = level.getChunkSource().getGenerator().getBiomeSource()
-                    .getNoiseBiome(x >> 2, 100 >> 2, z >> 2, level.getChunkSource().randomState().sampler())
-                    .unwrapKey().orElseThrow().location().toString();
+        int map = 0;
+        TerrainSampler sampler = GeneratorTerrain.of(level).openSampler();
+
+        for (int i = 0; i < 225; i++) {
+            int chunkX = (i % 15 - 7) * 23;
+            int chunkZ = (i / 15 - 7) * 19;
+            int x = chunkX << 4;
+            int z = chunkZ << 4;
+            var biome = level.getChunk(chunkX, chunkZ, ChunkStatus.BIOMES).getNoiseBiome(x >> 2, 100 >> 2, z >> 2);
+            String expected = biome.unwrapKey().orElseThrow().location().toString();
+            map += sampler.biome(x, 100, z).equals(expected) ? 1 : 0;
             biomes += expected.equals(world.biome(x, 100, z)) ? 1 : 0;
             modded += expected.startsWith("minecraft:") ? 0 : 1;
             close += Math.abs(world.roughHeight(x, z) - world.height(x, z)) <= 20 ? 1 : 0;
         }
 
-        LOGGER.info("SMOKE TEST: {} of 900 biomes are right, {} are from mods. {} estimated heights are close", biomes, modded, close);
+        LOGGER.info("SMOKE TEST: {} of 225 biomes are right, on the map {}, and {} are from mods. {} estimated heights are close", biomes, map, modded, close);
 
-        for (int i = 0; i < 3; i++) {
-            var method = world.getClass().getDeclaredMethods();
-            for (var candidate : method) {
-                if (candidate.getName().equals("climate")) {
-                    try {
-                        candidate.setAccessible(true);
-                        LOGGER.info("SMOKE TEST: search climate {}, world climate {}", ((net.minecraft.world.level.biome.Climate.Sampler) candidate.invoke(world)).sample(i * 700, 25, i * 300),
-                                level.getChunkSource().randomState().sampler().sample(i * 700, 25, i * 300));
-                    } catch (ReflectiveOperationException error) {
-                        throw new IllegalStateException(error);
-                    }
-                }
-            }
-        }
-
-        if (biomes < 890) {
+        if (biomes < 222 || map < 222) {
             throw new IllegalStateException("The search is wrong about biomes");
         }
 

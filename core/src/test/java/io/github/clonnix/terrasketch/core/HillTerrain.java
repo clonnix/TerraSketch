@@ -54,6 +54,11 @@ final class HillTerrain implements Terrain {
             }
 
             @Override
+            public String biome(int x, int y, int z) {
+                return "test:hills";
+            }
+
+            @Override
             public long surface(int x, int y, int z, boolean underwater) {
                 return underwater
                         ? Surface.of(Ground.WATER, 0x3F76E4)

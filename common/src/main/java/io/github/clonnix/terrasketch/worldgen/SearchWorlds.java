@@ -7,7 +7,6 @@ import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
-import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 
@@ -171,21 +170,13 @@ final class SearchWorlds implements SeedSearch.Worlds {
             return this.biomeSource;
         }
 
-        /** The numbers that biomes are chosen by. */
-        Climate.Sampler climate() {
-            if (this.climate == null) {
-                NoiseRouter router = SearchWorlds.this.settings.noiseRouter();
-                this.climate = new Climate.Sampler(this.prepare(router.temperature()), this.prepare(router.vegetation()),
-                        this.prepare(router.continents()), this.prepare(router.erosion()), this.prepare(router.depth()),
-                        this.prepare(router.ridges()), SearchWorlds.this.settings.spawnTarget());
-            }
-
-            return this.climate;
-        }
-
         @Override
         public String biome(int x, int y, int z) {
-            return this.biomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, this.climate())
+            if (this.climate == null) {
+                this.climate = PointReading.climate(SearchWorlds.this.settings.noiseRouter().mapAll(this.wiring), SearchWorlds.this.settings);
+            }
+
+            return this.biomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, this.climate)
                     .unwrapKey().map(key -> key.location().toString()).orElse("");
         }
 

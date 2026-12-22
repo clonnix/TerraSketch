@@ -3,8 +3,11 @@ package io.github.clonnix.terrasketch.worldgen;
 import io.github.clonnix.terrasketch.core.terrain.CellInterpolator;
 import io.github.clonnix.terrasketch.core.terrain.Terrain;
 import net.minecraft.util.KeyDispatchDataCodec;
+import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.NoiseRouter;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -31,6 +34,17 @@ final class PointReading implements DensityFunction.Visitor {
     /** Without cells, which is faster for places that are far apart. */
     static DensityFunction prepareRough(DensityFunction function) {
         return function.mapAll(new PointReading(null));
+    }
+
+    /**
+     * The numbers that biomes are chosen by, read the way the game does it while it makes chunks. Its own shortcut
+     * for single places ignores the marks, and that gives other biomes with formulas that depend on the height.
+     */
+    static Climate.Sampler climate(NoiseRouter router, NoiseGeneratorSettings settings) {
+        PointReading reading = new PointReading(null);
+        return new Climate.Sampler(router.temperature().mapAll(reading), router.vegetation().mapAll(reading),
+                router.continents().mapAll(reading), router.erosion().mapAll(reading), router.depth().mapAll(reading),
+                router.ridges().mapAll(reading), settings.spawnTarget());
     }
 
     @Override
