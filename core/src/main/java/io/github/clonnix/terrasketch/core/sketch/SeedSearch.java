@@ -215,14 +215,18 @@ public final class SeedSearch implements AutoCloseable {
      */
     private static final class RoughScores {
         private static final double SPEED = 0.03;
+        /** Learns faster in the beginning, or a slow modpack would look at every world precisely for minutes. */
+        private static final double FIRST_SPEED = 0.4;
         private volatile double needed;
+        private int count;
 
         private double needed() {
             return this.needed;
         }
 
         private synchronized void add(boolean reached) {
-            this.needed = Math.clamp(this.needed + (reached ? SPEED * (1.0 - 1.0 / SELECTION) : -SPEED / SELECTION), -0.001, 1.0);
+            double speed = Math.max(SPEED, FIRST_SPEED / (1.0 + this.count++ * 0.5));
+            this.needed = Math.clamp(this.needed + (reached ? speed * (1.0 - 1.0 / SELECTION) : -speed / SELECTION), -0.001, 1.0);
         }
     }
 }
