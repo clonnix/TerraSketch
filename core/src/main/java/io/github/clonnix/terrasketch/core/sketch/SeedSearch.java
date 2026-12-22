@@ -20,6 +20,8 @@ public final class SeedSearch implements AutoCloseable {
     private static final int SELECTION = 20;
     /** One in this many seeds is also looked at when it misses a strict point, as long as none has them all. */
     private static final int LENIENT = 8;
+    /** Graphics drivers compile programs on the thread that asks for it, and need a lot more room than Java does. */
+    private static final long BULK_STACK = 64L << 20;
     private static final int SMALLEST_MOVE = 8;
     /** Scouts already move the sketch to about the right place, so this is how far it can still be off. */
     private static final int SETTLED = 16;
@@ -68,7 +70,7 @@ public final class SeedSearch implements AutoCloseable {
             return;
         }
 
-        Thread thread = new Thread(this::runBulk, "TerraSketch Graphics Search");
+        Thread thread = new Thread(null, this::runBulk, "TerraSketch Graphics Search", BULK_STACK);
         thread.setDaemon(true);
         thread.start();
     }

@@ -346,6 +346,19 @@ final class SearchWorlds implements SeedSearch.Worlds {
             return this.biomeHolder(x, y, z, climate).unwrapKey().map(key -> key.location().toString()).orElse("");
         }
 
+        /** What the game itself would use for this seed. */
+        private RandomState randomState() {
+            RandomState state = RandomState.create(SearchWorlds.this.settings, SearchWorlds.this.noises, this.seed);
+
+            if (Lithostitched.isInstalled()) {
+                // Some of its formulas still belong to the seed of the world that runs.
+                state.router = this.wiring.wire(SearchWorlds.this.router);
+                state.sampler = this.climate();
+            }
+
+            return state;
+        }
+
         private Holder<Biome> biomeHolder(int x, int y, int z, Climate.Sampler climate) {
             return this.biomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, climate);
         }
@@ -354,7 +367,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
         public double structureDistance(String id, int x, int z, double largest, boolean confirmed) {
             if (this.places == null) {
                 this.places = SearchWorlds.this.structures.new OfSeed(this.seed, this.biomeSource(),
-                        () -> RandomState.create(SearchWorlds.this.settings, SearchWorlds.this.noises, this.seed),
+                        this::randomState,
                         (blockX, blockZ) -> this.biomeHolder(blockX, this.roughHeight(blockX, blockZ), blockZ, this.climate()));
             }
 
