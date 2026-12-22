@@ -1,0 +1,303 @@
+package io.github.clonnix.terrasketch.core.sketch;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+
+/**
+ * Drops most seeds quickly. The sketch slides over a coarse grid of estimated heights, which tries hundreds of places in
+ * one world. A height is only calculated once something asks for it, and strict points are asked for first, so a world
+ * without anything like them costs very little.
+ */
+final class RoughLook {
+    /** How many grid cells the sketch can move to each side. An even number, because every second place is tried first. */
+    static final int RANGE = 14;
+    private static final int SECTIONS = 6;
+    /** Estimated heights are about this far off, and the grid can just miss a peak. */
+    private static final int SLACK = 25;
+    private static final double FADE = 50.0;
+    private static final int UNKNOWN = Integer.MIN_VALUE;
+
+    private final int seaLevel;
+    private final int originX;
+    private final int originZ;
+    private final int columns;
+    private final int rows;
+    private final int step;
+    private final int required;
+    private final Probe[] probes;
+
+    RoughLook(Sketch sketch, int seaLevel) {
+        this.seaLevel = seaLevel;
+        double minX = Double.MAX_VALUE;
+        double minZ = Double.MAX_VALUE;
+        double maxX = -Double.MAX_VALUE;
+        double maxZ = -Double.MAX_VALUE;
+
+        for (Stroke stroke : sketch.strokes()) {
+            for (Stroke.Point point : stroke.points()) {
+                double reach = stroke.shape().width() * point.widthFactor() / 2.0 + stroke.shape().edge();
+                minX = Math.min(minX, point.x() - reach);
+                minZ = Math.min(minZ, point.z() - reach);
+                maxX = Math.max(maxX, point.x() + reach);
+                maxZ = Math.max(maxZ, point.z() + reach);
+            }
+        }
+
+        this.step = Math.clamp((int) (Math.max(maxX - minX, maxZ - minZ) / 14.0) / 16 * 16, 32, 512);
+        this.originX = Math.floorDiv((int) minX, this.step) * this.step - RANGE * this.step;
+        this.originZ = Math.floorDiv((int) minZ, this.step) * this.step - RANGE * this.step;
+        this.columns = (int) ((maxX - this.originX) / this.step) + RANGE + 2;
+        this.rows = (int) ((maxZ - this.originZ) / this.step) + RANGE + 2;
+
+        List<Probe> all = new ArrayList<>();
+
+        for (Stroke stroke : sketch.strokes()) {
+            this.addProbes(stroke, sketch.strokes().size(), all);
+        }
+
+        // Extreme heights are the rarest, so those rule out the most.
+        all.sort(Comparator.comparing((Probe probe) -> !probe.required).thenComparing(probe -> probe.kind == StrokeKind.STRUCTURE)
+                .thenComparingInt(probe -> -Math.abs(probe.height - seaLevel - 15)));
+        this.probes = all.toArray(Probe[]::new);
+        this.required = (int) all.stream().filter(probe -> probe.required).count();
+    }
+
+    private void addProbes(Stroke stroke, int strokes, List<Probe> all) {
+        StrokeLine line = new StrokeLine(stroke.points());
+        double weights = stroke.points().stream().mapToDouble(point -> point.strictness().weight()).sum();
+        boolean onlyPoints = stroke.kind() == StrokeKind.STRUCTURE || line.end() == 0.0;
+
+        for (int i = 0; i < stroke.points().size(); i++) {
+            Stroke.Point point = stroke.points().get(i);
+            all.add(this.probe(stroke, line, i, point.strictness().weight() / weights * (onlyPoints ? 1.0 : 0.6) / strokes, point.strictness().isRequired()));
+        }
+
+        for (int i = 0; i < SECTIONS && !onlyPoints; i++) {
+            all.add(this.probe(stroke, line, (i + 0.5) / SECTIONS * line.end(), 0.4 / SECTIONS / strokes, false));
+        }
+    }
+
+    private Probe probe(Stroke stroke, StrokeLine line, double place, double weight, boolean required) {
+        Stroke.Point point = line.at(place);
+        double[] side = line.side(place);
+        double offset = stroke.shape().width() * point.widthFactor() / 2.0 + stroke.shape().edge() + this.step * 0.5;
+        return new Probe(stroke.kind(), stroke.shape().id(), point.x(), point.z(), this.cell(point.x(), point.z()),
+                this.cell(point.x() - side[0] * offset, point.z() - side[1] * offset),
+                this.cell(point.x() + side[0] * offset, point.z() + side[1] * offset),
+                point.height(), point.heightOff() + SLACK, stroke.shape().depth(), Math.max(16, point.placeOff()), required, weight);
+    }
+
+    private int cell(double x, double z) {
+        int column = Math.clamp((int) Math.round((x - this.originX) / this.step), RANGE, this.columns - RANGE - 1);
+        int row = Math.clamp((int) Math.round((z - this.originZ) / this.step), RANGE, this.rows - RANGE - 1);
+        return row * this.columns + column;
+    }
+
+    int step() {
+        return this.step;
+    }
+
+    boolean hasRequired() {
+        return this.required > 0;
+    }
+
+    /**
+     * @param needed  places that cannot be better than this are not interesting
+     * @param lenient also looks at places that miss a strict point
+     * @return the most promising place, or null if there is none
+     */
+    SeedSearch.Match look(long seed, SeedSearch.World world, double needed, boolean lenient) {
+        Grid grid = new Grid(world);
+        int[] moves = new int[(RANGE + 1) * (RANGE + 1)];
+        int count = 0;
+
+        for (int z = -RANGE; z <= RANGE; z += 2) {
+            for (int x = -RANGE; x <= RANGE; x += 2) {
+                moves[count++] = z * this.columns + x;
+            }
+        }
+
+        if (!lenient) {
+            // One strict point at a time for all places, so the second one is only read where the first one fits.
+            for (int i = 0; i < this.required && count > 0; i++) {
+                int kept = 0;
+
+                for (int j = 0; j < count; j++) {
+                    if (this.fits(this.probes[i], grid, moves[j])) {
+                        moves[kept++] = moves[j];
+                    }
+                }
+
+                count = kept;
+            }
+        }
+
+        int best = UNKNOWN;
+        double bestScore = needed;
+
+        for (int i = 0; i < count; i++) {
+            double score = this.score(grid, moves[i], bestScore);
+
+            if (score > bestScore) {
+                bestScore = score;
+                best = moves[i];
+            }
+        }
+
+        if (best == UNKNOWN) {
+            return null;
+        }
+
+        int middle = best;
+
+        for (int z = -1; z <= 1; z++) {
+            for (int x = -1; x <= 1; x++) {
+                int move = middle + z * this.columns + x;
+
+                if (move != middle && this.isInside(move) && (lenient || this.fitsAll(grid, move))) {
+                    double score = this.score(grid, move, bestScore);
+
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = move;
+                    }
+                }
+            }
+        }
+
+        return new SeedSearch.Match(seed, this.moveX(best) * this.step, this.moveZ(best) * this.step, bestScore, !lenient);
+    }
+
+    private int moveZ(int move) {
+        return Math.floorDiv(move + RANGE, this.columns);
+    }
+
+    private int moveX(int move) {
+        return move - this.moveZ(move) * this.columns;
+    }
+
+    private boolean isInside(int move) {
+        return Math.abs(this.moveZ(move)) <= RANGE && Math.abs(this.moveX(move)) <= RANGE;
+    }
+
+    private boolean fitsAll(Grid grid, int move) {
+        for (int i = 0; i < this.required; i++) {
+            if (!this.fits(this.probes[i], grid, move)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private boolean fits(Probe probe, Grid grid, int move) {
+        return switch (probe.kind) {
+            case STRUCTURE -> grid.structure(probe, move) <= probe.placeOff * 1.5 + this.step;
+            // Biomes on a coarse grid say too little about whether one is close by.
+            case BIOME -> true;
+            // A peak is easily missed by the grid, but the ground cannot be higher than the peak.
+            case MOUNTAINS -> grid.height(probe.middle + move) >= probe.height - probe.heightOff - SLACK
+                    && grid.height(probe.middle + move) <= probe.height + probe.heightOff;
+            case RIVER -> grid.height(probe.middle + move) <= this.seaLevel + SLACK;
+            case SEA -> grid.height(probe.middle + move) <= this.seaLevel + 5 && Math.abs(grid.height(probe.middle + move) - probe.height) <= probe.heightOff;
+            case LAND, HILLS, CANYON -> Math.abs(grid.height(probe.middle + move) - probe.height) <= probe.heightOff;
+        };
+    }
+
+    private double score(Grid grid, int move, double needed) {
+        double score = 0.0;
+        double left = 1.0;
+
+        for (Probe probe : this.probes) {
+            score += this.rate(probe, grid, move) * probe.weight;
+            left -= probe.weight;
+
+            if (score + left <= needed) {
+                return score;
+            }
+        }
+
+        return score;
+    }
+
+    private double rate(Probe probe, Grid grid, int move) {
+        if (probe.kind == StrokeKind.STRUCTURE) {
+            return Wishes.near(grid.structure(probe, move), probe.placeOff);
+        }
+
+        double biome = probe.id == null ? 1.0 : probe.id.equals(grid.biome(probe.middle + move)) ? 1.0 : 0.0;
+
+        if (probe.kind == StrokeKind.BIOME) {
+            return biome;
+        }
+
+        int middle = grid.height(probe.middle + move);
+        double rating = Math.clamp(1.0 - (Math.abs(middle - probe.height) - probe.heightOff) / FADE, 0.0, 1.0);
+
+        switch (probe.kind) {
+            case RIVER -> rating = middle < this.seaLevel - 1
+                    ? Math.max(grid.height(probe.left + move), grid.height(probe.right + move)) >= this.seaLevel ? 1.0 : 0.4
+                    : Math.clamp(1.0 - (middle - this.seaLevel) / 40.0, 0.0, 0.7);
+            case CANYON -> rating *= Math.clamp((Math.max(grid.height(probe.left + move), grid.height(probe.right + move)) - middle)
+                    / Math.max(1.0, probe.depth * 0.7), 0.0, 1.0);
+            default -> {
+            }
+        }
+
+        return rating * (0.7 + 0.3 * biome);
+    }
+
+    private record Probe(StrokeKind kind, String id, double x, double z, int middle, int left, int right, int height, int heightOff,
+                         int depth, int placeOff, boolean required, double weight) {
+    }
+
+    /** The heights of one world, as far as anything asked for them. */
+    private final class Grid {
+        private final SeedSearch.World world;
+        private final int[] heights = new int[RoughLook.this.columns * RoughLook.this.rows];
+        private String[] biomes;
+
+        private Grid(SeedSearch.World world) {
+            this.world = world;
+            Arrays.fill(this.heights, UNKNOWN);
+        }
+
+        private int height(int cell) {
+            int height = this.heights[cell];
+
+            if (height == UNKNOWN) {
+                height = this.world.roughHeight(this.x(cell), this.z(cell));
+                this.heights[cell] = height;
+            }
+
+            return height;
+        }
+
+        private String biome(int cell) {
+            if (this.biomes == null) {
+                this.biomes = new String[this.heights.length];
+            }
+
+            if (this.biomes[cell] == null) {
+                this.biomes[cell] = this.world.biome(this.x(cell), this.height(cell), this.z(cell));
+            }
+
+            return this.biomes[cell];
+        }
+
+        private double structure(Probe probe, int move) {
+            return this.world.structureDistance(probe.id, (int) probe.x + RoughLook.this.moveX(move) * RoughLook.this.step,
+                    (int) probe.z + RoughLook.this.moveZ(move) * RoughLook.this.step, probe.placeOff * 2.0 + RoughLook.this.step, false);
+        }
+
+        private int x(int cell) {
+            return RoughLook.this.originX + cell % RoughLook.this.columns * RoughLook.this.step;
+        }
+
+        private int z(int cell) {
+            return RoughLook.this.originZ + cell / RoughLook.this.columns * RoughLook.this.step;
+        }
+    }
+}

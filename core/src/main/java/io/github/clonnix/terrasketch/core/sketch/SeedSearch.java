@@ -1,117 +1,56 @@
 package io.github.clonnix.terrasketch.core.sketch;
 
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.SplittableRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
 
 /**
  * Tries random seeds until one looks enough like a sketch. It only reads worlds and never changes them.
  *
- * <p>Most seeds are dropped after a rough look: their ground is estimated on a coarse grid once, and the sketch slides
- * over that grid, which tries hundreds of places for the price of one. Only the most promising seeds are compared
- * precisely.
+ * <p>Most seeds are dropped after a rough look, and only the most promising ones are compared precisely.
  */
 public final class SeedSearch implements AutoCloseable {
-    /** How many grid cells the sketch can move to each side. */
-    private static final int RANGE = 14;
-    private static final int PROBES_PER_STROKE = 10;
     /** One in this many seeds gets a precise look. */
     private static final int SELECTION = 20;
+    /** One in this many seeds is also looked at when it misses a strict point, as long as none has them all. */
+    private static final int LENIENT = 8;
     private static final int SMALLEST_MOVE = 8;
 
+    private final Sketch sketch;
     private final Worlds worlds;
     private final Wishes wishes;
+    private final RoughLook roughLook;
     private final double cutoff;
-    private final int seaLevel;
-    private final int step;
-    private final int originX;
-    private final int originZ;
-    private final int columns;
-    private final int rows;
-    private final boolean needsBiomes;
     private final boolean needsStructures;
-    private final List<Probe> probes = new ArrayList<>();
     private final Consumer<Throwable> onError;
 
     private final AtomicReference<Match> best = new AtomicReference<>();
-    private final AtomicInteger tried = new AtomicInteger();
+    private final LongAdder tried = new LongAdder();
     private final AtomicBoolean stopped = new AtomicBoolean();
-    private final RoughScores roughScores = new RoughScores();
+    private final RoughScores strictScores = new RoughScores();
+    private final RoughScores lenientScores = new RoughScores();
+    private final long start = System.nanoTime();
 
     /** @param cutoff the search ends by itself as soon as a world is at least this much alike, from 0 to 1 */
     public SeedSearch(Sketch sketch, int seaLevel, double cutoff, Worlds worlds, int threads, Consumer<Throwable> onError) {
+        this.sketch = sketch;
         this.worlds = worlds;
         this.wishes = new Wishes(sketch, seaLevel);
+        this.roughLook = new RoughLook(sketch, seaLevel);
         this.cutoff = cutoff;
-        this.seaLevel = seaLevel;
         this.onError = onError;
-        this.needsBiomes = sketch.strokes().stream()
-                .anyMatch(stroke -> stroke.kind() != StrokeKind.STRUCTURE && stroke.shape().id() != null);
-
         this.needsStructures = sketch.strokes().stream().anyMatch(stroke -> stroke.kind() == StrokeKind.STRUCTURE);
-
-        double minX = Double.MAX_VALUE;
-        double minZ = Double.MAX_VALUE;
-        double maxX = -Double.MAX_VALUE;
-        double maxZ = -Double.MAX_VALUE;
-
-        for (Stroke stroke : sketch.strokes()) {
-            for (Stroke.Point point : stroke.points()) {
-                double reach = stroke.shape().width() * point.widthFactor() / 2.0 + stroke.shape().edge();
-                minX = Math.min(minX, point.x() - reach);
-                minZ = Math.min(minZ, point.z() - reach);
-                maxX = Math.max(maxX, point.x() + reach);
-                maxZ = Math.max(maxZ, point.z() + reach);
-            }
-        }
-
-        double size = Math.max(maxX - minX, maxZ - minZ);
-        this.step = Math.clamp((int) (size / 14.0) / 16 * 16, 32, 512);
-        this.originX = Math.floorDiv((int) minX, this.step) * this.step - RANGE * this.step;
-        this.originZ = Math.floorDiv((int) minZ, this.step) * this.step - RANGE * this.step;
-        this.columns = (int) ((maxX - this.originX) / this.step) + RANGE + 2;
-        this.rows = (int) ((maxZ - this.originZ) / this.step) + RANGE + 2;
-
-        for (Stroke stroke : sketch.strokes()) {
-            this.addProbes(stroke, sketch.strokes().size());
-        }
 
         for (int i = 0; i < threads; i++) {
             Thread thread = new Thread(this::run, "TerraSketch Seed Search " + (i + 1));
             thread.setDaemon(true);
+            // Uses every core, but always lets the game go first.
             thread.setPriority(Thread.MIN_PRIORITY);
             thread.start();
         }
-    }
-
-    private void addProbes(Stroke stroke, int strokes) {
-        StrokeLine line = new StrokeLine(stroke.points());
-        int count = line.size() == 1 ? 1 : PROBES_PER_STROKE;
-
-        for (int i = 0; i < count; i++) {
-            int index = (int) ((i + 0.5) / count * line.size());
-            int before = Math.max(0, index - 1);
-            int after = Math.min(line.size() - 1, index + 1);
-            double dx = line.x(after) - line.x(before);
-            double dz = line.z(after) - line.z(before);
-            double length = Math.max(1.0, Math.hypot(dx, dz));
-            double side = stroke.shape().width() * line.factor(index) / 2.0 + stroke.shape().edge() + this.step * 0.5;
-            this.probes.add(new Probe(stroke, line.x(index), line.z(index), this.cell(line.x(index), line.z(index)),
-                    this.cell(line.x(index) - dz / length * side, line.z(index) + dx / length * side),
-                    this.cell(line.x(index) + dz / length * side, line.z(index) - dx / length * side),
-                    1.0 / count / strokes));
-        }
-    }
-
-    private int cell(double x, double z) {
-        int column = Math.clamp((int) Math.round((x - this.originX) / this.step), RANGE, this.columns - RANGE - 1);
-        int row = Math.clamp((int) Math.round((z - this.originZ) / this.step), RANGE, this.rows - RANGE - 1);
-        return row * this.columns + column;
     }
 
     private void run() {
@@ -119,7 +58,9 @@ public final class SeedSearch implements AutoCloseable {
 
         try {
             while (!this.stopped.get()) {
-                this.trySeed(random.nextLong());
+                Match known = this.best.get();
+                boolean lenient = this.roughLook.hasRequired() && (known == null || !known.complete) && random.nextInt(LENIENT) == 0;
+                this.trySeed(random.nextLong(), lenient);
             }
         } catch (Throwable error) {
             if (!this.stopped.getAndSet(true)) {
@@ -128,118 +69,43 @@ public final class SeedSearch implements AutoCloseable {
         }
     }
 
-    private void trySeed(long seed) {
+    private void trySeed(long seed, boolean lenient) {
         World world = this.worlds.open(seed);
-        Match rough = this.lookRoughly(seed, world);
+        RoughScores scores = lenient ? this.lenientScores : this.strictScores;
+        Match rough = this.roughLook.look(seed, world, scores.needed(), lenient);
 
-        if (rough != null && this.roughScores.isPromising(rough.score)) {
-            this.lookPrecisely(world, rough);
+        if (rough != null) {
+            this.lookPrecisely(world, rough, lenient);
         }
 
-        this.tried.incrementAndGet();
-    }
-
-    private Match lookRoughly(long seed, World world) {
-        int[] heights = new int[this.columns * this.rows];
-        String[] biomes = new String[this.needsBiomes ? heights.length : 0];
-
-        for (int i = 0; i < heights.length; i++) {
-            if (this.stopped.get()) {
-                return null;
-            }
-
-            int x = this.originX + i % this.columns * this.step;
-            int z = this.originZ + i / this.columns * this.step;
-            heights[i] = world.roughHeight(x, z);
-
-            if (this.needsBiomes) {
-                biomes[i] = world.biome(x, heights[i], z);
-            }
-        }
-
-        Match found = null;
-
-        for (int moveZ = -RANGE; moveZ <= RANGE; moveZ++) {
-            for (int moveX = -RANGE; moveX <= RANGE; moveX++) {
-                double needed = found == null ? -1.0 : found.score;
-                double score = this.roughScore(world, heights, biomes, moveX, moveZ, needed);
-
-                if (score > needed) {
-                    found = new Match(seed, moveX * this.step, moveZ * this.step, score);
-                }
-            }
-        }
-
-        return found;
-    }
-
-    private double roughScore(World world, int[] heights, String[] biomes, int moveX, int moveZ, double needed) {
-        int move = moveZ * this.columns + moveX;
-        double score = 0.0;
-        double left = 1.0;
-
-        for (Probe probe : this.probes) {
-            Stroke.Shape shape = probe.stroke.shape();
-            double rating;
-
-            if (probe.stroke.kind() == StrokeKind.STRUCTURE) {
-                double radius = shape.width() / 2.0;
-                rating = shape.id() == null ? 0.0 : Wishes.near(world.structureDistance(shape.id(),
-                        (int) probe.x + moveX * this.step, (int) probe.z + moveZ * this.step, radius * 2.0, false), radius);
-            } else {
-                rating = this.rateGround(probe, heights, move);
-
-                if (shape.id() != null) {
-                    double biome = shape.id().equals(biomes[probe.middle + move]) ? 1.0 : 0.0;
-                    rating = probe.stroke.kind() == StrokeKind.BIOME ? biome : rating * 0.7 + biome * 0.3;
-                }
-            }
-
-            score += rating * probe.weight;
-            left -= probe.weight;
-
-            if (score + left <= needed) {
-                return score;
-            }
-        }
-
-        return score;
-    }
-
-    private double rateGround(Probe probe, int[] heights, int move) {
-        Stroke.Shape shape = probe.stroke.shape();
-        int middle = heights[probe.middle + move];
-        int sides = Math.max(heights[probe.left + move], heights[probe.right + move]);
-
-        return switch (probe.stroke.kind()) {
-            case MOUNTAINS -> Wishes.between(middle, shape.low(), shape.high(), Math.max(20.0, shape.low() - this.seaLevel));
-            case HILLS, LAND, SEA -> Wishes.between(middle, shape.low(), shape.high(), 40.0);
-            case RIVER -> middle < this.seaLevel - 1 ? sides >= this.seaLevel ? 1.0 : 0.4
-                    : Math.clamp(1.0 - (middle - this.seaLevel) / 40.0, 0.0, 0.7);
-            case CANYON -> Math.clamp((sides - middle) / Math.max(1.0, (shape.high() - shape.low()) * 0.7), 0.0, 1.0)
-                    * Wishes.between(middle, shape.low() - 10.0, shape.high(), 40.0);
-            case BIOME, STRUCTURE -> 1.0;
-        };
+        scores.add(rough != null);
+        this.tried.increment();
     }
 
     /** Compares exactly, and moves the sketch around in ever smaller steps to where it fits best. */
-    private void lookPrecisely(World world, Match rough) {
+    private void lookPrecisely(World world, Match rough, boolean lenient) {
         Match known = this.best.get();
-        double record = known == null ? 0.0 : known.score;
-        int moveX = rough.moveX;
-        int moveZ = rough.moveZ;
-        // Moving it a little usually helps, so places that are nearly as good as the record get a chance.
-        double score = this.wishes.score(world, moveX, moveZ, record * 0.75, false);
 
-        if (score < record * 0.75) {
+        if (known != null && known.complete && lenient) {
             return;
         }
 
-        for (int distance = this.step / 2; distance >= SMALLEST_MOVE && !this.stopped.get(); distance /= 2) {
+        // A world that has all strict points always beats one that does not.
+        double record = known == null || known.complete == lenient ? 0.0 : known.score;
+        int moveX = rough.moveX;
+        int moveZ = rough.moveZ;
+        // Moving it a little usually helps, so places that are nearly as good as the record get a chance.
+        double score = this.wishes.score(world, moveX, moveZ, record * 0.75, false, lenient);
+
+        if (score != Wishes.RULED_OUT && score < record * 0.75) {
+            return;
+        }
+
+        for (int distance = this.roughLook.step() / 2; distance >= SMALLEST_MOVE && !this.stopped.get(); distance /= 2) {
             for (int direction = 0; direction < 4; direction++) {
                 int nextX = moveX + (direction == 0 ? distance : direction == 1 ? -distance : 0);
                 int nextZ = moveZ + (direction == 2 ? distance : direction == 3 ? -distance : 0);
-                double next = this.wishes.score(world, nextX, nextZ, score, false);
+                double next = this.wishes.score(world, nextX, nextZ, score, false, lenient);
 
                 if (next > score) {
                     score = next;
@@ -250,14 +116,14 @@ public final class SeedSearch implements AutoCloseable {
         }
 
         if (score > record && this.needsStructures) {
-            score = this.wishes.score(world, moveX, moveZ, record, true);
+            score = this.wishes.score(world, moveX, moveZ, record, true, lenient);
         }
 
         if (!this.stopped.get() && score > record) {
-            Match match = new Match(rough.seed, moveX, moveZ, score);
-            Match winner = this.best.accumulateAndGet(match, (a, b) -> a == null || b.score > a.score ? b : a);
+            Match match = new Match(rough.seed, moveX, moveZ, score, !lenient);
+            Match winner = this.best.accumulateAndGet(match, (a, b) -> a == null || b.isBetterThan(a) ? b : a);
 
-            if (winner.score >= this.cutoff) {
+            if (winner.complete && winner.score >= this.cutoff) {
                 this.stopped.set(true);
             }
         }
@@ -268,8 +134,17 @@ public final class SeedSearch implements AutoCloseable {
         return this.best.get();
     }
 
-    public int triedSeeds() {
-        return this.tried.get();
+    /** Looks up what is at every point in a world that was found. Takes a moment, so not for the render thread. */
+    public List<StrokeReport> report(Match match) {
+        return this.wishes.report(this.sketch, this.worlds.open(match.seed), match.moveX, match.moveZ);
+    }
+
+    public long triedSeeds() {
+        return this.tried.sum();
+    }
+
+    public double seconds() {
+        return (System.nanoTime() - this.start) / 1.0e9;
     }
 
     /** Whether a world that is good enough was found, or something went wrong. */
@@ -307,26 +182,47 @@ public final class SeedSearch implements AutoCloseable {
     }
 
     /**
-     * @param moveX how far the sketch has to move to be at the matching place
-     * @param score from 0 for nothing alike to 1 for everything
+     * @param moveX    how far the sketch has to move to be at the matching place
+     * @param score    from 0 for nothing alike to 1 for everything
+     * @param complete whether all strict points are there
      */
-    public record Match(long seed, int moveX, int moveZ, double score) {
+    public record Match(long seed, int moveX, int moveZ, double score, boolean complete) {
+        private boolean isBetterThan(Match other) {
+            return this.complete == other.complete ? this.score > other.score : this.complete;
+        }
     }
 
-    private record Probe(Stroke stroke, double x, double z, int middle, int left, int right, double weight) {
+    /**
+     * How much one stroke is alike, and what is at each of its points.
+     *
+     * @param profile the heights along the line, evenly spread between the first and the last point
+     */
+    public record StrokeReport(double score, List<PointReport> points, List<Integer> profile) {
+        public StrokeReport {
+            points = List.copyOf(points);
+            profile = List.copyOf(profile);
+        }
     }
 
-    /** Remembers recent rough scores, to know which ones are among the best. */
+    /** @param right whether it is within everything that the point allows */
+    public record PointReport(int height, boolean right) {
+    }
+
+    /**
+     * Learns which rough score only one in {@link #SELECTION} worlds reaches. Knowing it beforehand saves most of the
+     * work, because a place that cannot reach it is dropped halfway. When hardly any world has all strict points, it
+     * goes down until every world that does is looked at.
+     */
     private static final class RoughScores {
-        private final double[] recent = new double[SELECTION * 10];
-        private int count;
+        private static final double SPEED = 0.03;
+        private volatile double needed;
 
-        private synchronized boolean isPromising(double score) {
-            int known = Math.min(this.count, this.recent.length);
-            long better = Arrays.stream(this.recent, 0, known).filter(other -> other > score).count();
-            this.recent[this.count % this.recent.length] = score;
-            this.count++;
-            return better <= known / SELECTION;
+        private double needed() {
+            return this.needed;
+        }
+
+        private synchronized void add(boolean reached) {
+            this.needed = Math.clamp(this.needed + (reached ? SPEED * (1.0 - 1.0 / SELECTION) : -SPEED / SELECTION), -0.001, 1.0);
         }
     }
 }

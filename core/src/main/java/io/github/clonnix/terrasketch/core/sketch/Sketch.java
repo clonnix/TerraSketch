@@ -17,7 +17,11 @@ public record Sketch(List<Stroke> strokes) {
 
     /** Without strokes that do not ask for anything, such as a biome that was not chosen yet. */
     public Sketch wishes() {
-        return new Sketch(this.strokes.stream().filter(stroke -> stroke.kind().hasHeights() || stroke.shape().id() != null).toList());
+        return new Sketch(this.strokes.stream().filter(Sketch::isWish).toList());
+    }
+
+    public static boolean isWish(Stroke stroke) {
+        return stroke.kind().hasHeights() || stroke.shape().id() != null;
     }
 
     public Sketch with(Stroke stroke) {

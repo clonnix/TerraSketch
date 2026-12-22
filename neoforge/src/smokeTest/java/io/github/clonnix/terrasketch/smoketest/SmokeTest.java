@@ -8,9 +8,12 @@ import io.github.clonnix.terrasketch.client.render.WorldRenderer;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import io.github.clonnix.terrasketch.core.sketch.Sketch;
 import io.github.clonnix.terrasketch.core.sketch.Stroke;
+import io.github.clonnix.terrasketch.core.sketch.StrokeKind;
+import io.github.clonnix.terrasketch.core.sketch.Strictness;
 import io.github.clonnix.terrasketch.core.terrain.HeightSampler;
 import io.github.clonnix.terrasketch.core.terrain.TerrainSampler;
 import io.github.clonnix.terrasketch.core.tile.TileStore;
+import io.github.clonnix.terrasketch.core.ui.TerraSketchUi;
 import io.github.clonnix.terrasketch.core.view.Camera;
 import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
 import net.minecraft.client.Minecraft;
@@ -36,14 +39,15 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.common.NeoForge;
+import org.lwjgl.glfw.GLFW;
 import org.slf4j.Logger;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.UnaryOperator;
 
 /**
  * Presses the same buttons a player would, saves screenshots, creates the world, and compares the map with the blocks
@@ -110,62 +114,76 @@ public final class SmokeTest {
                 }
             }
             case 1 -> {
-                if (screen instanceof TerraSketchScreen) {
-                    // Goes through the seed box, so typing a seed is covered as well.
-                    ((net.minecraft.client.gui.components.EditBox) read(screen, "seedBox")).setValue(Long.toString(SEED));
-                    this.next(40);
+                if (screen instanceof TerraSketchScreen && hit(screen, "seed") != null) {
+                    // Types a seed like a player would.
+                    click(screen, "seed");
+
+                    for (int i = 0; i < 25; i++) {
+                        screen.keyPressed(GLFW.GLFW_KEY_BACKSPACE, 0, 0);
+                    }
+
+                    Long.toString(SEED).chars().forEach(letter -> screen.charTyped((char) letter, 0));
+                    screen.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0);
+                    this.next(60);
                 }
             }
             case 2 -> {
-                if (isFinished(screen)) {
+                if (isMapFinished(screen)) {
+                    if ((long) read(screen, "seed") != SEED) {
+                        throw new IllegalStateException("The seed that was typed is not shown");
+                    }
+
                     this.save("1-overview");
-                    double x = screen.width * 0.25;
-                    double y = screen.height * 0.4;
-                    screen.mouseScrolled(x, y, 0.0, 4.0);
-                    screen.mouseClicked(x, y, 0);
-                    screen.mouseReleased(x, y, 0);
+                    click(screen, "toolnull");
+                    double[] place = place(screen, 0.3, 0.45);
+                    screen.mouseMoved(place[0], place[1]);
+                    screen.mouseScrolled(place[0], place[1], 0.0, 4.0);
+                    screen.mouseClicked(place[0], place[1], 0);
+                    screen.mouseReleased(place[0], place[1], 0);
                     this.next(40);
                 }
             }
             case 3 -> {
-                if (isFinished(screen)) {
+                if (isMapFinished(screen)) {
+                    this.save("2-close");
                     Camera camera = (Camera) read(screen, "camera");
                     TileStore store = store(screen);
                     int ground = store.groundHeight((int) camera.x(), (int) camera.z(), 62);
                     write(screen, "camera", new Camera(camera.x(), Math.max(62, ground) + 14.0, camera.z(), 0.7, -0.15));
+                    click(screen, "3d");
                     this.next(40);
                 }
             }
             case 4 -> {
                 if (isFinished(screen)) {
-                    this.save("2-close");
+                    this.save("3-only-3d");
                     this.checkRealChunks(screen);
-                    press(screen, "terrasketch.button.layout");
-                    press(screen, "terrasketch.button.layout");
-                    this.next(40);
+                    this.next(0);
                 }
             }
             case 5 -> {
-                if (isFinished(screen)) {
-                    this.save("3-only-3d");
-                    this.next(0);
+                this.next(0);
 
-                    if (DRAWING) {
-                        this.step = DRAW;
-                    } else if (!CUSTOM_SETTINGS) {
-                        this.step = LEAVE;
-                    }
+                if (DRAWING) {
+                    this.step = DRAW;
+                } else if (!CUSTOM_SETTINGS) {
+                    this.step = LEAVE;
                 }
             }
             case 6 -> {
-                press(screen, "terrasketch.button.type");
-                press(screen, "selectWorld.customizeType");
+                click(screen, "type");
                 this.next(5);
             }
             case 7 -> {
-                // The superflat screen, which the game made.
-                press(screen, "gui.done");
-                this.next(20);
+                if (screen instanceof TerraSketchScreen) {
+                    if (hit(screen, "customize") != null) {
+                        click(screen, "customize");
+                    }
+                } else {
+                    // The superflat screen, which the game made.
+                    press(screen, "gui.done");
+                    this.next(20);
+                }
             }
             case 8 -> {
                 if (screen instanceof TerraSketchScreen && isFinished(screen)) {
@@ -176,13 +194,15 @@ public final class SmokeTest {
             }
             case 9 -> {
                 // Large biomes come after superflat.
-                press(screen, "terrasketch.button.type");
+                click(screen, "type");
                 TestPack.write(((CreateWorldScreen) read(screen, "parent")));
-                press(screen, "selectWorld.dataPacks");
-                this.next(20);
+                this.next(5);
             }
             case 10 -> {
-                if (screen instanceof PackSelectionScreen) {
+                if (screen instanceof TerraSketchScreen) {
+                    click(screen, "packs");
+                    this.wait = 20;
+                } else if (screen instanceof PackSelectionScreen) {
                     TestPack.select((PackSelectionModel) read(screen, "model"));
                     screen.onClose();
                     this.next(20);
@@ -199,61 +219,111 @@ public final class SmokeTest {
                 }
             }
             case DRAW -> {
-                press(screen, "terrasketch.button.layout");
-                press(screen, "terrasketch.button.draw");
-                double x = screen.width * 0.42;
-                double y = screen.height * 0.5;
-                screen.mouseScrolled(x, y, 0.0, -4.0);
-                press(screen, "terrasketch.tool.mountains");
-                drag(screen, x - 50, y - 30, x, y - 38, x + 50, y - 25);
-                press(screen, "terrasketch.tool.river");
-                drag(screen, x - 55, y + 30, x, y + 22, x + 55, y + 38);
-                press(screen, "terrasketch.tool.canyon");
-                drag(screen, x - 45, y + 52, x + 5, y + 58, x + 50, y + 50);
-                press(screen, "terrasketch.tool.structure");
-                drag(screen, x + 60, y, x + 60, y);
-                press(screen, "terrasketch.tool.biome");
-                chooseBiome(screen, "minecraft:forest");
-                drag(screen, x - 60, y, x - 60, y);
-                this.next(60);
+                click(screen, "map");
+                this.next(5);
             }
             case DRAW + 1 -> {
-                if (isFinished(screen)) {
-                    this.save("4-drawing");
-                    this.checkRealChunks(screen);
-                    // Kept from before the search, to make sure that other seeds are read correctly.
-                    this.searched = (GeneratorTerrain) call(read(screen, "preview"), "terrain");
-                    LOGGER.info("SMOKE TEST: {} biomes, {} structures", this.searched.biomes().size(), this.searched.structures().size());
-                    Settings.setCutoff(100);
-                    press(screen, "terrasketch.button.search");
-                    this.next(20 * 30);
-                }
+                double[] middle = place(screen, 0.4, 0.4);
+                screen.mouseMoved(middle[0], middle[1]);
+                screen.mouseScrolled(middle[0], middle[1], 0.0, -4.0);
+                this.next(5);
             }
             case DRAW + 2 -> {
-                press(screen, "terrasketch.button.stop");
-                LOGGER.info("SMOKE TEST: search result: {}", ((Component) read(screen, "searchResult")).getString());
-                this.next(60);
+                this.draw(screen, StrokeKind.MOUNTAINS, 0.2, 0.36, 0.3, 0.26, 0.45, 0.26, 0.55, 0.37);
+                this.next(5);
             }
             case DRAW + 3 -> {
+                // The second point becomes strict, and is dragged up a little in the graph.
+                click(screen, "point1");
+                this.next(5);
+            }
+            case DRAW + 4 -> {
+                click(screen, Strictness.STRICT);
+                double[] dot = hit(screen, "graph1");
+                screen.mouseMoved(dot[0], dot[1]);
+                screen.mouseClicked(dot[0], dot[1], 0);
+                screen.mouseDragged(dot[0], dot[1] - 8.0, 0, 0.0, -8.0);
+                screen.mouseReleased(dot[0], dot[1] - 8.0, 0);
+                this.next(5);
+            }
+            case DRAW + 5 -> {
+                Stroke.Point point = ((TerraSketchUi) read(screen, "ui")).editor().sketch().strokes().getFirst().points().get(1);
+                LOGGER.info("SMOKE TEST: the strict point is {}", point);
+
+                if (point.strictness() != Strictness.STRICT || point.height() <= StrokeKind.MOUNTAINS.standardHeight()) {
+                    throw new IllegalStateException("The point did not change");
+                }
+
+                this.save("4-drawing-mountains");
+                this.draw(screen, StrokeKind.RIVER, 0.15, 0.5, 0.3, 0.46, 0.45, 0.5, 0.6, 0.47);
+                this.draw(screen, StrokeKind.STRUCTURE, 0.63, 0.3);
+                this.draw(screen, StrokeKind.BIOME, 0.14, 0.24);
+                this.next(5);
+            }
+            case DRAW + 6 -> {
+                click(screen, "biome");
+                this.next(5);
+            }
+            case DRAW + 7 -> {
                 if (isFinished(screen)) {
+                    "minecraft:forest".chars().forEach(letter -> screen.charTyped((char) letter, 0));
+                    this.next(5);
+                }
+            }
+            case DRAW + 8 -> {
+                this.save("4-choosing");
+                screen.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0);
+                this.next(10);
+            }
+            case DRAW + 9 -> {
+                String biome = ((TerraSketchUi) read(screen, "ui")).editor().sketch().strokes().getLast().shape().id();
+
+                if (!"minecraft:forest".equals(biome)) {
+                    throw new IllegalStateException("The biome is " + biome);
+                }
+
+                this.save("4-drawing");
+                // Kept from before the search, to make sure that other seeds are read correctly.
+                this.searched = (GeneratorTerrain) call(read(screen, "preview"), "terrain");
+                LOGGER.info("SMOKE TEST: {} biomes, {} structures", this.searched.biomes().size(), this.searched.structures().size());
+                Settings.setCutoff(100);
+                click(screen, "find");
+                this.next(20 * 30);
+            }
+            case DRAW + 10 -> {
+                this.save("4-searching");
+                SeedSearch search = (SeedSearch) read(screen, "search");
+                LOGGER.info("SMOKE TEST: search checks {} seeds per second", (long) (search.triedSeeds() / search.seconds()));
+                click(screen, "stop");
+                this.next(20);
+            }
+            case DRAW + 11 -> {
+                TerraSketchUi ui = (TerraSketchUi) read(screen, "ui");
+
+                if (ui.hasResult() && isFinished(screen)) {
                     this.save("5-found-seed");
-                    this.sketch = ((Sketch) call(read(screen, "editor"), "sketch"));
+                    LOGGER.info("SMOKE TEST: search result: {}", read(ui, "result"));
+                    this.sketch = ui.editor().sketch();
                     this.seed = (long) read(screen, "seed");
-                    Stroke.Point peak = this.sketch.strokes().getFirst().points().getFirst();
-                    write(screen, "camera", new Camera(peak.x() - 500.0, 190.0, peak.z() + 1400.0, 0.5, -0.08));
-                    press(screen, "terrasketch.button.layout");
-                    press(screen, "terrasketch.button.layout");
+                    click(screen, "3d");
                     this.next(60);
                 }
             }
-            case DRAW + 4 -> {
+            case DRAW + 12 -> {
                 if (isFinished(screen)) {
                     this.save("5-found-seed-3d");
+                    this.next(0);
                     this.step = LEAVE;
                 }
             }
             case LEAVE -> {
-                press(screen, "terrasketch.button.use");
+                if (hit(screen, "use") == null) {
+                    // Only shown while nothing is selected.
+                    click(screen, "toolnull");
+                    return;
+                }
+
+                click(screen, "use");
                 this.next(5);
             }
             case LEAVE + 1 -> {
@@ -362,6 +432,7 @@ public final class SmokeTest {
         int biomes = 0;
         int modded = 0;
         int close = 0;
+        int heights = 0;
 
         int map = 0;
         int logged = 0;
@@ -386,10 +457,19 @@ public final class SmokeTest {
             }
 
             modded += expected.startsWith("minecraft:") ? 0 : 1;
-            close += Math.abs(world.roughHeight(x, z) - world.height(x, z)) <= 20 ? 1 : 0;
+            int height = world.height(x, z);
+            close += Math.abs(world.roughHeight(x, z) - height) <= 20 ? 1 : 0;
+            int real = level.getChunkSource().getGenerator().getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level, level.getChunkSource().randomState()) - 1;
+            heights += Math.abs(real - height) <= 2 ? 1 : 0;
         }
 
         LOGGER.info("SMOKE TEST: {} of 225 biomes are right, on the map {}, and {} are from mods. {} estimated heights are close", biomes, map, modded, close);
+
+        LOGGER.info("SMOKE TEST: {} of 225 heights are right", heights);
+
+        if (heights < 200) {
+            throw new IllegalStateException("The search is wrong about heights");
+        }
 
         if (biomes < 222 || map < 222) {
             throw new IllegalStateException("The search is wrong about biomes");
@@ -468,24 +548,62 @@ public final class SmokeTest {
         }
     }
 
-    private static void chooseBiome(Screen screen, String id) throws ReflectiveOperationException {
-        Object editor = read(screen, "editor");
-        var method = editor.getClass().getDeclaredMethod("changeShape", UnaryOperator.class);
-        method.setAccessible(true);
-        method.invoke(editor, (UnaryOperator<Stroke.Shape>) shape -> shape.withId(id));
+    private static boolean isMapFinished(Screen screen) throws ReflectiveOperationException {
+        if ((boolean) call(read(screen, "preview"), "hasFailed")) {
+            throw new IllegalStateException("The map reported an error");
+        }
+
+        return !store(screen).isBusy();
     }
 
-    private static void drag(Screen screen, double... points) {
-        screen.mouseClicked(points[0], points[1], 0);
+    /** A place on the screen in GUI pixels, as parts of its size. */
+    private static double[] place(Screen screen, double x, double y) {
+        return new double[]{screen.width * x, screen.height * y};
+    }
 
-        for (int i = 2; i < points.length; i += 2) {
-            for (int part = 1; part <= 10; part++) {
-                screen.mouseDragged(points[i - 2] + (points[i] - points[i - 2]) * part / 10.0,
-                        points[i - 1] + (points[i + 1] - points[i - 1]) * part / 10.0, 0, 5.0, 0.0);
+    /** Where something is that can be clicked, or null when it is not there. */
+    private static double[] hit(Screen screen, Object id) throws ReflectiveOperationException {
+        TerraSketchUi ui = (TerraSketchUi) read(screen, "ui");
+        double scale = ui.scale() / Minecraft.getInstance().getWindow().getGuiScale();
+
+        for (Object hit : (List<?>) read(ui, "hits")) {
+            if (read(hit, "id").equals(id)) {
+                return new double[]{((double) read(hit, "x") + (double) read(hit, "width") / 2.0) * scale,
+                        ((double) read(hit, "y") + (double) read(hit, "height") / 2.0) * scale};
             }
         }
 
-        screen.mouseReleased(points[points.length - 2], points[points.length - 1], 0);
+        return null;
+    }
+
+    private static void click(Screen screen, Object id) throws ReflectiveOperationException {
+        double[] place = hit(screen, id);
+
+        if (place == null) {
+            throw new IllegalStateException("There is no " + id + " to click");
+        }
+
+        screen.mouseMoved(place[0], place[1]);
+        screen.mouseClicked(place[0], place[1], 0);
+        screen.mouseReleased(place[0], place[1], 0);
+    }
+
+    /** Clicks for every point, as parts of the screen. */
+    private void draw(Screen screen, StrokeKind kind, double... places) throws ReflectiveOperationException {
+        TerraSketchUi ui = (TerraSketchUi) read(screen, "ui");
+        int before = ui.editor().sketch().strokes().size();
+        click(screen, "tool" + kind);
+
+        for (int i = 0; i < places.length; i += 2) {
+            double[] place = place(screen, places[i], places[i + 1]);
+            screen.mouseMoved(place[0], place[1]);
+            screen.mouseClicked(place[0], place[1], 0);
+            screen.mouseReleased(place[0], place[1], 0);
+        }
+
+        if (ui.editor().sketch().strokes().size() != before + 1 || ui.editor().sketch().strokes().getLast().points().size() != places.length / 2) {
+            throw new IllegalStateException("The drawing is wrong: " + ui.editor().sketch());
+        }
     }
 
     private static TileStore store(Screen screen) throws ReflectiveOperationException {

@@ -195,7 +195,7 @@ public final class WorldRenderer implements AutoCloseable {
     }
 
     /** Puts the picture on the screen, in GUI pixels. */
-    public void blit(GuiGraphics graphics, int x, int y, int width, int height) {
+    public void blit(GuiGraphics graphics, float x, float y, float width, float height) {
         if (this.target == null) {
             return;
         }

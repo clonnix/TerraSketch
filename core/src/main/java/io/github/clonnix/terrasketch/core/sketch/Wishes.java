@@ -1,57 +1,114 @@
 package io.github.clonnix.terrasketch.core.sketch;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 
 /**
- * Compares worlds with a sketch. Every stroke is checked in cross-sections: whether it has the right height in the
- * middle, whether it is as wide as it was drawn, and whether it ends where the stroke ends.
+ * Compares worlds with a sketch. The points matter most, and strict ones can rule a world out. The lines between them
+ * are checked in cross-sections: whether they follow the height, and whether they are as wide as they were drawn.
  */
 final class Wishes {
-    private static final int SECTIONS = 10;
+    /** A world that misses a strict point. */
+    static final double RULED_OUT = -1.0;
+
+    private static final double POINTS_PART = 0.6;
+    private static final int SECTIONS = 8;
+    private static final int PROFILE = 120;
     /** Natural rivers wind, so water this close to the line still counts. */
     private static final double RIVER_TOLERANCE = 24.0;
+    /** Where to look around a point, as parts of how far it may be off. */
+    private static final double[][] AROUND = around();
+    private static final double FADE = 60.0;
 
+    private final List<Dot> dots = new ArrayList<>();
     private final List<Section> sections = new ArrayList<>();
+    private final int strokes;
     private final int seaLevel;
 
     Wishes(Sketch sketch, int seaLevel) {
         this.seaLevel = seaLevel;
+        this.strokes = sketch.strokes().size();
 
-        for (Stroke stroke : sketch.strokes()) {
-            StrokeLine line = new StrokeLine(stroke.points());
-            int count = line.size() == 1 ? 1 : SECTIONS;
-
-            for (int i = 0; i < count; i++) {
-                double position = count == 1 ? 0.0 : (double) i / (count - 1) * (line.size() - 1);
-                int index = (int) Math.round(position);
-                int before = Math.max(0, index - 1);
-                int after = Math.min(line.size() - 1, index + 1);
-                double dx = line.x(after) - line.x(before);
-                double dz = line.z(after) - line.z(before);
-                double length = Math.hypot(dx, dz);
-                this.sections.add(new Section(stroke, line.x(index), line.z(index),
-                        length == 0.0 ? 1.0 : -dz / length, length == 0.0 ? 0.0 : dx / length,
-                        stroke.shape().width() * line.factor(index) / 2.0, 1.0 / count / sketch.strokes().size(), i));
-            }
+        for (int stroke = 0; stroke < this.strokes; stroke++) {
+            this.add(sketch.strokes().get(stroke), stroke);
         }
 
+        // Strict points go first, because one that is missing ends the check.
+        this.dots.sort(Comparator.comparing((Dot dot) -> !dot.point.strictness().isRequired())
+                .thenComparing(dot -> dot.stroke.kind() == StrokeKind.STRUCTURE));
         // Every stroke gets a turn early on, so worlds that are bad at one of them are dropped quickly.
-        this.sections.sort(Comparator.comparingInt(section -> section.number * 7 % SECTIONS));
+        this.sections.sort(Comparator.comparingInt(section -> section.number * 5 % SECTIONS));
+    }
+
+    private static double[][] around() {
+        List<double[]> places = new ArrayList<>();
+        places.add(new double[]{0.0, 0.0});
+
+        for (int i = 0; i < 6; i++) {
+            places.add(new double[]{Math.cos(i * Math.TAU / 6.0) * 0.5, Math.sin(i * Math.TAU / 6.0) * 0.5});
+        }
+
+        for (int i = 0; i < 8; i++) {
+            places.add(new double[]{Math.cos((i + 0.5) * Math.TAU / 8.0), Math.sin((i + 0.5) * Math.TAU / 8.0)});
+        }
+
+        return places.toArray(double[][]::new);
+    }
+
+    private void add(Stroke stroke, int number) {
+        StrokeLine line = new StrokeLine(stroke.points());
+        boolean onlyPoints = stroke.kind() == StrokeKind.STRUCTURE;
+        double weights = stroke.points().stream().mapToDouble(point -> point.strictness().weight()).sum();
+        double part = (onlyPoints ? 1.0 : POINTS_PART) / this.strokes;
+
+        for (int i = 0; i < stroke.points().size(); i++) {
+            Stroke.Point point = stroke.points().get(i);
+            this.dots.add(new Dot(stroke, point, line.side(i), part * point.strictness().weight() / weights, number, i));
+        }
+
+        if (onlyPoints) {
+            return;
+        }
+
+        int count = line.end() == 0.0 ? 1 : SECTIONS;
+
+        for (int i = 0; i < count; i++) {
+            double place = count == 1 ? 0.0 : line.end() * i / (count - 1);
+            Stroke.Point point = line.at(place);
+            this.sections.add(new Section(stroke, point, line.side(place), stroke.shape().width() * point.widthFactor() / 2.0,
+                    (1.0 - POINTS_PART) / this.strokes / count, i, number));
+        }
     }
 
     /**
      * @param needed    stops early once this score cannot be reached any more
      * @param confirmed whether to make sure that structures really are there, which takes much longer than all the rest
-     * @return from 0 for nothing alike to 1 for everything as drawn
+     * @param lenient   also gives a score to worlds that miss a strict point
+     * @return from 0 for nothing alike to 1 for everything as drawn, or {@link #RULED_OUT}
      */
-    double score(SeedSearch.World world, int moveX, int moveZ, double needed, boolean confirmed) {
+    double score(SeedSearch.World world, int moveX, int moveZ, double needed, boolean confirmed, boolean lenient) {
         double score = 0.0;
         double left = 1.0;
 
+        for (Dot dot : this.dots) {
+            Found found = this.look(dot, world, moveX, moveZ, confirmed);
+
+            if (!found.right && dot.point.strictness().isRequired() && !lenient) {
+                return RULED_OUT;
+            }
+
+            score += found.rating * dot.weight;
+            left -= dot.weight;
+
+            if (score + left <= needed) {
+                return score;
+            }
+        }
+
         for (Section section : this.sections) {
-            score += this.rate(section, world, moveX, moveZ, confirmed) * section.weight;
+            score += this.rate(section, world, moveX, moveZ) * section.weight;
             left -= section.weight;
 
             if (score + left <= needed) {
@@ -62,62 +119,167 @@ final class Wishes {
         return Math.min(1.0, score);
     }
 
-    private double rate(Section section, SeedSearch.World world, int moveX, int moveZ, boolean confirmed) {
+    /** What is really there for every point, in the order of the sketch. */
+    List<SeedSearch.StrokeReport> report(Sketch sketch, SeedSearch.World world, int moveX, int moveZ) {
+        List<SeedSearch.StrokeReport> reports = new ArrayList<>();
+
+        for (int stroke = 0; stroke < this.strokes; stroke++) {
+            int number = stroke;
+            double score = 0.0;
+            SeedSearch.PointReport[] points = new SeedSearch.PointReport[(int) this.dots.stream().filter(dot -> dot.strokeNumber == number).count()];
+
+            for (Dot dot : this.dots) {
+                if (dot.strokeNumber == number) {
+                    Found found = this.look(dot, world, moveX, moveZ, true);
+                    score += found.rating * dot.weight;
+                    points[dot.number] = new SeedSearch.PointReport(found.height, found.right);
+                }
+            }
+
+            for (Section section : this.sections) {
+                if (section.strokeNumber == number) {
+                    score += this.rate(section, world, moveX, moveZ) * section.weight;
+                }
+            }
+
+            StrokeLine line = new StrokeLine(sketch.strokes().get(stroke).points());
+            List<Integer> profile = new ArrayList<>();
+
+            for (double place : line.evenly(PROFILE)) {
+                Stroke.Point point = line.at(place);
+                profile.add(world.height((int) (point.x() + moveX), (int) (point.z() + moveZ)));
+            }
+
+            reports.add(new SeedSearch.StrokeReport(Math.min(1.0, score * this.strokes), Arrays.asList(points), profile));
+        }
+
+        return reports;
+    }
+
+    /** Looks for the best place around a point, and stops at the first one that is right. */
+    private Found look(Dot dot, SeedSearch.World world, int moveX, int moveZ, boolean confirmed) {
+        Stroke.Point point = dot.point;
+        double x = point.x() + moveX;
+        double z = point.z() + moveZ;
+
+        if (dot.stroke.kind() == StrokeKind.STRUCTURE) {
+            double reach = Math.max(16.0, point.placeOff());
+            double distance = world.structureDistance(dot.stroke.shape().id(), (int) x, (int) z, reach * 2.0, confirmed);
+            return new Found(near(distance, reach), 0, distance <= reach);
+        }
+
+        Found best = null;
+
+        for (double[] offset : AROUND) {
+            Found found = this.lookAt(dot, world, (int) (x + offset[0] * point.placeOff()), (int) (z + offset[1] * point.placeOff()));
+
+            if (best == null || found.rating > best.rating) {
+                best = found;
+            }
+
+            if (found.right || point.placeOff() < 4) {
+                break;
+            }
+        }
+
+        return best;
+    }
+
+    private Found lookAt(Dot dot, SeedSearch.World world, int x, int z) {
+        Stroke.Shape shape = dot.stroke.shape();
+        StrokeKind kind = dot.stroke.kind();
+        int height = world.height(x, z);
+        boolean biome = shape.id() == null || shape.id().equals(world.biome(x, height, z));
+
+        if (kind == StrokeKind.BIOME) {
+            return new Found(biome ? 1.0 : 0.0, height, biome);
+        }
+
+        double off = Math.abs(height - dot.point.height()) - dot.point.heightOff();
+        boolean right = off <= 0.0;
+        // Just missing it is clearly worse than being right.
+        double rating = right ? 1.0 : Math.clamp(1.0 - off / FADE, 0.0, 1.0) * 0.8;
+
+        if (kind.isWater() && height >= this.seaLevel - 1 || (kind == StrokeKind.LAND || kind == StrokeKind.HILLS) && height < this.seaLevel - 1) {
+            right = false;
+            rating *= 0.3;
+        }
+
+        if (kind == StrokeKind.CANYON) {
+            double walls = this.walls(world, x, z, height, dot.side, shape.width() * dot.point.widthFactor() / 2.0, shape);
+            right &= walls >= 0.75;
+            rating *= 0.3 + 0.7 * walls;
+        }
+
+        if (!biome) {
+            right = false;
+            rating *= 0.6;
+        }
+
+        return new Found(rating, height, right);
+    }
+
+    private double rate(Section section, SeedSearch.World world, int moveX, int moveZ) {
         Stroke.Shape shape = section.stroke.shape();
-        double x = section.x + moveX;
-        double z = section.z + moveZ;
 
         return switch (section.stroke.kind()) {
-            case STRUCTURE -> shape.id() == null ? 0.0
-                    : near(world.structureDistance(shape.id(), (int) x, (int) z, section.radius * 2.0, confirmed), section.radius);
-            case BIOME -> this.across(section, moveX, moveZ, 0.7, (px, pz) -> sameBiome(shape, world, px, pz));
-            case RIVER -> this.withBiome(section, world, x, z, this.river(section, world, moveX, moveZ));
-            case CANYON -> this.withBiome(section, world, x, z, this.canyon(section, world, moveX, moveZ));
-            case MOUNTAINS -> this.withBiome(section, world, x, z, this.mountains(section, world, moveX, moveZ));
-            case HILLS, LAND, SEA -> this.withBiome(section, world, x, z, this.across(section, moveX, moveZ, 0.7,
-                    (px, pz) -> between(world.height(px, pz), shape.low(), shape.high(), 25.0)));
+            case BIOME -> this.across(section, moveX, moveZ, (x, z) -> shape.id().equals(world.biome(x, world.height(x, z), z)) ? 1.0 : 0.0);
+            case RIVER -> this.river(section, world, moveX, moveZ);
+            case CANYON -> {
+                int floor = section.height(world, moveX, moveZ, 0.0);
+                yield this.walls(world, (int) (section.point.x() + moveX), (int) (section.point.z() + moveZ), floor, section.side, section.radius, shape)
+                        * (0.5 + 0.5 * section.alike(floor));
+            }
+            case MOUNTAINS -> this.mountains(section, world, moveX, moveZ);
+            case HILLS, LAND, SEA -> this.across(section, moveX, moveZ, (x, z) -> section.alike(world.height(x, z)));
+            case STRUCTURE -> 1.0;
         };
     }
 
-    private double withBiome(Section section, SeedSearch.World world, double x, double z, double ground) {
-        return section.stroke.shape().id() == null ? ground
-                : ground * 0.7 + sameBiome(section.stroke.shape(), world, (int) x, (int) z) * 0.3;
-    }
-
     private double mountains(Section section, SeedSearch.World world, int moveX, int moveZ) {
-        Stroke.Shape shape = section.stroke.shape();
-        double fade = Math.max(20.0, (shape.low() - this.seaLevel) * 0.6);
-        double middle = between(section.height(world, moveX, moveZ, 0.0), shape.low(), shape.high(), fade);
-        double slope = this.seaLevel + (shape.low() - this.seaLevel) * 0.35;
+        double base = this.seaLevel + (section.point.height() - this.seaLevel) * 0.35;
+        int top = section.height(world, moveX, moveZ, 0.0);
+        double middle = section.alike(top);
         double sides = 0.0;
-        double outside = 0.0;
 
         for (int side = -1; side <= 1; side += 2) {
-            sides += atLeast(section.height(world, moveX, moveZ, side * section.radius * 0.5), slope, fade) / 2.0;
-            outside += atMost(section.height(world, moveX, moveZ, side * section.radius * 1.35), shape.low(), fade) / 2.0;
+            int slope = section.height(world, moveX, moveZ, side * section.radius * 0.5);
+            int foot = section.height(world, moveX, moveZ, side * section.radius * 1.2);
+            double wide = Math.clamp(1.0 - (base - slope) / 40.0, 0.0, 1.0);
+            double ends = Math.clamp((top - foot) / Math.max(20.0, (section.point.height() - this.seaLevel) * 0.4), 0.0, 1.0);
+            sides += (wide * 0.5 + ends * 0.5) * this.steepness(section, top, slope, foot) / 2.0;
         }
 
-        return middle * 0.55 + sides * 0.25 + outside * 0.2 * middle;
+        return middle * 0.6 + sides * middle * 0.4;
+    }
+
+    /** An even slope drops half of its height in each half. The steeper it was drawn, the more has to be in one of them. */
+    private double steepness(Section section, int top, int slope, int foot) {
+        int wanted = section.stroke.shape().steepness();
+
+        if (wanted == 0 || top <= foot) {
+            return 1.0;
+        }
+
+        double uneven = Math.clamp(Math.max(top - slope, slope - foot) * 2.0 / (top - foot) - 1.0, 0.0, 1.0);
+        return 1.0 - 0.6 * Math.abs(uneven - wanted / 100.0);
     }
 
     private double river(Section section, SeedSearch.World world, int moveX, int moveZ) {
-        Stroke.Shape shape = section.stroke.shape();
         double reach = Math.max(section.radius, RIVER_TOLERANCE);
         int lowest = Integer.MAX_VALUE;
 
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 5 && lowest >= this.seaLevel - 1; i++) {
             // From the middle to the outside, because the middle is the most likely.
             double offset = (i + 1) / 2 * (i % 2 == 0 ? 0.5 : -0.5) * reach;
             lowest = Math.min(lowest, section.height(world, moveX, moveZ, offset));
         }
 
-        double water = lowest < this.seaLevel - 1
-                ? 0.7 + 0.3 * between(lowest, shape.low(), shape.high(), 15.0)
-                : 0.5 * Math.clamp(1.0 - (lowest - this.seaLevel) / 30.0, 0.0, 1.0);
+        double water = lowest < this.seaLevel - 1 ? 1.0 : 0.5 * Math.clamp(1.0 - (lowest - this.seaLevel) / 30.0, 0.0, 1.0);
         double banks = 0.0;
 
         for (int side = -1; side <= 1; side += 2) {
-            int bank = section.height(world, moveX, moveZ, side * (reach + shape.edge()));
+            int bank = section.height(world, moveX, moveZ, side * (reach + section.stroke.shape().edge()));
             banks += bank >= this.seaLevel - 1 ? 0.5 : 0.0;
         }
 
@@ -125,56 +287,38 @@ final class Wishes {
         return water * (0.65 + 0.35 * banks);
     }
 
-    private double canyon(Section section, SeedSearch.World world, int moveX, int moveZ) {
-        Stroke.Shape shape = section.stroke.shape();
-        int floor = section.height(world, moveX, moveZ, 0.0);
-        double depth = Math.max(10.0, shape.high() - shape.low());
-        double level = between(floor, shape.low(), shape.low() + depth * 0.2, depth * 0.5);
+    /** Whether the ground rises enough on both sides of a canyon. */
+    private double walls(SeedSearch.World world, int x, int z, int floor, double[] side, double radius, Stroke.Shape shape) {
         double walls = 0.0;
 
-        for (int side = -1; side <= 1; side += 2) {
-            int rim = section.height(world, moveX, moveZ, side * (section.radius + shape.edge()));
-            walls += Math.clamp((rim - floor) / (depth * 0.8), 0.0, 1.0) / 2.0;
+        for (int direction = -1; direction <= 1; direction += 2) {
+            double offset = direction * (radius + shape.edge());
+            int rim = world.height((int) (x + side[0] * offset), (int) (z + side[1] * offset));
+            walls += Math.clamp((rim - floor) / Math.max(1.0, shape.depth() * 0.8), 0.0, 1.0) / 2.0;
         }
 
-        return walls * (0.7 + 0.3 * level);
+        return walls;
     }
 
     /** The middle and two places near the edge, which only match when the whole width is right. */
-    private double across(Section section, int moveX, int moveZ, double part, Check check) {
+    private double across(Section section, int moveX, int moveZ, Check check) {
         double sum = 0.0;
         // A single round spot has no direction, so it is checked in four.
-        boolean spot = section.stroke.points().size() == 1;
+        int checks = section.stroke.points().size() == 1 ? 5 : 3;
 
-        for (int i = 0; i < (spot ? 5 : 3); i++) {
-            double offset = i == 0 ? 0.0 : (i % 2 == 0 ? part : -part) * section.radius;
+        for (int i = 0; i < checks; i++) {
+            double offset = i == 0 ? 0.0 : (i % 2 == 0 ? 0.7 : -0.7) * section.radius;
             double along = i > 2 ? offset : 0.0;
             double sideways = i > 2 ? 0.0 : offset;
-            sum += check.at((int) (section.x + moveX + section.sideX * sideways - section.sideZ * along),
-                    (int) (section.z + moveZ + section.sideZ * sideways + section.sideX * along));
+            sum += check.at((int) (section.point.x() + moveX + section.side[0] * sideways - section.side[1] * along),
+                    (int) (section.point.z() + moveZ + section.side[1] * sideways + section.side[0] * along));
         }
 
-        return sum / (spot ? 5 : 3);
-    }
-
-    private static double sameBiome(Stroke.Shape shape, SeedSearch.World world, int x, int z) {
-        return shape.id() == null || shape.id().equals(world.biome(x, world.height(x, z), z)) ? 1.0 : 0.0;
+        return sum / checks;
     }
 
     static double near(double distance, double radius) {
         return Math.clamp(2.0 - distance / Math.max(1.0, radius), 0.0, 1.0);
-    }
-
-    static double between(double height, double low, double high, double fade) {
-        return Math.min(atLeast(height, low, fade), atMost(height, high, fade));
-    }
-
-    private static double atLeast(double height, double low, double fade) {
-        return Math.clamp(1.0 - (low - height) / fade, 0.0, 1.0);
-    }
-
-    private static double atMost(double height, double high, double fade) {
-        return Math.clamp(1.0 - (height - high) / fade, 0.0, 1.0);
     }
 
     @FunctionalInterface
@@ -182,10 +326,21 @@ final class Wishes {
         double at(int x, int z);
     }
 
+    private record Dot(Stroke stroke, Stroke.Point point, double[] side, double weight, int strokeNumber, int number) {
+    }
+
+    /** @param right whether it is within everything that the point allows */
+    private record Found(double rating, int height, boolean right) {
+    }
+
     /** A cut straight across a stroke. The side is the direction of the cut. */
-    private record Section(Stroke stroke, double x, double z, double sideX, double sideZ, double radius, double weight, int number) {
+    private record Section(Stroke stroke, Stroke.Point point, double[] side, double radius, double weight, int number, int strokeNumber) {
         private int height(SeedSearch.World world, int moveX, int moveZ, double offset) {
-            return world.height((int) (this.x + moveX + this.sideX * offset), (int) (this.z + moveZ + this.sideZ * offset));
+            return world.height((int) (this.point.x() + moveX + this.side[0] * offset), (int) (this.point.z() + moveZ + this.side[1] * offset));
+        }
+
+        private double alike(int height) {
+            return Math.clamp(1.0 - (Math.abs(height - this.point.height()) - this.point.heightOff() - 10.0) / FADE, 0.0, 1.0);
         }
     }
 }
