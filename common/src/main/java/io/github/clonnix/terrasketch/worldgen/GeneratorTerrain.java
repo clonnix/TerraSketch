@@ -1,5 +1,6 @@
 package io.github.clonnix.terrasketch.worldgen;
 
+import com.google.gson.JsonObject;
 import io.github.clonnix.terrasketch.TerraSketch;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import io.github.clonnix.terrasketch.core.terrain.HeightSampler;
@@ -120,6 +121,16 @@ public final class GeneratorTerrain implements Terrain {
         }
 
         return this.searchWorlds;
+    }
+
+    /** The formulas of this terrain, and with them some numbers that the game itself calculates, to compare with. */
+    public JsonObject exportFormulas() {
+        JsonObject json = FormulaExport.export(this.router == null ? this.settings.noiseRouter() : this.router, this.settings, this.registries);
+        json.addProperty("min_y", this.minY);
+        json.addProperty("max_y", this.maxY);
+        json.addProperty("sea_level", this.settings.seaLevel());
+        json.add("examples", ((SearchWorlds) this.searchWorlds()).examples());
+        return json;
     }
 
     private synchronized StructurePlaces structurePlaces() {

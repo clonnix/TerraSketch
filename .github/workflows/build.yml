@@ -82,6 +82,9 @@ jobs:
             mods: biomes-o-plenty
           - name: c2me
             mods: c2me-neoforge
+          - name: drawing-lithosphere
+            mods: lithosphere
+            drawing: true
           - name: mod-pack
             mods: >-
               terralith tectonic biomes-o-plenty regions-unexplored incendium nullscape c2me-neoforge
@@ -120,6 +123,7 @@ jobs:
         timeout-minutes: 25
         env:
           SMOKE_TEST_DRAWING: ${{ matrix.drawing || false }}
+          SMOKE_TEST_EXPORT: ${{ contains(github.event.head_commit.message, '[export]') }}
           SMOKE_TEST_CUSTOM_SETTINGS: ${{ matrix.custom || false }}
         run: xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :neoforge:runSmokeTest
 
@@ -132,6 +136,12 @@ jobs:
             convert "$image" -quality 70 jpg:- | base64 -w 4000
             echo "END"
           done
+
+          if [ -f neoforge/run/smoketest/smoketest/formulas.json.gz ]; then
+            echo "FORMULAS"
+            base64 -w 4000 neoforge/run/smoketest/smoketest/formulas.json.gz
+            echo "END"
+          fi
 
       - name: Upload screenshots
         if: always()

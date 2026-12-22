@@ -43,11 +43,14 @@ import org.lwjgl.glfw.GLFW;
 import org.slf4j.Logger;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * Presses the same buttons a player would, saves screenshots, creates the world, and compares the map with the blocks
@@ -65,6 +68,7 @@ public final class SmokeTest {
     private static final int LEAVE = 12;
     private static final int DRAW = 20;
     private static final boolean DRAWING = Boolean.parseBoolean(System.getenv("SMOKE_TEST_DRAWING"));
+    private static final boolean EXPORT = Boolean.parseBoolean(System.getenv("SMOKE_TEST_EXPORT"));
     private static final boolean CUSTOM_SETTINGS = Boolean.parseBoolean(System.getenv("SMOKE_TEST_CUSTOM_SETTINGS"));
 
     private final Minecraft minecraft = Minecraft.getInstance();
@@ -286,6 +290,17 @@ public final class SmokeTest {
                 this.save("4-drawing");
                 // Kept from before the search, to make sure that other seeds are read correctly.
                 this.searched = (GeneratorTerrain) call(read(screen, "preview"), "terrain");
+
+                if (EXPORT) {
+                    // For developing the native search, which needs real formulas to be tested with.
+                    try (OutputStream file = new GZIPOutputStream(Files.newOutputStream(this.minecraft.gameDirectory.toPath().resolve("smoketest/formulas.json.gz")))) {
+                        file.write(this.searched.exportFormulas().toString().getBytes(StandardCharsets.UTF_8));
+                    }
+
+                    LOGGER.info("SMOKE TEST PASSED");
+                    Runtime.getRuntime().halt(0);
+                }
+
                 LOGGER.info("SMOKE TEST: {} biomes, {} structures", this.searched.biomes().size(), this.searched.structures().size());
                 Settings.setCutoff(100);
                 click(screen, "find");

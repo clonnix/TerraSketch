@@ -1,5 +1,6 @@
 package io.github.clonnix.terrasketch.worldgen;
 
+import com.google.gson.JsonArray;
 import io.github.clonnix.terrasketch.TerraSketch;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import net.minecraft.core.HolderGetter;
@@ -13,6 +14,8 @@ import net.minecraft.world.level.levelgen.synth.NormalNoise;
 
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
+import java.util.stream.Stream;
 
 /** Opens other seeds of the same generator, and only calculates what is asked for. */
 final class SearchWorlds implements SeedSearch.Worlds {
@@ -94,6 +97,36 @@ final class SearchWorlds implements SeedSearch.Worlds {
                 (int) error, error <= LARGEST_ERROR ? "uses" : "does not use");
     }
 
+    /** Numbers of a few places in a few worlds: seed, x, z, depth, five for the climate, height, and pairs of y and density. */
+    JsonArray examples() {
+        JsonArray all = new JsonArray();
+
+        for (long seed : new long[]{0L, 1L, -7046029254386353131L, 123456789012345L}) {
+            World world = this.open(seed);
+
+            for (int i = 0; i < 64; i++) {
+                int x = (i % 8 - 4) * 1021 + i * 7;
+                int z = (i / 8 - 4) * 1489 - i * 3;
+                JsonArray line = new JsonArray();
+                line.add(Long.toString(seed));
+                line.add(x);
+                line.add(z);
+                line.add(world.depth(x, z));
+                world.climate(x, z).forEach(line::add);
+                line.add(world.height(x, z));
+
+                for (int y : new int[]{-40, 17, 60, 83, 131, 200}) {
+                    line.add(y);
+                    line.add(world.density(x, y, z));
+                }
+
+                all.add(line);
+            }
+        }
+
+        return all;
+    }
+
     @Override
     public World open(long seed) {
         return new World(seed);
@@ -172,11 +205,22 @@ final class SearchWorlds implements SeedSearch.Worlds {
         }
 
         private boolean isSolid(int x, int y, int z) {
+            return this.density(x, y, z) > 0.0;
+        }
+
+        private double density(int x, int y, int z) {
             if (this.density == null) {
                 this.density = this.prepare(SearchWorlds.this.router.finalDensity());
             }
 
-            return this.density.compute(new DensityFunction.SinglePointContext(x, y, z)) > 0.0;
+            return this.density.compute(new DensityFunction.SinglePointContext(x, y, z));
+        }
+
+        private List<Double> climate(int x, int z) {
+            NoiseRouter router = this.wiring.wire(SearchWorlds.this.router);
+            DensityFunction.SinglePointContext place = new DensityFunction.SinglePointContext(x, SearchWorlds.this.settings.seaLevel(), z);
+            return Stream.of(router.temperature(), router.vegetation(), router.continents(), router.erosion(), router.ridges())
+                    .map(function -> PointReading.prepareRough(function).compute(place)).toList();
         }
 
         private BiomeSource biomeSource() {
