@@ -109,24 +109,29 @@ jobs:
           - name: drawing
             mods: ""
             drawing: true
+            graphics: true
           - name: drawing-jjthunder
             mods: jjthunder-to-the-max
             drawing: true
+            graphics: true
           - name: drawing-c2me
             mods: terralith tectonic c2me-neoforge
             drawing: true
           - name: drawing-terralith
             mods: terralith
             drawing: true
+            graphics: true
           - name: drawing-tectonic
             mods: tectonic
             drawing: true
+            graphics: true
           - name: drawing-only-c2me
             mods: c2me-neoforge
             drawing: true
           - name: drawing-biomes-o-plenty
             mods: biomes-o-plenty
             drawing: true
+            graphics: true
           - name: custom-settings
             mods: ""
             custom: true
@@ -189,6 +194,7 @@ jobs:
         timeout-minutes: 25
         env:
           SMOKE_TEST_DRAWING: ${{ matrix.drawing || false }}
+          SMOKE_TEST_GRAPHICS: ${{ matrix.graphics || false }}
           SMOKE_TEST_EXPORT: ${{ contains(github.event.head_commit.message, '[export]') }}
           SMOKE_TEST_CUSTOM_SETTINGS: ${{ matrix.custom || false }}
         run: xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :neoforge:runSmokeTest

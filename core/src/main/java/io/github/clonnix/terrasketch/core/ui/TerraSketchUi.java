@@ -533,7 +533,7 @@ public final class TerraSketchUi {
         double x = this.width - EDGE - SIDE;
         double sideHeight = this.height - EDGE * 2.0;
         painter.panel(x, EDGE, SIDE, sideHeight);
-        double footer = this.result != null ? 180.0 : this.isSearching() ? 176.0 : 126.0;
+        double footer = this.result != null ? 180.0 : this.isSearching() ? 222.0 : 172.0;
         double top = EDGE + 6.0;
         double bottom = EDGE + sideHeight - footer;
         this.scrollArea = new double[]{top, bottom};
@@ -923,6 +923,10 @@ public final class TerraSketchUi {
         }
 
         this.slider(painter, "cutoff", x, y, INNER, this.host.text("slider.cutoff"), this.host.cutoff() + "%", this.host.cutoff(), 50, 100, false, this.host::setCutoff);
+        y += 46.0;
+        int graphics = this.host.graphics();
+        String used = graphics < 0 ? this.host.text("graphics.unusable") : graphics == 0 ? this.host.text("graphics.off") : graphics + "%";
+        this.slider(painter, "graphics", x, y, INNER, this.host.text("slider.graphics"), used, Math.max(0, graphics), 0, 100, false, this.host::setGraphics);
         y += 46.0;
 
         if (this.isSearching()) {

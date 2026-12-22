@@ -43,7 +43,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
     private final int maxY;
     /** Null when the formulas are too special for it. */
     private final FastGenerator fast;
-    private final ThreadLocal<FastGenerator.World> fastWorlds = ThreadLocal.withInitial(() -> this.fast.openWorld());
+    private final ThreadLocal<FastGenerator.World> fastWorlds;
     private double[] groupStarts;
     private int[] groupHeights;
 
@@ -57,6 +57,8 @@ final class SearchWorlds implements SeedSearch.Worlds {
         this.minY = minY;
         this.maxY = maxY;
         this.fast = this.openFast(formulas);
+        FastGenerator generator = this.fast;
+        this.fastWorlds = generator == null ? null : ThreadLocal.withInitial(generator::openWorld);
 
         if (this.fast == null || this.fast.estimateError() < 0) {
             this.learnHeights();
@@ -91,6 +93,10 @@ final class SearchWorlds implements SeedSearch.Worlds {
             TerraSketch.LOGGER.debug("The reason", error);
             return null;
         }
+    }
+
+    FastGenerator fast() {
+        return this.fast;
     }
 
     @Override

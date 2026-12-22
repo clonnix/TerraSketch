@@ -33,6 +33,48 @@ public final class FastGenerator {
         return Native.estimateError(this.pointer);
     }
 
+    /**
+     * The first look at a seed, written for graphics cards.
+     *
+     * @throws UnsupportedOperationException when the formulas cannot be used there
+     */
+    public Shaders shaders() {
+        try {
+            String[] parts = Native.shaders(this.pointer).split("\n----\n");
+            return new Shaders(Integer.parseInt(parts[0]), parts[1], parts[2]);
+        } catch (IllegalStateException error) {
+            throw new UnsupportedOperationException(error.getMessage());
+        }
+    }
+
+    /**
+     * Makes random seeds.
+     *
+     * @param words gets the four numbers for each of them that the shaders need
+     */
+    public static void makeSeeds(long random, long[] seeds, int[] words) {
+        if (words.length != seeds.length * 4) {
+            throw new IllegalArgumentException("Every seed needs four numbers");
+        }
+
+        Native.seeds(random, seeds, words);
+    }
+
+    /**
+     * @param octaves how many shuffled tables every seed needs
+     * @param shuffle makes the tables
+     * @param look    slides the drawing over the estimated heights of every seed
+     */
+    public record Shaders(int octaves, String shuffle, String look) {
+        /** The size of one shuffled table. */
+        public static final int TABLE_BYTES = 68 * 4;
+        public static final int PROBE_BYTES = 12 * 4;
+        /** How far the drawing can move to each side, in steps of the grid. */
+        public static final int RANGE = 14;
+        /** Only every second step is tried. */
+        public static final int ACROSS = RANGE + 1;
+    }
+
     public World openWorld() {
         return new World(this);
     }
@@ -98,12 +140,31 @@ public final class FastGenerator {
             int promising = Native.look(this.pointer, random, count, (float) needed, lenient, this.found);
 
             for (int i = 0; i < promising; i++) {
-                long move = this.found[i * 3 + 1];
-                matches[i] = new SeedSearch.Match(this.found[i * 3], (int) (move >> 32), (int) move,
-                        Float.intBitsToFloat((int) this.found[i * 3 + 2]), !lenient);
+                matches[i] = this.match(i, !lenient);
             }
 
             return promising;
+        }
+
+        @Override
+        public SeedSearch.Match settle(SeedSearch.Match rough) {
+            Native.settle(this.pointer, rough.seed(), rough.moveX(), rough.moveZ(), this.found);
+            return this.match(0, rough.complete());
+        }
+
+        private SeedSearch.Match match(int number, boolean complete) {
+            long move = this.found[number * 3 + 1];
+            return new SeedSearch.Match(this.found[number * 3], (int) (move >> 32), (int) move, Float.intBitsToFloat((int) this.found[number * 3 + 2]), complete);
+        }
+
+        /** How much a world is like the drawing at the place of the match, according to estimates. */
+        public float score(SeedSearch.Match match) {
+            return Native.score(this.pointer, match.seed(), match.moveX(), match.moveZ());
+        }
+
+        /** The drawing, as the shaders need it. */
+        public int[] words() {
+            return Native.sketchWords(this.pointer);
         }
 
         @Override

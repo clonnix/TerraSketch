@@ -4,9 +4,10 @@ use crate::noise::LANES;
 use crate::search::{Kind, Probe, Scout, Sketch};
 use crate::terrain::Generator;
 use crate::world::World;
+use crate::random::{Positions, nth_seed};
 use jni::JNIEnv;
 use jni::objects::{JClass, JFloatArray, JIntArray, JLongArray, JString};
-use jni::sys::{jboolean, jfloat, jint, jlong};
+use jni::sys::{jboolean, jfloat, jint, jintArray, jlong, jstring};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -19,7 +20,7 @@ struct OpenWorld {
 
 struct OpenScout {
     scout: Scout<'static>,
-    _sketch: Arc<Sketch>,
+    sketch: Arc<Sketch>,
     _generator: Arc<Generator>,
 }
 
@@ -33,6 +34,15 @@ fn guard<T: Default>(env: &mut JNIEnv, action: impl FnOnce(&mut JNIEnv) -> Resul
 
         T::default()
     })
+}
+
+/// A Java object, which is null after an error.
+struct Pointer(jni::sys::jobject);
+
+impl Default for Pointer {
+    fn default() -> Self {
+        Self(std::ptr::null_mut())
+    }
 }
 
 fn text(error: jni::errors::Error) -> String {
@@ -155,7 +165,7 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_openS
 
         let sketch = Arc::new(sketch);
         let generator: Arc<Generator> = unsafe { borrow::<Arc<Generator>>(generator) }.clone();
-        Ok(give(OpenScout { scout: Scout::new(extend(&generator), extend(&sketch)), _sketch: sketch, _generator: generator }))
+        Ok(give(OpenScout { scout: Scout::new(extend(&generator), extend(&sketch)), sketch, _generator: generator }))
     })
 }
 
@@ -168,13 +178,69 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_look(
         let mut results = Vec::new();
 
         for i in 0..count {
-            if let Some(best) = open.scout.look(crate::random::nth_seed(start, i), needed, lenient != 0) {
+            if let Some(best) = open.scout.look(nth_seed(start, i), needed, lenient != 0) {
                 results.extend([best.seed, i64::from(best.move_x) << 32 | i64::from(best.move_z as u32), i64::from(best.score.to_bits())]);
             }
         }
 
         env.set_long_array_region(&found, 0, &results).map_err(text)?;
         Ok(results.len() as jint / 3)
+    })
+}
+
+/// Continues with a seed that the graphics card found, and writes down the same three numbers.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_settle(mut env: JNIEnv, _: JClass, scout: jlong, seed: jlong, x: jint, z: jint, found: JLongArray) {
+    guard(&mut env, |env| {
+        let open: &mut OpenScout = unsafe { borrow(scout) };
+        let best = open.scout.settle_from(seed, x, z);
+        let result = [best.seed, i64::from(best.move_x) << 32 | i64::from(best.move_z as u32), i64::from(best.score.to_bits())];
+        env.set_long_array_region(&found, 0, &result).map_err(text)
+    })
+}
+
+/// The score at one place, to compare it with what the graphics card says.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_score(mut env: JNIEnv, _: JClass, scout: jlong, seed: jlong, x: jint, z: jint) -> jfloat {
+    guard(&mut env, |_| {
+        let open: &mut OpenScout = unsafe { borrow(scout) };
+        Ok(open.scout.score_at(seed, x, z))
+    })
+}
+
+/// How many octaves there are, and the two programs for the graphics card, with a line of dashes between them.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_shaders(mut env: JNIEnv, _: JClass, generator: jlong) -> jstring {
+    guard(&mut env, |env| {
+        let generator: &mut Arc<Generator> = unsafe { borrow(generator) };
+        let shaders = crate::gpu::write(generator)?;
+        let all = format!("{}\n----\n{}\n----\n{}", shaders.octaves, shaders.shuffle, shaders.look);
+        env.new_string(all).map(|string| Pointer(string.into_raw())).map_err(text)
+    }).0
+}
+
+/// The drawing for the graphics card.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_sketchWords(mut env: JNIEnv, _: JClass, scout: jlong) -> jintArray {
+    guard(&mut env, |env| {
+        let open: &mut OpenScout = unsafe { borrow(scout) };
+        let words: Vec<jint> = open.sketch.words().iter().map(|&word| word as jint).collect();
+        let array = env.new_int_array(words.len() as jint).map_err(text)?;
+        env.set_int_array_region(&array, 0, &words).map_err(text)?;
+        Ok(Pointer(array.into_raw()))
+    }).0
+}
+
+/// Fills the first array with seeds, and the second one with the four numbers that the graphics card needs for each.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_seeds(mut env: JNIEnv, _: JClass, start: jlong, seeds: JLongArray, words: JIntArray) {
+    guard(&mut env, |env| {
+        let count = env.get_array_length(&seeds).map_err(text)?;
+        let all: Vec<i64> = (0..count).map(|i| nth_seed(start, i)).collect();
+        let numbers: Vec<jint> = all.iter().flat_map(|&seed| Positions::of_seed(seed).words()).map(|word| word as jint).collect();
+        env.set_long_array_region(&seeds, 0, &all).map_err(text)?;
+        env.set_int_array_region(&words, 0, &numbers).map_err(text)
     })
 }
 

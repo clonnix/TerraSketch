@@ -1,7 +1,9 @@
 //! How fast it looks at seeds: cargo run --release --example bench -- formulas.json
 
+mod drawing;
+
 use std::time::Instant;
-use terrasketch::search::{Kind, Probe, RANGE, Scout, Sketch};
+use terrasketch::search::Scout;
 use terrasketch::terrain::Generator;
 use terrasketch::world::World;
 
@@ -40,20 +42,8 @@ fn main() {
         }
         println!("  estimates are {} blocks off, {} octaves", generator.error, generator.glimpse.octaves);
 
-        // The drawing of the test: a mountain range with one strict point, and a river below it.
-        let columns = 2 * RANGE + 16;
         for strict in [0, 1, 4] {
-            let mut probes = Vec::new();
-            let spots = |x: i32, z: i32, side: i32| [(x * 208 - 1088, z * 208 - 1088), (x * 208 - 1088, (z - side) * 208 - 1088), (x * 208 - 1088, (z + side) * 208 - 1088)];
-            let cell = |x: i32, z: i32| (z + RANGE) * columns + x + RANGE;
-            for (i, (x, z, height)) in [(5, 1, 203), (9, 1, 180), (1, 3, 150), (13, 3, 150)].into_iter().enumerate() {
-                probes.push(Probe { kind: Kind::Mountains, middle: cell(x, z), left: cell(x, z), right: cell(x, z), places: spots(x, z, 0), height, height_off: 55, depth: 0.0, required: i < strict, weight: 0.075 });
-            }
-            for x in [2, 4, 6, 8, 10, 12] {
-                probes.push(Probe { kind: Kind::Mountains, middle: cell(x, 2), left: cell(x, 2), right: cell(x, 2), places: spots(x, 2, 0), height: 175, height_off: 55, depth: 0.0, required: false, weight: 0.2 / 6.0 });
-                probes.push(Probe { kind: Kind::River, middle: cell(x, 8), left: cell(x, 6), right: cell(x, 10), places: spots(x, 8, 2), height: 56, height_off: 55, depth: 0.0, required: false, weight: 0.5 / 6.0 });
-            }
-            let sketch = Sketch { origin_x: -4000, origin_z: -4000, columns, rows: 2 * RANGE + 12, step: 208, probes };
+            let sketch = drawing::drawing(strict);
             let threads = std::thread::available_parallelism().unwrap().get();
             let start = Instant::now();
             let results: Vec<(u32, u32)> = std::thread::scope(|scope| {

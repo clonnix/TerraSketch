@@ -80,6 +80,17 @@ impl Sketch {
     }
 }
 
+impl Sketch {
+    /// The probes for the graphics card, twelve numbers for each.
+    pub fn words(&self) -> Vec<u32> {
+        self.probes.iter().flat_map(|probe| {
+            let [middle, left, right] = probe.places;
+            [probe.kind as i32, probe.height, probe.height_off, i32::from(probe.required), middle.0, middle.1, left.0, left.1, right.0, right.1,
+                probe.weight.to_bits() as i32, probe.depth.to_bits() as i32].map(|number| number as u32)
+        }).collect()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Match {
     pub seed: i64,
@@ -139,15 +150,29 @@ impl<'a> Scout<'a> {
 
         let best = self.best_of_moves(needed, lenient).unwrap_or(best);
         let step = self.sketch.step;
-        let found = self.settle((self.move_x(best.0) * step, self.move_z(best.0) * step));
+        let found = self.settle((self.move_x(best.0) * step, self.move_z(best.0) * step), step / 2);
         (found.2 > needed).then_some(Match { seed, move_x: found.0, move_z: found.1, score: found.2 })
     }
 
+    /// The score of the drawing at one place, with estimates.
+    pub fn score_at(&mut self, seed: i64, x: i32, z: i32) -> f32 {
+        self.world.open(seed);
+        let mut best = (0, 0, -1.0);
+        self.score_places(&[(x, z)], &mut best);
+        best.2
+    }
+
+    /// Moves the drawing to where it fits best, from a place that the graphics card found.
+    pub fn settle_from(&mut self, seed: i64, x: i32, z: i32) -> Match {
+        self.world.open(seed);
+        let (move_x, move_z, score) = self.settle((x, z), self.sketch.step);
+        Match { seed, move_x, move_z, score }
+    }
+
     /// Lets go of the grid, and moves the drawing in smaller and smaller steps to where it fits best.
-    fn settle(&mut self, (x, z): (i32, i32)) -> (i32, i32, f32) {
+    fn settle(&mut self, (x, z): (i32, i32), mut distance: i32) -> (i32, i32, f32) {
         let mut best = (x, z, 0.0);
         self.score_places(&[(x, z)], &mut best);
-        let mut distance = self.sketch.step / 2;
 
         while distance >= SMALLEST_MOVE {
             let (x, z, _) = best;

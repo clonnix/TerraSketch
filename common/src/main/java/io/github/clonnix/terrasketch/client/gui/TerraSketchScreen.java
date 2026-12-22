@@ -5,6 +5,8 @@ import com.mojang.blaze3d.platform.Window;
 import io.github.clonnix.terrasketch.TerraSketch;
 import io.github.clonnix.terrasketch.client.ScreenButtons;
 import io.github.clonnix.terrasketch.client.Settings;
+import io.github.clonnix.terrasketch.client.graphics.GraphicsCard;
+import io.github.clonnix.terrasketch.core.sketch.RoughLayout;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import io.github.clonnix.terrasketch.core.sketch.Sketch;
 import io.github.clonnix.terrasketch.core.sketch.Stroke;
@@ -129,10 +131,11 @@ public final class TerraSketchScreen extends Screen {
 
     private void startSearch() {
         this.searchWanted = false;
+        GraphicsCard.prepare();
         GeneratorTerrain terrain = this.preview.terrain();
         // Learning what heights look like takes a moment, so the first worker does it instead of the game.
         this.search = new SeedSearch(this.ui.editor().sketch().wishes(), terrain.seaLevel(), Settings.cutoff() / 100.0,
-                seed -> terrain.searchWorlds().open(seed), Runtime.getRuntime().availableProcessors(), TerraSketchScreen::logError);
+                new SearchedWorlds(terrain), Runtime.getRuntime().availableProcessors(), TerraSketchScreen::logError);
     }
 
     private void updateSearch() {
@@ -507,6 +510,24 @@ public final class TerraSketchScreen extends Screen {
         }
     }
 
+    /** Only opens the generator once the search asks for it. */
+    private record SearchedWorlds(GeneratorTerrain terrain) implements SeedSearch.Worlds {
+        @Override
+        public SeedSearch.World open(long seed) {
+            return this.terrain.searchWorlds().open(seed);
+        }
+
+        @Override
+        public SeedSearch.Scout openScout(RoughLayout layout) {
+            return this.terrain.searchWorlds().openScout(layout);
+        }
+
+        @Override
+        public SeedSearch.BulkScout openBulkScout(RoughLayout layout) {
+            return GraphicsCard.openScout(this.terrain.fastGenerator(), layout);
+        }
+    }
+
     /** What the buttons of the screen do. */
     private final class Game implements Host {
         @Override
@@ -656,6 +677,16 @@ public final class TerraSketchScreen extends Screen {
         @Override
         public void setCutoff(int percent) {
             Settings.setCutoff(percent);
+        }
+
+        @Override
+        public int graphics() {
+            return GraphicsCard.isUsable() ? Settings.graphics() : -1;
+        }
+
+        @Override
+        public void setGraphics(int percent) {
+            Settings.setGraphics(percent);
         }
 
         @Override

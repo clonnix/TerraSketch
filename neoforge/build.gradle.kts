@@ -54,6 +54,8 @@ neoForge {
             sourceSet = smokeTest
             loadedMods = setOf(terrasketch, terrasketchSmokeTest)
             gameDirectory = layout.projectDirectory.dir("run/smoketest")
+            // Runners have no graphics card, but a slow imitation is good enough to test with.
+            systemProperty("terrasketch.allowSlowGraphics", System.getenv("SMOKE_TEST_GRAPHICS") ?: "false")
         }
     }
 }

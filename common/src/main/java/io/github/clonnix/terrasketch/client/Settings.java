@@ -14,8 +14,15 @@ import java.util.Properties;
 public final class Settings {
     private static final String CUTOFF = "seed_search_cutoff_percent";
     private static final int USUAL_CUTOFF = 80;
+    private static final String GRAPHICS = "graphics_card_percent";
+    private static final int USUAL_GRAPHICS = 100;
 
-    private static int cutoff = load();
+    private static int cutoff = USUAL_CUTOFF;
+    private static volatile int graphics = USUAL_GRAPHICS;
+
+    static {
+        load();
+    }
 
     private Settings() {
     }
@@ -29,22 +36,30 @@ public final class Settings {
         cutoff = percent;
     }
 
+    /** How much of the time a seed search may use the graphics card, in percent. */
+    public static int graphics() {
+        return graphics;
+    }
+
+    public static void setGraphics(int percent) {
+        graphics = percent;
+    }
+
     private static Path file() {
         return Minecraft.getInstance().gameDirectory.toPath().resolve("config").resolve(TerraSketch.MOD_ID + ".properties");
     }
 
-    private static int load() {
+    private static void load() {
         if (Files.exists(file())) {
             try (Reader reader = Files.newBufferedReader(file())) {
                 Properties properties = new Properties();
                 properties.load(reader);
-                return Math.clamp(Integer.parseInt(properties.getProperty(CUTOFF, "" + USUAL_CUTOFF).strip()), 1, 100);
+                cutoff = Math.clamp(Integer.parseInt(properties.getProperty(CUTOFF, "" + USUAL_CUTOFF).strip()), 1, 100);
+                graphics = Math.clamp(Integer.parseInt(properties.getProperty(GRAPHICS, "" + USUAL_GRAPHICS).strip()), 0, 100);
             } catch (IOException | IllegalArgumentException error) {
                 TerraSketch.LOGGER.warn("Could not read the settings", error);
             }
         }
-
-        return USUAL_CUTOFF;
     }
 
     public static void save() {
@@ -54,7 +69,8 @@ public final class Settings {
             try (Writer writer = Files.newBufferedWriter(file())) {
                 Properties properties = new Properties();
                 properties.setProperty(CUTOFF, Integer.toString(cutoff));
-                properties.store(writer, "TerraSketch. The cutoff is from 1 to 100, and 100 only stops at a perfect match.");
+                properties.setProperty(GRAPHICS, Integer.toString(graphics));
+                properties.store(writer, "TerraSketch. The cutoff is from 1 to 100, and 100 only stops at a perfect match. The graphics card is not used at 0.");
             }
         } catch (IOException error) {
             TerraSketch.LOGGER.warn("Could not save the settings", error);

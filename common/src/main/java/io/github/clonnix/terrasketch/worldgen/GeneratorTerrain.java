@@ -2,6 +2,7 @@ package io.github.clonnix.terrasketch.worldgen;
 
 import com.google.gson.JsonObject;
 import io.github.clonnix.terrasketch.TerraSketch;
+import io.github.clonnix.terrasketch.core.fast.FastGenerator;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import io.github.clonnix.terrasketch.core.terrain.HeightSampler;
 import io.github.clonnix.terrasketch.core.terrain.Terrain;
@@ -114,7 +115,16 @@ public final class GeneratorTerrain implements Terrain {
     }
 
     /** Opens other seeds of the same generator. Takes a moment the first time. */
-    public synchronized SeedSearch.Worlds searchWorlds() {
+    public SeedSearch.Worlds searchWorlds() {
+        return this.openedWorlds();
+    }
+
+    /** The same terrain outside of the game, which can also be given to the graphics card. Null if there is no such thing. */
+    public FastGenerator fastGenerator() {
+        return this.openedWorlds().fast();
+    }
+
+    private synchronized SearchWorlds openedWorlds() {
         if (this.searchWorlds == null) {
             this.searchWorlds = new SearchWorlds(this.router == null ? this.settings.noiseRouter() : this.router, this.settings, this.registries.lookupOrThrow(Registries.NOISE),
                     SeededBiomes.create(this.generator.getBiomeSource(), this.registries), this.structurePlaces(), this.minY, this.maxY, this::formulas);
@@ -126,7 +136,7 @@ public final class GeneratorTerrain implements Terrain {
     /** The formulas of this terrain, and with them some numbers that the game itself calculates, to compare with. */
     public JsonObject exportFormulas() {
         JsonObject json = this.formulas();
-        json.add("examples", ((SearchWorlds) this.searchWorlds()).examples());
+        json.add("examples", this.openedWorlds().examples());
         return json;
     }
 

@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.SplittableRandom;
+import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAdder;
@@ -36,6 +37,9 @@ public final class SeedSearch implements AutoCloseable {
     private final AtomicBoolean stopped = new AtomicBoolean();
     private final RoughScores strictScores = new RoughScores();
     private final RoughScores lenientScores = new RoughScores();
+    /** What a graphics card found. The lenient ones only count as long as there is nothing better. */
+    private final Finds strictFinds = new Finds();
+    private final Finds lenientFinds = new Finds();
     private final long start = System.nanoTime();
 
     /** @param cutoff the search ends by itself as soon as a world is at least this much alike, from 0 to 1 */
@@ -55,6 +59,42 @@ public final class SeedSearch implements AutoCloseable {
             thread.setPriority(Thread.MIN_PRIORITY);
             thread.start();
         }
+
+        Thread thread = new Thread(this::runBulk, "TerraSketch Graphics Search");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /** Fills the lists of finds, which the other threads go through. Without it, those look for themselves. */
+    private void runBulk() {
+        SplittableRandom random = new SplittableRandom(System.nanoTime());
+
+        try (BulkScout scout = this.worlds.openBulkScout(this.roughLook.layout())) {
+            if (scout == null) {
+                return;
+            }
+
+            for (int turn = 0; !this.stopped.get(); turn++) {
+                boolean lenient = this.wantsLenient() && turn % LENIENT == 0;
+                Finds finds = lenient ? this.lenientFinds : this.strictFinds;
+                List<Match> found = scout.look(random.nextLong(), finds.needed(), lenient);
+                finds.add(found);
+                this.tried.add(scout.lastSeeds());
+            }
+        } catch (Throwable error) {
+            // The search goes on without it.
+            this.onError.accept(error);
+        }
+    }
+
+    private boolean wantsLenient() {
+        Match known = this.best.get();
+        return this.roughLook.hasRequired() && (known == null || !known.complete);
+    }
+
+    private Match takeFind() {
+        Match find = this.strictFinds.take();
+        return find != null || !this.wantsLenient() ? find : this.lenientFinds.take();
     }
 
     private void run() {
@@ -69,8 +109,7 @@ public final class SeedSearch implements AutoCloseable {
             }
 
             while (!this.stopped.get()) {
-                Match known = this.best.get();
-                boolean lenient = this.roughLook.hasRequired() && (known == null || !known.complete) && random.nextInt(LENIENT) == 0;
+                boolean lenient = this.wantsLenient() && random.nextInt(LENIENT) == 0;
                 this.trySeed(random.nextLong(), lenient);
             }
         } catch (Throwable error) {
@@ -85,8 +124,14 @@ public final class SeedSearch implements AutoCloseable {
         Match[] found = new Match[scout.seedsPerLook()];
 
         while (!this.stopped.get()) {
-            Match known = this.best.get();
-            boolean lenient = this.roughLook.hasRequired() && (known == null || !known.complete) && random.nextInt(LENIENT) == 0;
+            Match find = this.takeFind();
+
+            if (find != null) {
+                this.compare(scout.settle(find), 0.0, !find.complete);
+                continue;
+            }
+
+            boolean lenient = this.wantsLenient() && random.nextInt(LENIENT) == 0;
             RoughScores scores = lenient ? this.lenientScores : this.strictScores;
             long before = System.nanoTime();
             int count = scout.look(random.nextLong(), scores.needed(), lenient, found);
@@ -96,24 +141,28 @@ public final class SeedSearch implements AutoCloseable {
             Arrays.sort(found, 0, count, Comparator.comparingDouble(match -> -match.score));
 
             for (int i = 0; i < count && !this.stopped.get() && System.nanoTime() - between <= (between - before) * 2; i++) {
-                World world = this.worlds.open(found[i].seed);
-                Match rough = found[i];
-
-                int distance = SETTLED;
-
-                if (this.roughLook.hasMoreThanHeights()) {
-                    // The scout does not know about biomes and structures.
-                    rough = this.roughLook.look(rough.seed, world, scores.needed(), lenient);
-                    distance = this.roughLook.step() / 2;
-                }
-
-                if (rough != null) {
-                    this.lookPrecisely(world, rough, distance);
-                }
+                this.compare(found[i], scores.needed(), lenient);
             }
 
             scores.balance(between - before, System.nanoTime() - between);
             this.tried.add(found.length);
+        }
+    }
+
+    /** Compares a world that a scout found. */
+    private void compare(Match found, double needed, boolean lenient) {
+        World world = this.worlds.open(found.seed);
+
+        if (!this.roughLook.hasMoreThanHeights()) {
+            this.lookPrecisely(world, found, SETTLED);
+            return;
+        }
+
+        // Scouts do not know about biomes and structures.
+        Match rough = this.roughLook.look(found.seed, world, needed, lenient);
+
+        if (rough != null) {
+            this.lookPrecisely(world, rough, this.roughLook.step() / 2);
         }
     }
 
@@ -212,6 +261,11 @@ public final class SeedSearch implements AutoCloseable {
         default Scout openScout(RoughLayout layout) {
             return null;
         }
+
+        /** Something that takes the first look at thousands of seeds at once, or null. Only asked for once. */
+        default BulkScout openBulkScout(RoughLayout layout) {
+            return null;
+        }
     }
 
     /** Takes a first look at many seeds. Used by one thread. */
@@ -226,6 +280,23 @@ public final class SeedSearch implements AutoCloseable {
          * @return how many there are
          */
         int look(long random, double needed, boolean lenient, Match[] found);
+
+        /** Moves the sketch to where it fits best, close to the place that a {@link BulkScout} found. */
+        default Match settle(Match rough) {
+            return rough;
+        }
+    }
+
+    /** Takes a first look at thousands of seeds at once. It has its own thread, which also closes it. */
+    public interface BulkScout extends AutoCloseable {
+        /** The parameters are the same as for a {@link Scout}. */
+        List<Match> look(long random, double needed, boolean lenient);
+
+        /** How many seeds the last look was for. */
+        int lastSeeds();
+
+        @Override
+        void close();
     }
 
     /** The terrain of one seed, used by one thread. */
@@ -271,6 +342,37 @@ public final class SeedSearch implements AutoCloseable {
 
     /** @param right whether it is within everything that the point allows */
     public record PointReport(int height, boolean right) {
+    }
+
+    /**
+     * Worlds that wait to be compared, the best ones first. The rough score that they need goes up as long as more are
+     * found than compared, so the time goes to the best ones out of as many seeds as possible.
+     */
+    private static final class Finds {
+        private static final int ENOUGH = 512;
+        private static final double SPEED = 0.01;
+        private final TreeSet<Match> waiting = new TreeSet<>(Comparator.comparingDouble(Match::score).reversed().thenComparingLong(Match::seed));
+        private double needed;
+
+        private synchronized double needed() {
+            return this.needed;
+        }
+
+        private synchronized void add(List<Match> found) {
+            this.waiting.addAll(found);
+            double lowest = this.needed;
+
+            while (this.waiting.size() > ENOUGH) {
+                lowest = this.waiting.pollLast().score;
+            }
+
+            // Everything below the ones that had to go would only be thrown away again.
+            this.needed = Math.clamp(this.waiting.size() == ENOUGH ? Math.max(lowest, this.needed) : this.waiting.size() < ENOUGH / 4 ? this.needed - SPEED : this.needed, 0.0, 1.0);
+        }
+
+        private synchronized Match take() {
+            return this.waiting.pollFirst();
+        }
     }
 
     /**

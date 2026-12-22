@@ -204,6 +204,19 @@ impl NoiseShape {
         self
     }
 
+    pub fn name(&self) -> &Name {
+        &self.name
+    }
+
+    pub fn octave_names(&self) -> Vec<Name> {
+        self.octaves.iter().map(|octave| octave.0).collect()
+    }
+
+    /// The frequency of every octave in the first and in the second half, and the weight of both.
+    pub fn layers(&self) -> impl Iterator<Item = (f32, f32, f32)> {
+        self.octaves.iter().map(|&(_, frequency, weight)| (frequency as f32, (frequency * STRETCH) as f32, weight))
+    }
+
     /// The result is never larger than this.
     pub fn largest(&self) -> f32 {
         self.octaves.iter().map(|octave| octave.2.abs()).sum::<f32>() * 2.1

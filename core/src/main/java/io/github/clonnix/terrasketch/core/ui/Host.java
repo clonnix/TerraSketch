@@ -52,6 +52,11 @@ public interface Host {
 
     void setCutoff(int percent);
 
+    /** How much of the graphics card a search uses in percent, or -1 if it cannot be used at all. */
+    int graphics();
+
+    void setGraphics(int percent);
+
     void copy(String text);
 
     String paste();

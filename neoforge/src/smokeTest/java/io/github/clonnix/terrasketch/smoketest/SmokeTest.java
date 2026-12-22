@@ -310,7 +310,7 @@ public final class SmokeTest {
                 this.save("4-searching");
                 SeedSearch search = (SeedSearch) read(screen, "search");
                 LOGGER.info("SMOKE TEST: the threads search with {}", Thread.getAllStackTraces().entrySet().stream()
-                        .filter(entry -> entry.getKey().getName().startsWith("TerraSketch Seed Search"))
+                        .filter(entry -> entry.getKey().getName().matches("TerraSketch (Seed|Graphics) Search.*"))
                         .map(entry -> entry.getValue().length == 0 ? "nothing" : entry.getValue()[0].toString()).toList());
                 LOGGER.info("SMOKE TEST: search checks {} seeds per second", (long) (search.triedSeeds() / search.seconds()));
                 click(screen, "stop");

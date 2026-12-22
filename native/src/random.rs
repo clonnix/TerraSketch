@@ -74,6 +74,16 @@ pub struct Positions {
 }
 
 impl Positions {
+    /// The start of everything that belongs to a seed.
+    pub fn of_seed(seed: i64) -> Self {
+        Xoroshiro::of_seed(seed).fork()
+    }
+
+    /// As four smaller numbers, the lowest one first.
+    pub fn words(&self) -> [u32; 4] {
+        [self.low as u32, (self.low >> 32) as u32, self.high as u32, (self.high >> 32) as u32]
+    }
+
     pub fn of_name(&self, name: &Name) -> Xoroshiro {
         Xoroshiro::new(name.low ^ self.low, name.high ^ self.high)
     }
@@ -90,6 +100,11 @@ impl Name {
     pub fn new(name: &str) -> Self {
         let hash = md5(name.as_bytes());
         Self { low: u64::from_be_bytes(hash[..8].try_into().unwrap()), high: u64::from_be_bytes(hash[8..].try_into().unwrap()) }
+    }
+
+    /// As four smaller numbers, the lowest one first.
+    pub fn words(&self) -> [u32; 4] {
+        [self.low as u32, (self.low >> 32) as u32, self.high as u32, (self.high >> 32) as u32]
     }
 }
 

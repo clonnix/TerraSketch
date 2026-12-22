@@ -80,5 +80,15 @@ final class Native {
 
     static native int look(long scout, long start, int count, float needed, boolean lenient, long[] found);
 
+    static native void settle(long scout, long seed, int moveX, int moveZ, long[] found);
+
+    static native float score(long scout, long seed, int moveX, int moveZ);
+
+    static native String shaders(long generator);
+
+    static native int[] sketchWords(long scout);
+
+    static native void seeds(long start, long[] seeds, int[] words);
+
     static native void closeScout(long scout);
 }
