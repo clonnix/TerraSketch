@@ -62,7 +62,7 @@ final class FormulaExport {
     }
 
     private JsonElement write(DensityFunction function) {
-        JsonElement json = DensityFunction.DIRECT_CODEC.encodeStart(this.ops, function).getOrThrow();
+        JsonElement json = DensityFunction.HOLDER_HELPER_CODEC.encodeStart(this.ops, function).getOrThrow();
         this.open.add(json);
         return json;
     }
