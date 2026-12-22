@@ -16,6 +16,13 @@ const UNKNOWN: i32 = i32::MIN;
 /// About how many probes are enough to see whether a seed is worth a closer look.
 const COARSE: usize = 30;
 
+/// The sieve looks at every fourth cell, and tries as many moves in each direction.
+const SIEVE_STEP: i32 = 4;
+pub const SIEVE_MOVES: i32 = RANGE * 2 / SIEVE_STEP + 1;
+/// How many cells it can look at, and about how many probes are enough for it.
+pub const SIEVE_CELLS: usize = 512;
+const SIEVE_PROBES: usize = 45;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Land,
@@ -131,6 +138,53 @@ impl Sketch {
         }
 
         kept
+    }
+}
+
+/// The drawing for the sieve, on a lattice that has every fourth cell of the grid.
+pub struct Lattice {
+    pub columns: i32,
+    pub rows: i32,
+    /// The block of the first cell, and how many blocks are between them.
+    pub origin_x: i32,
+    pub origin_z: i32,
+    pub step: i32,
+    /// Eight numbers for each probe.
+    pub probes: Vec<u32>,
+}
+
+impl Sketch {
+    /// None if the drawing is too large, or has nothing with a height.
+    pub fn sieve(&self) -> Option<Lattice> {
+        let known: Vec<&Probe> = self.probes.iter().filter(|probe| probe.kind != Kind::Other).collect();
+        let every = (known.len() / SIEVE_PROBES).max(1);
+        let kept: Vec<&Probe> = known.into_iter().skip(every / 2).step_by(every).collect();
+        let place = |probe: &Probe| (probe.middle % self.columns, probe.middle / self.columns);
+        let ends = |axis: fn((i32, i32)) -> i32| {
+            let all = kept.iter().map(|probe| axis(place(probe)));
+            Some((all.clone().min()?, all.max()?))
+        };
+        let ((from_x, to_x), (from_z, to_z)) = (ends(|place| place.0)?, ends(|place| place.1)?);
+        let size = |from: i32, to: i32| ((to - from + RANGE * 2 + SIEVE_STEP - 1) / SIEVE_STEP + 1).max(SIEVE_MOVES + 1);
+        let (columns, rows) = (size(from_x, to_x), size(from_z, to_z));
+
+        if (columns * rows) as usize > SIEVE_CELLS {
+            return None;
+        }
+
+        let all: f32 = kept.iter().map(|probe| probe.weight).sum();
+        // The cell before a probe and how far it is behind that, for the first move. The last cell has nothing after it.
+        let split = |distance: i32, size: i32| {
+            let cell = (distance / SIEVE_STEP).min(size - 1 - SIEVE_MOVES);
+            (cell, (distance - cell * SIEVE_STEP) as f32 / SIEVE_STEP as f32)
+        };
+        let probes = kept.iter().flat_map(|probe| {
+            let (x, z) = place(probe);
+            let ((x, part_x), (z, part_z)) = (split(x - from_x, columns), split(z - from_z, rows));
+            [probe.kind as u32, probe.height as u32, probe.height_off as u32, (z * columns + x) as u32, part_x.to_bits(), part_z.to_bits(), (probe.weight / all).to_bits(), 0]
+        }).collect();
+        let block = |origin: i32, from: i32| origin + (from - RANGE) * self.step;
+        Some(Lattice { columns, rows, origin_x: block(self.origin_x, from_x), origin_z: block(self.origin_z, from_z), step: self.step * SIEVE_STEP, probes })
     }
 }
 

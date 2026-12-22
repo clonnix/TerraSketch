@@ -21,6 +21,9 @@ const DETAIL: f32 = 0.1;
 /// How many blocks an estimate may change for most places when it leaves out noise that does not matter much.
 const TRIMMED_ERROR: i32 = 5;
 
+/// How many octaves the sieve does without, in percent.
+const SIEVE_WITHOUT: usize = 50;
+
 /// Places that tell whether a part of the formula matters for the surface.
 const SURFACE_SEEDS: i64 = 12;
 const SURFACE_PLACES: i32 = 40;
@@ -38,6 +41,8 @@ pub struct Generator {
     pub surface: Program,
     /// Roughly how high the ground is, with a formula that only looks at a column once. It has a program of its own.
     pub glimpse: Program,
+    /// An even rougher one for sorting out seeds, with only the octaves that matter the most. Empty when there are no estimates.
+    pub sieve: Program,
     pub depth: Id,
     /// What biomes follow from: temperature, vegetation, continents, erosion, depth and ridges. Empty when it has a
     /// formula that is not supported.
@@ -69,6 +74,7 @@ impl Generator {
             climate,
             climate_roots,
             glimpse: Program::default(),
+            sieve: Program::default(),
             depth: 0,
             steps: Vec::new(),
             error: i32::MAX,
@@ -94,6 +100,8 @@ impl Generator {
 
             if generator.error <= LARGEST_ERROR {
                 generator.trim();
+                let influences = generator.influences();
+                generator.sieve = generator.without(&influences, influences.len() * SIEVE_WITHOUT / 100).0;
                 return Ok(generator);
             }
         }

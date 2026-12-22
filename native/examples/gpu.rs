@@ -8,6 +8,7 @@ use terrasketch::random::{Positions, nth_seed};
 use terrasketch::search::Scout;
 use terrasketch::terrain::Generator;
 
+/// How many seeds are written, unless SEEDS says something else.
 const SEEDS: i32 = 4096;
 
 fn main() {
@@ -21,12 +22,25 @@ fn main() {
         std::fs::write(folder.join("shuffle.glsl"), &shaders.shuffle).unwrap();
         std::fs::write(folder.join("look.glsl"), &shaders.look).unwrap();
         let bytes = |words: &[u32]| words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>();
-        let seeds: Vec<u32> = (0..SEEDS).flat_map(|i| Positions::of_seed(nth_seed(7, i)).words()).collect();
+        let count = std::env::var("SEEDS").map_or(SEEDS, |text| text.parse().unwrap());
+        let seeds: Vec<u32> = (0..count).flat_map(|i| Positions::of_seed(nth_seed(7, i)).words()).collect();
         std::fs::write(folder.join("seeds.bin"), bytes(&seeds)).unwrap();
         std::fs::write(folder.join("names.bin"), bytes(&shaders.names)).unwrap();
         std::fs::write(folder.join("numbers.bin"), bytes(&shaders.numbers.iter().map(|number| number.to_bits()).collect::<Vec<_>>())).unwrap();
         std::fs::write(folder.join("layout.txt"), format!("{} {} {} {} {} {}", shaders.octaves, sketch.origin_x, sketch.origin_z, sketch.columns, sketch.step, shaders.table)).unwrap();
         std::fs::write(folder.join("probes.bin"), bytes(&sketch.words())).unwrap();
+
+        if let (Some(sieve), Some(lattice)) = (&shaders.sieve, sketch.sieve()) {
+            std::fs::write(folder.join("sieve-shuffle.glsl"), &sieve.shuffle).unwrap();
+            std::fs::write(folder.join("sieve.glsl"), &sieve.sift).unwrap();
+            std::fs::write(folder.join("sieve-names.bin"), bytes(&sieve.names)).unwrap();
+            std::fs::write(folder.join("sieve-numbers.bin"), bytes(&sieve.numbers.iter().map(|number| number.to_bits()).collect::<Vec<_>>())).unwrap();
+            std::fs::write(folder.join("sieve-probes.bin"), bytes(&lattice.probes)).unwrap();
+            let layout = [sieve.octaves as i32, sieve.table as i32, lattice.columns, lattice.rows, lattice.origin_x, lattice.origin_z, lattice.step];
+            std::fs::write(folder.join("sieve-layout.txt"), layout.map(|number| number.to_string()).join(" ")).unwrap();
+            println!("sieve: {} octaves, {} by {} cells, {} probes", sieve.octaves, lattice.columns, lattice.rows, lattice.probes.len() / 8);
+        }
+
         println!("{} numbers, {} octaves, {} probes, {} letters", shaders.numbers.len(), shaders.octaves, sketch.probes.len(), shaders.look.len());
         return;
     }

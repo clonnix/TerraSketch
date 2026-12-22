@@ -2,7 +2,7 @@
 
 use crate::program::{Id, Program, SplineValue, Spot, Step};
 use crate::random::Name;
-use crate::search::{RANGE, Sketch};
+use crate::search::{RANGE, SIEVE_CELLS, SIEVE_MOVES, Sketch};
 use crate::terrain::Generator;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -28,6 +28,8 @@ const AHEAD: usize = 12;
 
 /// The two programs: one shuffles all octaves of all seeds, the other looks at the seeds.
 pub struct Shaders {
+    /// What sorts out most seeds before the others get to them, if that is possible.
+    pub sieve: Option<Sieve>,
     pub shuffle: String,
     pub look: String,
     pub octaves: usize,
@@ -35,6 +37,16 @@ pub struct Shaders {
     pub table: usize,
     /// What both programs read, four numbers at a time. Written into the programs, some drivers would copy all of them
     /// for every thread.
+    pub names: Vec<u32>,
+    pub numbers: Vec<f32>,
+}
+
+/// The same for a much faster look at every fourth cell, with only the octaves that matter the most.
+pub struct Sieve {
+    pub shuffle: String,
+    pub sift: String,
+    pub octaves: usize,
+    pub table: usize,
     pub names: Vec<u32>,
     pub numbers: Vec<f32>,
 }
@@ -145,6 +157,13 @@ float rarity(float value, bool wide) {
 }
 ";
 
+const CHOSEN: &str = "// Which seeds are left, if there was a sieve.
+layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint chosen[]; };
+layout(location = 10) uniform uint most_chosen;
+uint seed_count() { return most_chosen == 0u ? count : min(kept, most_chosen); }
+uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot]; }
+";
+
 /// Only for formulas that have noise at other heights than 0.
 const SOLID_NOISE: &str = "
 int entry(int octave, int index) {
@@ -195,18 +214,90 @@ fn float(value: f32) -> String {
 }
 
 pub fn write(generator: &Generator, sketch: &Sketch) -> Result<Shaders, String> {
-    let program = &generator.glimpse;
-
     if !generator.can_estimate() {
         return Err("there are no estimates".into());
     }
 
     let (look, numbers, table) = look(generator, (sketch.columns * sketch.rows) as usize)?;
-    let (shuffle, names) = shuffle(program, table);
-    Ok(Shaders { shuffle, look, octaves: program.octaves, table, names, numbers })
+    let (shuffle, names) = shuffle(&generator.glimpse, table, true);
+    let sieve = if generator.sieve.nodes.is_empty() || sketch.sieve().is_none() { None } else { Some(sieve(generator)?) };
+    Ok(Shaders { sieve, shuffle, look, octaves: generator.glimpse.octaves, table, names, numbers })
 }
 
-fn shuffle(program: &Program, size: usize) -> (String, Vec<u32>) {
+fn sieve(generator: &Generator) -> Result<Sieve, String> {
+    let program = &generator.sieve;
+    let mut numbers = Vec::new();
+    let (ground, table) = ground(generator, program, &mut numbers)?;
+    let (shuffle, names) = shuffle(program, table, false);
+    let moves = SIEVE_MOVES * SIEVE_MOVES;
+    let sift = format!("#version 430 core
+layout(local_size_x = {THREADS}) in;
+struct Probe {{ ivec4 what; vec4 part; }};
+layout(std430, binding = 1) readonly buffer Tables {{ uint shuffled[]; }};
+layout(std430, binding = 3) buffer Results {{ uint found; uint passed; uint sifted; }};
+layout(std430, binding = 5) buffer Chosen {{ uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint chosen[]; }};
+layout(std430, binding = 6) readonly buffer Probes {{ Probe probes[]; }};
+layout(location = 0) uniform uint count;
+layout(location = 1) uniform int probe_count;
+layout(location = 2) uniform float needed;
+// The columns and rows of the lattice.
+layout(location = 3) uniform ivec2 size;
+layout(location = 4) uniform ivec2 origin;
+layout(location = 5) uniform int step_size;
+layout(location = 6) uniform uint most;
+layout(location = 7) uniform uint octaves;
+layout(std140, binding = 0) uniform Numbers {{ vec4 numbers[{}]; }};
+shared float heights[{SIEVE_CELLS}];
+shared float parts[{THREADS}];
+shared uint best;
+const float SEA = {}.0;
+uint start;
+{ground}
+// How much a height between four others is like the drawing. Much more forgiving than the real look, because the height can
+// be a few hundred blocks away from where it should be.
+float rate(int kind, float height, float wanted, float off) {{
+    if (kind == 4) return height < SEA - 1.0 ? 1.0 : clamp(1.0 - (height - SEA) / 96.0, 0.0, 0.7);
+    return clamp(1.0 - (abs(height - wanted) - off) / 120.0, 0.0, 1.0);
+}}
+void main() {{
+    uint thread = gl_LocalInvocationID.x;
+    uint seed = gl_WorkGroupID.x;
+    if (seed >= count) return;
+    start = seed * {}u * {table}u;
+    for (int i = int(thread); i < size.x * size.y; i += {THREADS}) heights[i] = float(estimate(origin + ivec2(i % size.x, i / size.x) * step_size));
+    if (thread == 0u) best = 0u;
+    barrier();
+    // Half of the threads take the even probes, and the others take the odd ones.
+    int move = int(thread) % {moves};
+    int shift = move / {SIEVE_MOVES} * size.x + move % {SIEVE_MOVES};
+    float score = 0.0;
+    for (int p = int(thread) / {moves}; p < probe_count; p += {}) {{
+        Probe probe = probes[p];
+        int cell = probe.what.w + shift;
+        float height = mix(mix(heights[cell], heights[cell + 1], probe.part.x), mix(heights[cell + size.x], heights[cell + size.x + 1], probe.part.x), probe.part.y);
+        score += probe.part.z * rate(probe.what.x, height, float(probe.what.y), float(probe.what.z));
+    }}
+    parts[thread] = score;
+    barrier();
+    if (thread >= {moves}u) return;
+    for (uint i = thread + {moves}u; i < {THREADS}u; i += {moves}u) score += parts[i];
+    atomicMax(best, uint(clamp(score, 0.0, 1.0) * 1048575.0));
+    barrier();
+    if (thread == 0u && float(best) > needed * 1048575.0) {{
+        atomicAdd(sifted, 1u);
+        uint slot = atomicAdd(kept, 1u);
+        if (slot >= most) return;
+        chosen[slot] = seed;
+        atomicMax(shuffles[0], ((slot + 1u) * octaves + {SHUFFLE_THREADS}u - 1u) / {SHUFFLE_THREADS}u);
+        atomicMax(looks[0], slot + 1u);
+    }}
+}}
+", numbers.len(), generator.sea_level, program.octaves, THREADS as i32 / moves);
+    Ok(Sieve { shuffle, sift, octaves: program.octaves, table, names, numbers: numbers.concat() })
+}
+
+/// Seeds are either all of them, or only the chosen ones.
+fn shuffle(program: &Program, size: usize, chosen: bool) -> (String, Vec<u32>) {
     let words = |name: &Name| name.words();
     let mut names: Vec<[u32; 4]> = Vec::new();
 
@@ -234,7 +325,7 @@ layout(std430, binding = 0) readonly buffer Seeds {{ uvec4 seeds[]; }};
 layout(std430, binding = 1) writeonly buffer Tables {{ uint result[]; }};
 layout(std140, binding = 0) uniform Names {{ uvec4 names[{}]; }};
 layout(location = 0) uniform uint count;
-// All threads work on the same place of their own table at the same time. The numbers of different threads are next to each
+{}// All threads work on the same place of their own table at the same time. The numbers of different threads are next to each
 // other, because a card can only read numbers together that are.
 shared uint table[{SHUFFLE_THREADS} * 64];
 {RANDOM}
@@ -242,8 +333,8 @@ void main() {{
     uint work = gl_WorkGroupID.x * {SHUFFLE_THREADS}u + gl_LocalInvocationID.x;
     uint seed = work / {octaves}u;
     uint octave = work % {octaves}u;
-    if (seed >= count) return;
-    state = names[octave * 3u] ^ seeds[seed];
+    if (seed >= {}) return;
+    state = names[octave * 3u] ^ seeds[{}];
     if (names[octave * 3u + 2u].x == 1u) {{ next(); next(); }}
     uvec2 low = next();
     uvec2 high = next();
@@ -285,7 +376,7 @@ void main() {{
         result[start + 64u + (i >> 1)] = pairs;
     }}
 {solid}}}
-", names.len());
+", names.len(), if chosen { CHOSEN } else { "" }, if chosen { "seed_count()" } else { "count" }, if chosen { "seed_at(seed)" } else { "seed" });
     (code, names.concat())
 }
 
@@ -498,79 +589,38 @@ impl Writer<'_> {
     }
 }
 
-fn look(generator: &Generator, cells: usize) -> Result<(String, Vec<f32>, usize), String> {
-    let program = &generator.glimpse;
+/// Code that estimates the height of the ground, and how many numbers it needs for each octave.
+fn ground(generator: &Generator, program: &Program, numbers: &mut Vec<[f32; 4]>) -> Result<(String, usize), String> {
     let mut writer = Writer { program, sea_level: generator.sea_level, plain: Vec::new(), sloped: Vec::new(), nearby: Vec::new(), solid: Cell::new(false) };
     let mut code = String::new();
-    let mut numbers = Vec::new();
     let needed = program.needed(generator.depth);
 
     // Splines read their coordinates from here.
     let _ = writeln!(code, "vec3 here, column;\nfloat {};", (0..program.nodes.len()).map(|id| format!("v{id}")).collect::<Vec<_>>().join(", "));
 
     for index in 0..program.splines.len() {
-        code += &writer.spline(index, &mut numbers);
+        code += &writer.spline(index, numbers);
     }
 
-    writer.collect(&needed, &mut numbers);
+    writer.collect(&needed, numbers);
     let _ = writeln!(code, "float depth(ivec2 place) {{\n    here = vec3(place.x, {}, place.y);\n    column = vec3(place.x & ~3, 0, place.y & ~3);", generator.sea_level);
-    let places = writer.read_plain(&mut code, &mut numbers);
+    let places = writer.read_plain(&mut code, numbers);
 
     for (id, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id]) {
         let value = match places.get(&id) {
             Some(place) => place.clone(),
-            None => writer.step(&node.step, &mut numbers)?,
+            None => writer.step(&node.step, numbers)?,
         };
         let _ = writeln!(code, "    v{id} = {value};");
     }
 
     let _ = writeln!(code, "    return v{};\n}}", generator.depth);
-    let octaves = program.octaves;
     let steps = generator.steps.len();
     let first_step = numbers.len();
     numbers.extend(generator.steps.iter().map(|step| [step.0, step.1, 0.0, 0.0]));
-    let across = RANGE + 1;
-    let moves = across * across;
-    let cells = cells.div_ceil(CELL_STEPS) * CELL_STEPS;
-    // A probe asks for three cells for every move, and the others only fill up the last turn.
-    let queue = (moves as usize * 3).div_ceil(THREADS) * THREADS;
-    let used = moves as usize * 16 + 16 + queue * 4 + cells * 2;
-
-    if used > FAST_MEMORY {
-        return Err("the drawing is so large that only the processor can search".into());
-    }
-
     let size = if writer.solid.get() { SOLID_SIZE } else { FLAT_SIZE };
     let noise = NOISE.replace("WAYS", &ways()) + &if writer.solid.get() { SOLID_NOISE.replace("FLAT_SIZE", &FLAT_SIZE.to_string()) } else { String::new() };
-    let look = format!("#version 430 core
-layout(local_size_x = {THREADS}) in;
-struct Probe {{ ivec4 what; ivec4 cells; ivec4 weight_depth; }};
-layout(std430, binding = 1) readonly buffer Tables {{ uint shuffled[]; }};
-layout(std430, binding = 2) readonly buffer Probes {{ Probe probes[]; }};
-layout(std430, binding = 3) buffer Results {{ uint found; uint passed; uint space[2]; uvec4 results[]; }};
-layout(location = 0) uniform uint count;
-layout(location = 1) uniform int probe_count;
-layout(location = 2) uniform int step_size;
-layout(location = 3) uniform float needed;
-layout(location = 4) uniform bool lenient;
-layout(location = 5) uniform uint most_results;
-layout(std140, binding = 0) uniform Numbers {{ vec4 numbers[{}]; }};
-layout(location = 6) uniform ivec2 origin;
-layout(location = 7) uniform int columns;
-// The coarse probes come first, and only seeds with more than this go on to the others.
-layout(location = 8) uniform float coarse_needed;
-// The ground at the cells of the grid, two in one number. The highest bit of each half says that it is known, or that it
-// is in the queue.
-shared uint heights[{}];
-shared uint queue[{queue}];
-shared uint queued;
-shared int moves[2][{moves}];
-shared float scores[2][{moves}];
-shared uint left;
-shared uint best;
-const int SEA = {};
-uint start;
-// The tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
+    let code = format!("// The tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
 uint four(int octave, int index) {{ return shuffled[start + uint(octave * {size} + index)]; }}
 vec4 offset(int octave) {{
     uint at = start + uint(octave * {size} + 192);
@@ -595,6 +645,54 @@ int estimate(ivec2 place) {{
     vec2 to = numbers[{first_step} + low].xy;
     return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
 }}
+");
+    Ok((code, size))
+}
+
+fn look(generator: &Generator, cells: usize) -> Result<(String, Vec<f32>, usize), String> {
+    let octaves = generator.glimpse.octaves;
+    let mut numbers = Vec::new();
+    let (ground, size) = ground(generator, &generator.glimpse, &mut numbers)?;
+    let across = RANGE + 1;
+    let moves = across * across;
+    let cells = cells.div_ceil(CELL_STEPS) * CELL_STEPS;
+    // A probe asks for three cells for every move, and the others only fill up the last turn.
+    let queue = (moves as usize * 3).div_ceil(THREADS) * THREADS;
+    let used = moves as usize * 16 + 16 + queue * 4 + cells * 2;
+
+    if used > FAST_MEMORY {
+        return Err("the drawing is so large that only the processor can search".into());
+    }
+
+    let look = format!("#version 430 core
+layout(local_size_x = {THREADS}) in;
+struct Probe {{ ivec4 what; ivec4 cells; ivec4 weight_depth; }};
+layout(std430, binding = 1) readonly buffer Tables {{ uint shuffled[]; }};
+layout(std430, binding = 2) readonly buffer Probes {{ Probe probes[]; }};
+layout(std430, binding = 3) buffer Results {{ uint found; uint passed; uint space[2]; uvec4 results[]; }};
+layout(location = 0) uniform uint count;
+layout(location = 1) uniform int probe_count;
+layout(location = 2) uniform int step_size;
+layout(location = 3) uniform float needed;
+layout(location = 4) uniform bool lenient;
+layout(location = 5) uniform uint most_results;
+layout(std140, binding = 0) uniform Numbers {{ vec4 numbers[{}]; }};
+layout(location = 6) uniform ivec2 origin;
+layout(location = 7) uniform int columns;
+// The coarse probes come first, and only seeds with more than this go on to the others.
+layout(location = 8) uniform float coarse_needed;
+{CHOSEN}// The ground at the cells of the grid, two in one number. The highest bit of each half says that it is known, or that it
+// is in the queue.
+shared uint heights[{}];
+shared uint queue[{queue}];
+shared uint queued;
+shared int moves[2][{moves}];
+shared float scores[2][{moves}];
+shared uint left;
+shared uint best;
+const int SEA = {};
+uint start;
+{ground}
 int ground(int cell) {{ return int(heights[cell >> 1] >> ((cell & 1) << 4) & 32767u) - 8192; }}
 int sides_of(Probe probe) {{ return probe.what.x == 5 ? 0 : probe.cells.w == 0 && (probe.what.x == 3 || probe.what.x == 4) ? 3 : 1; }}
 int cell_of(int number) {{ return (number / {across} * 2 - {RANGE}) * columns + number % {across} * 2 - {RANGE}; }}
@@ -629,7 +727,7 @@ float rate(int kind, int height, int sides, int wanted, int off, float depth) {{
 void main() {{
     uint thread = gl_LocalInvocationID.x;
     uint seed = gl_WorkGroupID.x;
-    if (seed >= count) return;
+    if (seed >= seed_count()) return;
     start = seed * {octaves}u * {size}u;
     for (int i = int(thread); i < {moves}; i += {THREADS}) {{ moves[0][i] = i; scores[0][i] = 0.0; }}
     for (uint i = thread; i < {}u; i += {THREADS}u) heights[i] = 0u;
@@ -715,7 +813,7 @@ void main() {{
     barrier();
     if (thread == 0u) {{
         uint slot = atomicAdd(found, 1u);
-        if (slot < most_results) results[slot] = uvec4(seed, best & 255u, best >> 8, 0u);
+        if (slot < most_results) results[slot] = uvec4(seed_at(seed), best & 255u, best >> 8, 0u);
     }}
 }}
 ", numbers.len(), cells / 2, generator.sea_level, cells / 2);
