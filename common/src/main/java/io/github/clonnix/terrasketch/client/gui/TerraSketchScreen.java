@@ -6,6 +6,7 @@ import io.github.clonnix.terrasketch.TerraSketch;
 import io.github.clonnix.terrasketch.client.ScreenButtons;
 import io.github.clonnix.terrasketch.client.Settings;
 import io.github.clonnix.terrasketch.client.graphics.GraphicsCard;
+import io.github.clonnix.terrasketch.core.sketch.RecentSpeed;
 import io.github.clonnix.terrasketch.core.sketch.RoughLayout;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import io.github.clonnix.terrasketch.core.sketch.Sketch;
@@ -69,6 +70,7 @@ public final class TerraSketchScreen extends Screen {
     /** The drawing that the last search belongs to. */
     private Sketch shownSketch;
     private SeedSearch search;
+    private RecentSpeed speed;
     private boolean searchWanted;
     private CompletableFuture<TerraSketchUi.Result> finishing;
     private String notice = "";
@@ -134,6 +136,7 @@ public final class TerraSketchScreen extends Screen {
         GraphicsCard.prepare();
         GeneratorTerrain terrain = this.preview.terrain();
         // Learning what heights look like takes a moment, so the first worker does it instead of the game.
+        this.speed = new RecentSpeed();
         this.search = new SeedSearch(this.ui.editor().sketch().wishes(), terrain.seaLevel(), Settings.cutoff() / 100.0,
                 new SearchedWorlds(terrain), Runtime.getRuntime().availableProcessors(), TerraSketchScreen::logError);
     }
@@ -154,8 +157,7 @@ public final class TerraSketchScreen extends Screen {
                 this.lastProgress = Util.getMillis();
                 SeedSearch.Match best = this.search.best();
                 long seeds = this.search.triedSeeds();
-                this.ui.showProgress(new TerraSketchUi.Progress(seeds, Math.round(seeds / Math.max(0.1, this.search.seconds())),
-                        this.search.hasBulk() ? Math.round(this.search.bulkPerSecond()) : -1L,
+                this.ui.showProgress(new TerraSketchUi.Progress(seeds, this.speed.add(seeds, this.search.seconds()), this.search.bulkState(),
                         best == null ? -1 : TerraSketchUi.percent(best.score()), best != null && best.complete()));
             }
         }
@@ -282,8 +284,10 @@ public final class TerraSketchScreen extends Screen {
             this.camera = new Camera(0.0, store.terrain().seaLevel() + 110.0, 0.0, 0.0, -0.25);
         }
 
-        if (!this.ui.editor().isStarted() && this.preview.terrain() != null) {
-            this.ui.editor().startWith(this.preview.terrain().typicalLandHeight());
+        Integer landHeight = this.ui.editor().isStarted() ? null : this.preview.landHeight();
+
+        if (landHeight != null) {
+            this.ui.editor().startWith(landHeight);
         }
 
         this.followSketch();

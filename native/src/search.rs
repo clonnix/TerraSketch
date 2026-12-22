@@ -81,11 +81,16 @@ impl Sketch {
 }
 
 impl Sketch {
-    /// The probes for the graphics card, twelve numbers for each.
+    /// The probes for the graphics card, twelve numbers for each. Strict rivers and canyons are there twice, the first time
+    /// without their sides and without a weight, so the sides are only looked at where the middle is right.
     pub fn words(&self) -> Vec<u32> {
         self.probes.iter().flat_map(|probe| {
-            [probe.kind as i32, probe.height, probe.height_off, i32::from(probe.required), probe.middle, probe.left, probe.right, 0,
-                probe.weight.to_bits() as i32, probe.depth.to_bits() as i32, 0, 0].map(|number| number as u32)
+            let words = |only_middle: bool| {
+                [probe.kind as i32, probe.height, probe.height_off, i32::from(probe.required), probe.middle, probe.left, probe.right, i32::from(only_middle),
+                    if only_middle { 0 } else { probe.weight.to_bits() as i32 }, probe.depth.to_bits() as i32, 0, 0].map(|number| number as u32)
+            };
+            let first = (probe.required && matches!(probe.kind, Kind::River | Kind::Canyon)).then(|| words(true));
+            first.into_iter().chain([words(false)]).flatten()
         }).collect()
     }
 }

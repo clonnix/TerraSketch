@@ -29,6 +29,7 @@ import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.stream.IntStream;
 
 /**
@@ -37,6 +38,8 @@ import java.util.stream.IntStream;
  */
 public final class GeneratorTerrain implements Terrain {
     private static final int SAMPLES = 256;
+    /** For generators without formulas. Some of those have to make the whole land around a place to know anything about it. */
+    private static final int FEW_SAMPLES = 16;
 
     private final ChunkGenerator generator;
     private final RegistryAccess registries;
@@ -161,7 +164,7 @@ public final class GeneratorTerrain implements Terrain {
         return this.structurePlaces().ids();
     }
 
-    /** About how high the land is, for drawings to start with heights that fit. */
+    /** About how high the land is, for drawings to start with heights that fit. Can take very long, so not for the render thread. */
     public int typicalLandHeight() {
         HeightSampler sampler = new HeightSampler(this, this.openSampler());
         int[] land = IntStream.range(0, 100)
@@ -183,18 +186,27 @@ public final class GeneratorTerrain implements Terrain {
 
     /**
      * Whether another terrain looks the same as far as a number of samples can tell. Mods can add biomes or change the
-     * generator while a world starts, and then the first impression of the terrain is not right.
+     * generator while a world starts, and then the first impression of the terrain is not right. Can take very long, so not
+     * for the render thread.
      */
     public boolean looksLike(GeneratorTerrain other) {
+        if (this.noiseBased != other.noiseBased) {
+            return false;
+        }
+
         TerrainSampler mine = this.openSampler();
         TerrainSampler theirs = other.openSampler();
         Climate.Sampler myClimate = this.openClimate();
         Climate.Sampler theirClimate = other.openClimate();
 
-        for (int i = 0; i < SAMPLES; i++) {
+        for (int i = 0; i < SAMPLES; i += this.noiseBased ? 1 : SAMPLES / FEW_SAMPLES + 1) {
             int x = (i % 16 - 8) * 1021;
             int z = (i / 16 - 8) * 977;
             int y = this.seaLevel() + 8;
+
+            if (Thread.currentThread().isInterrupted()) {
+                throw new CancellationException();
+            }
 
             if (!this.biome(myClimate, x, y, z).unwrapKey().equals(other.biome(theirClimate, x, y, z).unwrapKey())) {
                 return false;
@@ -283,6 +295,12 @@ public final class GeneratorTerrain implements Terrain {
         @Override
         public int surfaceHeight(int x, int z) {
             GeneratorTerrain terrain = GeneratorTerrain.this;
+
+            // Some generators can only have one world open, so nobody may ask about one that is not shown any more.
+            if (Thread.currentThread().isInterrupted()) {
+                throw new CancellationException();
+            }
+
             return terrain.generator.getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, terrain.bounds, terrain.random) - 1;
         }
 

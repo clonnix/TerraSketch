@@ -1,6 +1,7 @@
 """Downloads mods for the smoke test from Modrinth, including the mods they need.
 
 Usage: download_mods.py <folder> <mod>...
+Mods that are only on CurseForge are written as curse:<name>:<project number>:<file number>.
 """
 import json
 import pathlib
@@ -45,6 +46,12 @@ def download(project, folder, done):
     if project in done:
         return
     done.add(project)
+
+    if project.startswith("curse:"):
+        _, name, number, file = project.split(":")
+        (folder / f"{name}.jar").write_bytes(fetch(f"https://cursemaven.com/curse/maven/{name}-{number}/{file}/{name}-{number}-{file}.jar"))
+        print(f"{name} {file} (CurseForge)")
+        return
 
     version = newest(project, "neoforge")
     is_data_pack = version is None

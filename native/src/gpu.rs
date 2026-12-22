@@ -11,11 +11,11 @@ use std::fmt::Write;
 pub const OCTAVE_SIZE: usize = 196;
 /// Every graphics card offers this much fast memory for a group of threads.
 const FAST_MEMORY: usize = 32 * 1024;
-/// The largest grid whose heights are remembered. Drawings that need more calculate some heights several times.
-const MOST_CELLS: usize = 5120;
 /// Drawings with about as many cells share a program, because compiling one takes a while.
 const CELL_STEPS: usize = 512;
 const THREADS: usize = 64;
+/// How many of the next probes can fill up the threads that have nothing to do for the current one.
+const AHEAD: usize = 12;
 
 /// The two programs: one shuffles all octaves of all seeds, the other looks at the seeds.
 pub struct Shaders {
@@ -112,9 +112,9 @@ float noise(int first, int count, vec3 p) {
     }
     return sum;
 }
-float flat_noise(int first, int count, vec2 p) {
+float flat_noise(int first, int end, vec2 p) {
     float sum = 0.0;
-    for (int i = first; i < first + count; i++) {
+    for (int i = first; i < end; i++) {
         vec3 layer = numbers[i].xyz;
         sum += layer.y * flat_perlin(int(layer.z), p * layer.x);
     }
@@ -212,6 +212,16 @@ void main() {{
 struct Writer<'a> {
     program: &'a Program,
     sea_level: i32,
+    /// The noises that only depend on the place. One loop reads all of them, because every copy of the code for noise
+    /// takes a driver seconds to compile, and a card has to fetch it over and over. Those at the corners of columns come first.
+    plain: Vec<Plain>,
+}
+
+struct Plain {
+    id: usize,
+    spot: Spot,
+    /// Where its octaves start and end in the numbers, and how many blocks it is moved.
+    what: [f32; 4],
 }
 
 impl Writer<'_> {
@@ -225,7 +235,37 @@ impl Writer<'_> {
         }
 
         let count = numbers.len() - first;
-        if count == 0 { "0.0".into() } else { format!("{}({first}, {count}, {place})", if flat { "flat_noise" } else { "noise" }) }
+        if count == 0 {
+            "0.0".into()
+        } else if flat {
+            format!("flat_noise({first}, {}, {place})", numbers.len())
+        } else {
+            format!("noise({first}, {count}, {place})")
+        }
+    }
+
+    /// Finds the plain noises, and puts their octaves in the numbers.
+    fn collect(&mut self, needed: &[bool], numbers: &mut Vec<[f32; 4]>) {
+        let program = self.program;
+        let known = |id: Option<Id>| match id.map(|id| &program.nodes[id as usize].step) {
+            None => Some(0.0),
+            Some(&Step::Constant(value)) => Some(f64::from(value)),
+            _ => None,
+        };
+
+        for wanted in [Spot::Column, Spot::Here] {
+            for (id, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id]) {
+                let Step::Noise { noise, scale_xz, scale_y: 0.0, shift: [x, None, z], spot, mask } = node.step else { continue };
+                let (Some(x), Some(z)) = (known(x), known(z)) else { continue };
+
+                if spot == wanted && scale_xz != 0.0 {
+                    let first = numbers.len();
+                    // The frequencies have the scale in them, so what is added to the place must not.
+                    self.noise(noise, mask, scale_xz, true, "", numbers);
+                    self.plain.push(Plain { id, spot, what: [first as f32, numbers.len() as f32, (x / scale_xz) as f32, (z / scale_xz) as f32] });
+                }
+            }
+        }
     }
 
     fn place(&self, spot: Spot) -> &'static str {
@@ -288,10 +328,6 @@ impl Writer<'_> {
                 let t = ((f64::from(self.sea_level) - from_y) / (to_y - from_y)).clamp(0.0, 1.0);
                 float((from + t * (to - from)) as f32)
             }
-            // The frequencies already have the scale in them.
-            Step::Noise { noise, scale_xz, scale_y: 0.0, shift: [None, None, None], spot, mask } => {
-                self.noise(noise, mask, scale_xz, true, &format!("{}.xz", self.place(spot)), numbers)
-            }
             Step::Noise { noise, scale_xz, scale_y, shift, spot, mask } => {
                 let [x, y, z] = shift.map(|id| id.map_or("0.0".into(), v));
                 let xz = float(scale_xz as f32);
@@ -318,7 +354,7 @@ impl Writer<'_> {
 
 fn look(generator: &Generator, cells: usize) -> Result<(String, Vec<f32>), String> {
     let program = &generator.glimpse;
-    let writer = Writer { program, sea_level: generator.sea_level };
+    let mut writer = Writer { program, sea_level: generator.sea_level, plain: Vec::new() };
     let mut code = String::new();
     let mut numbers = Vec::new();
     let needed = program.needed(generator.depth);
@@ -330,10 +366,26 @@ fn look(generator: &Generator, cells: usize) -> Result<(String, Vec<f32>), Strin
         code += &writer.spline(index, &mut numbers);
     }
 
+    writer.collect(&needed, &mut numbers);
     let _ = writeln!(code, "float depth(ivec2 place) {{\n    here = vec3(place.x, {}, place.y);\n    column = vec3(place.x & ~3, 0, place.y & ~3);", generator.sea_level);
+    let first_plain = numbers.len();
+    numbers.extend(writer.plain.iter().map(|plain| plain.what));
+
+    if !writer.plain.is_empty() {
+        let columns = writer.plain.iter().filter(|plain| plain.spot == Spot::Column).count();
+        let _ = writeln!(code, "    float sums[{0}];
+    for (int n = 0; n < {0}; n++) {{
+        vec4 what = numbers[{first_plain} + n];
+        sums[n] = flat_noise(int(what.x), int(what.y), (n < {columns} ? column : here).xz + what.zw);
+    }}", writer.plain.len());
+    }
 
     for (id, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id]) {
-        let _ = writeln!(code, "    v{id} = {};", writer.step(&node.step, &mut numbers)?);
+        let value = match writer.plain.iter().position(|plain| plain.id == id) {
+            Some(place) => format!("sums[{place}]"),
+            None => writer.step(&node.step, &mut numbers)?,
+        };
+        let _ = writeln!(code, "    v{id} = {value};");
     }
 
     let _ = writeln!(code, "    return v{};\n}}", generator.depth);
@@ -344,8 +396,14 @@ fn look(generator: &Generator, cells: usize) -> Result<(String, Vec<f32>), Strin
     let across = RANGE + 1;
     let moves = across * across;
     let cells = cells.div_ceil(CELL_STEPS) * CELL_STEPS;
-    let remembered = if cells <= MOST_CELLS { cells } else { 1 };
-    let used = moves as usize * 16 + 8 + remembered * 4;
+    // A probe asks for three cells for every move, and the others only fill up the last turn.
+    let queue = (moves as usize * 3).div_ceil(THREADS) * THREADS;
+    let used = moves as usize * 16 + 16 + queue * 4 + cells * 2;
+
+    if used > FAST_MEMORY {
+        return Err("the drawing is so large that only the processor can search".into());
+    }
+
     // Where the shuffled tables are read from while looking. Terrain with many octaves reads them from slower memory.
     let (memory, load) = if octaves * (256 + 512 + 16) + used <= FAST_MEMORY {
         (format!("shared uint tables[{octaves} * 192];
@@ -366,7 +424,6 @@ vec3 offset(int octave) {{
 }}
 "), String::new())
     };
-    let (known, remember) = if remembered == cells { ("heights[cell]", "heights[cell] = height;") } else { ("UNKNOWN", "") };
     let look = format!("#version 430 core
 layout(local_size_x = {THREADS}) in;
 struct Probe {{ ivec4 what; ivec4 cells; ivec4 weight_depth; }};
@@ -382,9 +439,11 @@ layout(location = 5) uniform uint most_results;
 layout(std140, binding = 0) uniform Numbers {{ vec4 numbers[{}]; }};
 layout(location = 6) uniform ivec2 origin;
 layout(location = 7) uniform int columns;
-const int UNKNOWN = -1000000;
-// The ground at the cells of the grid, as far as something asked for it.
-shared int heights[{remembered}];
+// The ground at the cells of the grid, two in one number. The highest bit of each half says that it is known, or that it
+// is in the queue.
+shared uint heights[{}];
+shared uint queue[{queue}];
+shared uint queued;
 shared int moves[2][{moves}];
 shared float scores[2][{moves}];
 shared uint left;
@@ -410,14 +469,22 @@ int estimate(ivec2 place) {{
     vec2 to = numbers[{first_step} + low].xy;
     return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
 }}
-// While one probe is looked at, every thread asks for other cells.
-int ground(int cell) {{
-    int height = {known};
-    if (height == UNKNOWN) {{
-        height = estimate(origin + ivec2(cell % columns, cell / columns) * step_size);
-        {remember}
+int ground(int cell) {{ return int(heights[cell >> 1] >> ((cell & 1) << 4) & 32767u) - 8192; }}
+int sides_of(Probe probe) {{ return probe.what.x == 5 ? 0 : probe.cells.w == 0 && (probe.what.x == 3 || probe.what.x == 4) ? 3 : 1; }}
+int cell_of(int number) {{ return (number / {across} * 2 - {RANGE}) * columns + number % {across} * 2 - {RANGE}; }}
+// Puts the cells that a probe needs and nobody knows in the queue, until it is full.
+void ask(Probe probe, int now, uint thread, uint alive, uint full) {{
+    int sides = sides_of(probe);
+    for (uint i = thread; i < alive; i += {THREADS}u) {{
+        int move = cell_of(moves[now][i]);
+        for (int side = 0; side < sides; side++) {{
+            int cell = move + probe.cells[side];
+            uint bit = 32768u << ((cell & 1) << 4);
+            if ((heights[cell >> 1] & bit) != 0u || (atomicOr(heights[cell >> 1], bit) & bit) != 0u) continue;
+            uint slot = atomicAdd(queued, 1u);
+            if (slot < full) queue[slot] = uint(cell); else atomicAnd(heights[cell >> 1], ~bit);
+        }}
     }}
-    return height;
 }}
 bool fits(int kind, int height, int wanted, int off) {{
     switch (kind) {{
@@ -439,14 +506,44 @@ void main() {{
     if (seed >= count) return;
     start = seed * {octaves}u * {OCTAVE_SIZE}u;
 {load}    for (int i = int(thread); i < {moves}; i += {THREADS}) {{ moves[0][i] = i; scores[0][i] = 0.0; }}
-    for (uint i = thread; i < {remembered}u; i += {THREADS}u) heights[i] = UNKNOWN;
+    for (uint i = thread; i < {}u; i += {THREADS}u) heights[i] = 0u;
     uint alive = {moves}u;
     float possible = 1.0;
-    if (thread == 0u) {{ left = 0u; best = 0u; }}
+    if (thread == 0u) {{ left = 0u; best = 0u; queued = 0u; }}
     barrier();
     int now = 0;
+    // The heights for all probes before this one are known, for every move that is left.
+    int ready = 0;
     for (int p = 0; p < probe_count; p++) {{
         Probe probe = probes[p];
+        if (p >= ready) {{
+            // Calculating a height is nearly all of the work, and takes the same time for one thread as for all of them.
+            // So the missing ones are collected first, and what the next probes need fills up the last turn.
+            ready = p + 1;
+            ask(probe, now, thread, alive, {queue}u);
+            barrier();
+            uint asked = queued;
+            barrier();
+            if (asked > 0u) {{
+                uint full = (asked + {THREADS}u - 1u) / {THREADS}u * {THREADS}u;
+                for (int more = 0; more < {AHEAD} && ready < probe_count && asked < full; more++) {{
+                    ask(probes[ready], now, thread, alive, full);
+                    barrier();
+                    asked = queued;
+                    barrier();
+                    if (asked <= full) ready++;
+                }}
+                asked = min(asked, full);
+                for (uint i = thread; i < asked; i += {THREADS}u) {{
+                    int cell = int(queue[i]);
+                    int height = estimate(origin + ivec2(cell % columns, cell / columns) * step_size);
+                    atomicOr(heights[cell >> 1], uint(clamp(height, -8000, 8000) + 8192) << ((cell & 1) << 4));
+                }}
+                barrier();
+                if (thread == 0u) queued = 0u;
+                barrier();
+            }}
+        }}
         int kind = probe.what.x;
         float weight = intBitsToFloat(probe.weight_depth.x);
         possible -= weight;
@@ -456,17 +553,10 @@ void main() {{
             if (kind == 5) {{
                 score += weight;
             }} else {{
-                int move = (number / {across} * 2 - {RANGE}) * columns + number % {across} * 2 - {RANGE};
-                int height = 0, sides = -100000;
-                bool good = true;
-                for (int side = 0; side < (kind == 3 || kind == 4 ? 3 : 1); side++) {{
-                    int here = ground(move + probe.cells[side]);
-                    if (side > 0) {{ sides = max(sides, here); continue; }}
-                    height = here;
-                    good = probe.what.w == 0 || lenient || fits(kind, height, probe.what.y, probe.what.z);
-                    if (!good) break;
-                }}
-                if (!good) continue;
+                int move = cell_of(number);
+                int height = ground(move + probe.cells.x), sides = -100000;
+                if (probe.what.w != 0 && !lenient && !fits(kind, height, probe.what.y, probe.what.z)) continue;
+                if (sides_of(probe) == 3) sides = max(ground(move + probe.cells.y), ground(move + probe.cells.z));
                 score += weight * rate(kind, height, sides, probe.what.y, probe.what.z, intBitsToFloat(probe.weight_depth.y));
             }}
             if (score + possible > needed) {{
@@ -491,6 +581,6 @@ void main() {{
         if (slot < most_results) results[slot] = uvec4(seed, best & 255u, best >> 8, 0u);
     }}
 }}
-", numbers.len(), generator.sea_level);
+", numbers.len(), cells / 2, generator.sea_level, cells / 2);
     Ok((look, numbers.concat()))
 }

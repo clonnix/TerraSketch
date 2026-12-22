@@ -13,6 +13,11 @@ import net.minecraft.client.renderer.ItemBlockRenderTypes;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.dimension.LevelStem;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
+
 /**
  * The world that the screen shows. The map appears right away, from the generator that was chosen. A hidden world
  * starts a moment later for the real chunks, and only one can run at a time.
@@ -32,6 +37,10 @@ final class WorldPreview implements AutoCloseable {
     private PreviewWorld closing;
     private long startAt;
     private boolean compared;
+    /** Whether the running world has the terrain that is shown, while that is being found out. */
+    private CompletableFuture<Boolean> comparison;
+    private CompletableFuture<Integer> landHeight;
+    private final List<Thread> questions = new ArrayList<>();
 
     WorldPreview(CreateWorldScreen parent) {
         this.parent = parent;
@@ -43,15 +52,34 @@ final class WorldPreview implements AutoCloseable {
         this.seed = seed;
         this.failed = false;
         this.compared = false;
+        this.comparison = null;
+        this.landHeight = null;
         this.terrain = null;
         this.startAt = Util.getMillis() + SETTLE_TIME;
 
         try {
             this.terrain = GeneratorTerrain.open(this.parent.getUiState().getSettings(), LevelStem.OVERWORLD, seed);
             this.show(this.terrain);
+            this.landHeight = inBackground(this.terrain::typicalLandHeight);
         } catch (RuntimeException error) {
             this.onError(error);
         }
+    }
+
+    /** The pools of the game are for short tasks, and some generators need minutes to answer. */
+    private <T> CompletableFuture<T> inBackground(Supplier<T> task) {
+        return CompletableFuture.supplyAsync(task, run -> {
+            Thread thread = new Thread(run, "TerraSketch Questions");
+            thread.setDaemon(true);
+            thread.setPriority(Thread.MIN_PRIORITY);
+            this.questions.add(thread);
+            thread.start();
+        });
+    }
+
+    /** About how high the land is, or null as long as nobody knows. */
+    Integer landHeight() {
+        return this.landHeight != null && this.landHeight.isDone() && !this.landHeight.isCompletedExceptionally() ? this.landHeight.join() : null;
     }
 
     private void show(GeneratorTerrain terrain) {
@@ -126,17 +154,23 @@ final class WorldPreview implements AutoCloseable {
 
     /** Some mods only change the generator while a world starts, so the map has to follow. */
     private void compareWithWorld() {
+        if (this.comparison == null) {
+            GeneratorTerrain real = this.world.terrain();
+            GeneratorTerrain first = this.terrain;
+            this.terrain = real;
+            this.comparison = first == null ? CompletableFuture.completedFuture(true) : inBackground(() -> real.looksLike(first));
+        }
+
+        if (!this.comparison.isDone()) {
+            return;
+        }
+
         this.compared = true;
 
         try {
-            GeneratorTerrain real = this.world.terrain();
-
-            GeneratorTerrain first = this.terrain;
-            this.terrain = real;
-
-            if (first != null && !real.looksLike(first)) {
+            if (!this.comparison.join()) {
                 TerraSketch.LOGGER.info("Other mods changed the terrain while the world started, drawing the map again");
-                this.show(real);
+                this.show(this.terrain);
             }
         } catch (RuntimeException error) {
             TerraSketch.LOGGER.warn("Could not compare the map with the world", error);
@@ -152,6 +186,9 @@ final class WorldPreview implements AutoCloseable {
 
     /** Closes everything that belongs to the current world. */
     void stop() {
+        this.questions.forEach(Thread::interrupt);
+        this.questions.clear();
+
         if (this.store != null) {
             this.store.close();
             this.store = null;

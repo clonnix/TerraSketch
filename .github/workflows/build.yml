@@ -147,6 +147,10 @@ jobs:
             mods: biomes-o-plenty
           - name: c2me
             mods: c2me-neoforge
+          # A generator without formulas, which simulates a whole continent before it knows a single height.
+          - name: sprez
+            mods: curse:srtg:1856502:10290177
+            type: terraintool:continents
           - name: drawing-lithosphere
             mods: lithosphere
             drawing: true
@@ -197,6 +201,7 @@ jobs:
           SMOKE_TEST_GRAPHICS: ${{ matrix.graphics || false }}
           SMOKE_TEST_EXPORT: ${{ contains(github.event.head_commit.message, '[export]') }}
           SMOKE_TEST_CUSTOM_SETTINGS: ${{ matrix.custom || false }}
+          SMOKE_TEST_TYPE: ${{ matrix.type }}
         run: xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :neoforge:runSmokeTest
 
       # Small enough to look at from the log, without downloading anything.

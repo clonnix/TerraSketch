@@ -952,7 +952,11 @@ public final class TerraSketchUi {
             if (this.progress != null) {
                 painter.text(Painter.fit(this.host.text("search.speed", this.number(this.progress.seeds), this.number(this.progress.perSecond)), 14.0, Weight.REGULAR, INNER),
                         x, y + 32.0, 14.0, Weight.REGULAR, Painter.MUTED);
-                String card = this.progress.cardPerSecond < 0 ? this.host.text("search.processor") : this.host.text("search.graphics", this.number(this.progress.cardPerSecond));
+                String card = this.host.text(switch (this.progress.card) {
+                    case RUNS -> "search.graphics";
+                    case PREPARES -> "search.preparing";
+                    case OFF -> "search.processor";
+                });
                 painter.text(Painter.fit(card, 14.0, Weight.REGULAR, INNER), x, y + 52.0, 14.0, Weight.REGULAR, Painter.MUTED);
             }
 
@@ -1539,10 +1543,11 @@ public final class TerraSketchUi {
     }
 
     /**
+     * @param perSecond how fast it is now, not on average
      * @param best     how much the best world is alike in percent, or -1 when there is none yet
      * @param complete whether it has all strict points
      */
-    public record Progress(long seeds, long perSecond, long cardPerSecond, int best, boolean complete) {
+    public record Progress(long seeds, long perSecond, SeedSearch.BulkState card, int best, boolean complete) {
     }
 
     /** @param reports what was found for every stroke that asks for something */

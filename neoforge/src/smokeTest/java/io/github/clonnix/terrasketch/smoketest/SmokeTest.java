@@ -17,6 +17,7 @@ import io.github.clonnix.terrasketch.core.tile.TileStore;
 import io.github.clonnix.terrasketch.core.ui.TerraSketchUi;
 import io.github.clonnix.terrasketch.core.view.Camera;
 import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
+import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.AbstractButton;
@@ -29,6 +30,9 @@ import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.ChunkAccess;
@@ -50,6 +54,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.zip.GZIPOutputStream;
 
@@ -68,6 +73,11 @@ public final class SmokeTest {
     private static final double REQUIRED_MATCH_ON_LAND = 0.99;
     private static final int LEAVE = 12;
     private static final int DRAW = 20;
+    private static final int OTHER_TYPE = 40;
+    /** The game has to keep drawing, however long the generator needs for an answer. In milliseconds. */
+    private static final long LONGEST_PAUSE = 4_000L;
+    /** A world type that is only looked at, or empty. */
+    private static final String TYPE = Objects.requireNonNullElse(System.getenv("SMOKE_TEST_TYPE"), "");
     private static final boolean DRAWING = Boolean.parseBoolean(System.getenv("SMOKE_TEST_DRAWING"));
     private static final boolean EXPORT = Boolean.parseBoolean(System.getenv("SMOKE_TEST_EXPORT"));
     private static final boolean CUSTOM_SETTINGS = Boolean.parseBoolean(System.getenv("SMOKE_TEST_CUSTOM_SETTINGS"));
@@ -81,12 +91,18 @@ public final class SmokeTest {
     private GeneratorTerrain searched;
     private int step;
     private int wait;
+    private long lastTick;
+    private long longestPause;
 
     public SmokeTest() {
         NeoForge.EVENT_BUS.addListener(this::onTick);
     }
 
     private void onTick(ClientTickEvent.Post event) {
+        long now = Util.getMillis();
+        this.longestPause = Math.max(this.longestPause, now - this.lastTick);
+        this.lastTick = now;
+
         if (this.wait > 0) {
             this.wait--;
             return;
@@ -116,6 +132,10 @@ public final class SmokeTest {
                 if (screen instanceof TitleScreen && this.minecraft.getOverlay() == null) {
                     press(screen, "terrasketch.button.open");
                     this.next(0);
+
+                    if (!TYPE.isEmpty()) {
+                        this.step = OTHER_TYPE;
+                    }
                 }
             }
             case 1 -> {
@@ -341,6 +361,38 @@ public final class SmokeTest {
                     this.next(0);
                     this.step = LEAVE;
                 }
+            }
+            case OTHER_TYPE -> {
+                if (screen instanceof TerraSketchScreen) {
+                    WorldCreationUiState state = ((CreateWorldScreen) read(screen, "parent")).getUiState();
+                    state.setWorldType(new WorldCreationUiState.WorldTypeEntry(state.getSettings().worldgenLoadContext().lookupOrThrow(Registries.WORLD_PRESET)
+                            .getOrThrow(ResourceKey.create(Registries.WORLD_PRESET, ResourceLocation.parse(TYPE)))));
+                    screen.added();
+                    this.next(0);
+                }
+            }
+            case OTHER_TYPE + 1 -> {
+                this.longestPause = 0L;
+                this.next(0);
+            }
+            case OTHER_TYPE + 2 -> {
+                if ((boolean) call(read(screen, "preview"), "isSettled") && store(screen).revision() > 0) {
+                    LOGGER.info("SMOKE TEST: {} is settled, the longest pause was {} ms", TYPE, this.longestPause);
+                    this.save("1-other-type");
+                    click(screen, "3d");
+                    this.next(20 * 40);
+                }
+            }
+            case OTHER_TYPE + 3 -> {
+                this.save("2-other-type-3d");
+                LOGGER.info("SMOKE TEST: {} real chunks, the longest pause was {} ms", realChunks(screen), this.longestPause);
+
+                if (this.longestPause > LONGEST_PAUSE) {
+                    throw new IllegalStateException("The game stood still for " + this.longestPause + " ms");
+                }
+
+                LOGGER.info("SMOKE TEST PASSED");
+                Runtime.getRuntime().halt(0);
             }
             case LEAVE -> {
                 if (hit(screen, "use") == null) {

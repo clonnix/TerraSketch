@@ -27,6 +27,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     /** How many batches are with the card at the same time. */
     private static final int TURNS_AHEAD = 3;
     private static final int FIRST_SEEDS = 256;
+    private static final long TELL_AFTER = 20_000_000_000L;
     private static final int FEWEST_SEEDS = 64;
     private static final float FULL_SCORE = 1048575.0F;
     /** How many seeds are compared with what the processor says, and how many of them may be different. */
@@ -58,6 +59,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     private long lastRead;
     private long allSeeds;
     private long opened;
+    private boolean told;
 
     /** Has to be used and closed by the thread that opens it. */
     GraphicsScout(long window, FastGenerator generator, RoughLayout layout) {
@@ -180,6 +182,13 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         this.allSeeds += batch.seeds.length;
         this.size.add(batch.seeds.length, seconds);
         this.rest(seconds);
+
+        if (!this.told && now - this.opened > TELL_AFTER) {
+            // Also when the game is closed without stopping the search first.
+            this.told = true;
+            this.tellSpeed();
+        }
+
         return found;
     }
 
@@ -278,8 +287,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         return this.lastSeeds;
     }
 
-    @Override
-    public void close() {
+    private void tellSpeed() {
         if (this.allSeeds > 0L) {
             TerraSketch.LOGGER.info("The graphics card looked at {} seeds, {} per second, about {} at once. A seed takes {} microseconds and a turn {} more. "
                             + "The card itself says {} for shuffling and {} for looking",
@@ -287,6 +295,11 @@ final class GraphicsScout implements SeedSearch.BulkScout {
                     String.format(Locale.ROOT, "%.2f", this.size.perSeed() * 1.0e6), (long) (this.size.perTurn() * 1.0e6),
                     String.format(Locale.ROOT, "%.2f", this.shuffleTime / 1.0e3 / this.allSeeds), String.format(Locale.ROOT, "%.2f", this.lookTime / 1.0e3 / this.allSeeds));
         }
+    }
+
+    @Override
+    public void close() {
+        this.tellSpeed();
 
         try {
             if (GLFW.glfwGetCurrentContext() != 0L) {

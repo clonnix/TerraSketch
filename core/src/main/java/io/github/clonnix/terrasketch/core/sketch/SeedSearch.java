@@ -39,6 +39,7 @@ public final class SeedSearch implements AutoCloseable {
     private final LongAdder triedInBulk = new LongAdder();
     private final int threads;
     private volatile boolean bulkRuns;
+    private volatile boolean bulkPrepares;
     /** When the graphics card was ready, because preparing it says nothing about its speed. */
     private volatile long bulkStart;
     private final AtomicBoolean stopped = new AtomicBoolean();
@@ -76,6 +77,7 @@ public final class SeedSearch implements AutoCloseable {
             return;
         }
 
+        this.bulkPrepares = true;
         Thread thread = new Thread(null, this::runBulk, "TerraSketch Graphics Search", BULK_STACK);
         thread.setDaemon(true);
         thread.start();
@@ -105,6 +107,7 @@ public final class SeedSearch implements AutoCloseable {
             // The search goes on without it.
             this.onError.accept(error);
         } finally {
+            this.bulkPrepares = false;
             this.bulkRuns = false;
         }
     }
@@ -288,9 +291,16 @@ public final class SeedSearch implements AutoCloseable {
         return this.tried.sum();
     }
 
-    /** Whether a {@link BulkScout} helps. It takes a moment until it is ready. */
-    public boolean hasBulk() {
-        return this.bulkRuns;
+    /** Whether a {@link BulkScout} helps. */
+    public BulkState bulkState() {
+        return this.bulkRuns ? BulkState.RUNS : this.bulkPrepares ? BulkState.PREPARES : BulkState.OFF;
+    }
+
+    public enum BulkState {
+        OFF,
+        /** It takes a moment until it is ready. */
+        PREPARES,
+        RUNS
     }
 
     /** How many seeds the {@link BulkScout} looks at. */
