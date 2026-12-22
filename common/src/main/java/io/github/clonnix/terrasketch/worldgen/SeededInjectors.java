@@ -2,6 +2,7 @@ package io.github.clonnix.terrasketch.worldgen;
 
 import com.mojang.datafixers.util.Either;
 import com.mojang.serialization.MapCodec;
+import io.github.clonnix.terrasketch.TerraSketch;
 import net.minecraft.core.Holder;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.biome.Biome;
@@ -31,6 +32,7 @@ final class SeededInjectors implements SeededBiomes {
     private final BiomeSource original;
     private final SeededBiomes base;
     private final BiomeSource copy;
+    private int rules;
     private final ThreadLocal<Source> current = new ThreadLocal<>();
     private final Map<DensityFunction, FollowingNoise> noises = new HashMap<>();
 
@@ -43,6 +45,7 @@ final class SeededInjectors implements SeededBiomes {
         original.getClass().getField("baseResolver").set(this.copy, resolver);
         this.copyRules();
         this.copyRegions();
+        TerraSketch.LOGGER.info("Following {} biome rules from Lithostitched with {} noises", this.rules, this.noises.size());
     }
 
     static boolean isNeeded(BiomeSource source) {
@@ -75,6 +78,7 @@ final class SeededInjectors implements SeededBiomes {
 
             for (Object rule : (List<?>) entry.getValue()) {
                 copies.add(this.copyRule(rule));
+                this.rules++;
             }
 
             rules.put(entry.getKey(), copies);

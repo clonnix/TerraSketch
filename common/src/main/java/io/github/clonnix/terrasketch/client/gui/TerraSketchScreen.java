@@ -232,7 +232,7 @@ public final class TerraSketchScreen extends Screen {
         this.searchWanted = false;
         GeneratorTerrain terrain = this.preview.terrain();
         // Learning what heights look like takes a moment, so the first worker does it instead of the game.
-        this.search = new SeedSearch(this.editor.sketch(), terrain.seaLevel(), Settings.cutoff() / 100.0,
+        this.search = new SeedSearch(this.editor.sketch().wishes(), terrain.seaLevel(), Settings.cutoff() / 100.0,
                 seed -> terrain.searchWorlds().open(seed),
                 Math.max(1, Runtime.getRuntime().availableProcessors() - 1), TerraSketchScreen::logError);
     }

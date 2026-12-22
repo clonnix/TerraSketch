@@ -40,7 +40,7 @@
   "terrasketch.map.draw": "Drag to draw",
   "terrasketch.search.running": "%s seeds, best %s%% of %s%%",
   "terrasketch.search.result": "%s%% alike, %s seeds",
-  "terrasketch.tool.structure": "Structure",
+  "terrasketch.tool.structure": "Building",
   "terrasketch.slider.cutoff": "Stop at: %s%%",
   "terrasketch.structure.title": "Choose a structure",
   "terrasketch.search.waiting": "Waiting for the world..."

@@ -36,7 +36,7 @@ final class ChoiceScreen extends Screen {
 
     static Component name(StrokeKind kind, String id) {
         if (kind != StrokeKind.STRUCTURE) {
-            return id == null ? Component.translatable("terrasketch.biome.any")
+            return id == null ? Component.translatable(kind == StrokeKind.BIOME ? "terrasketch.biome.title" : "terrasketch.biome.any")
                     : Component.translatable(Util.makeDescriptionId("biome", ResourceLocation.parse(id)));
         }
 

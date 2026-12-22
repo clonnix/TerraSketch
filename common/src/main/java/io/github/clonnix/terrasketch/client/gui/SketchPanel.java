@@ -133,6 +133,6 @@ final class SketchPanel {
         this.undo.active = this.editor.canUndo();
         this.delete.active = !this.editor.sketch().isEmpty();
         this.delete.setMessage(Component.translatable(this.editor.hasSelection() ? "terrasketch.button.delete" : "terrasketch.button.clear"));
-        this.search.active = !this.editor.sketch().isEmpty();
+        this.search.active = !this.editor.sketch().wishes().isEmpty();
     }
 }

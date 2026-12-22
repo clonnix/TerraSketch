@@ -41,7 +41,7 @@ Press **Draw** and pick a tool. Drag over the map to draw a line, or click for a
 | Width | How wide it is: the whole range, the water of a river, or the floor of a canyon |
 | Edge | How wide river banks and canyon walls are |
 | Lowest, Highest | The heights: lowest and highest peak, floor and rim of a canyon, or the bottom of water |
-| Biome, Structure | Every biome and structure of the game, your mods and your data packs |
+| Biome, Building | Every biome and structure of the game, your mods and your data packs |
 | Shift and scroll on a selected line | Makes the line wider or narrower at that place only |
 | Right-drag, right-click | Moves the map, flies there |
 | Delete, Ctrl+Z | Deletes the selected line, undoes the last change |
@@ -58,8 +58,8 @@ more you draw, the rarer that is. A drawing with many details may never reach it
 
 Every build starts the real game with each of these, opens the map, creates the world and compares the two:
 vanilla, Terralith, Tectonic, Lithosphere, JJThunder To The Max, Biomes O' Plenty and C2ME. It also does so with a
-dozen world generation mods at once, and with a changed world type, a customized world and a data pack. For most of them it also lets
-the search pick a seed, and checks that its heights, biomes and structures are really there.
+dozen world generation mods at once, and with a changed world type, a customized world and a data pack. For most of
+them it also lets the search pick a seed, and checks that its heights, biomes and structures are really there.
 
 Known limits:
 

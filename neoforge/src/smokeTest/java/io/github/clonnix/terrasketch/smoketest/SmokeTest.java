@@ -43,6 +43,7 @@ import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.UnaryOperator;
 
 /**
  * Presses the same buttons a player would, saves screenshots, creates the world, and compares the map with the blocks
@@ -212,6 +213,7 @@ public final class SmokeTest {
                 press(screen, "terrasketch.tool.structure");
                 drag(screen, x + 60, y, x + 60, y);
                 press(screen, "terrasketch.tool.biome");
+                chooseBiome(screen, "minecraft:forest");
                 drag(screen, x - 60, y, x - 60, y);
                 this.next(60);
             }
@@ -362,6 +364,23 @@ public final class SmokeTest {
         int close = 0;
 
         int map = 0;
+        SeedSearch.World own = this.searched.searchWorlds().open(SEED);
+        TerrainSampler preview = this.searched.openSampler();
+        int agree = 0;
+        java.util.Map<String, Integer> first = new java.util.TreeMap<>();
+        java.util.Map<String, Integer> second = new java.util.TreeMap<>();
+
+        for (int i = 0; i < 2500; i++) {
+            int x = (i % 50 - 25) * 97;
+            int z = (i / 50 - 25) * 101;
+            String a = own.biome(x, 100, z);
+            String b = preview.biome(x, 100, z);
+            agree += a.equals(b) ? 1 : 0;
+            first.merge(a.split(":")[0], 1, Integer::sum);
+            second.merge(b.split(":")[0], 1, Integer::sum);
+        }
+
+        LOGGER.info("SMOKE TEST: search and preview agree at {} of 2500 places, {} and {}", agree, first, second);
         int logged = 0;
         TerrainSampler sampler = GeneratorTerrain.of(level).openSampler();
 
@@ -462,6 +481,13 @@ public final class SmokeTest {
         if (chunks < 40) {
             throw new IllegalStateException("There are only " + chunks + " real chunks");
         }
+    }
+
+    private static void chooseBiome(Screen screen, String id) throws ReflectiveOperationException {
+        Object editor = read(screen, "editor");
+        var method = editor.getClass().getDeclaredMethod("changeShape", UnaryOperator.class);
+        method.setAccessible(true);
+        method.invoke(editor, (UnaryOperator<Stroke.Shape>) shape -> shape.withId(id));
     }
 
     private static void drag(Screen screen, double... points) {

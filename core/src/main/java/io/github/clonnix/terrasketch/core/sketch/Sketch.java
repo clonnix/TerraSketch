@@ -15,6 +15,11 @@ public record Sketch(List<Stroke> strokes) {
         return this.strokes.isEmpty();
     }
 
+    /** Without strokes that do not ask for anything, such as a biome that was not chosen yet. */
+    public Sketch wishes() {
+        return new Sketch(this.strokes.stream().filter(stroke -> stroke.kind().hasHeights() || stroke.shape().id() != null).toList());
+    }
+
     public Sketch with(Stroke stroke) {
         List<Stroke> next = new ArrayList<>(this.strokes);
         next.add(stroke);
