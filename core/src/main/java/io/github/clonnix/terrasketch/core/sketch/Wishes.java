@@ -205,6 +205,12 @@ final class Wishes {
             rating *= 0.3;
         }
 
+        if (kind == StrokeKind.RIVER && right && !this.hasBanks(world, x, z, dot.side, shape.width() * dot.point.widthFactor() / 2.0, shape)) {
+            // The sea is not a river.
+            right = false;
+            rating = 0.4;
+        }
+
         if (kind == StrokeKind.CANYON) {
             double walls = this.walls(world, x, z, height, dot.side, shape.width() * dot.point.widthFactor() / 2.0, shape);
             right &= walls >= 0.75;
@@ -285,6 +291,18 @@ final class Wishes {
 
         // Banks alone are worth nothing: that would make every meadow look like a river.
         return water * (0.65 + 0.35 * banks);
+    }
+
+    private boolean hasBanks(SeedSearch.World world, int x, int z, double[] side, double radius, Stroke.Shape shape) {
+        double reach = Math.max(radius, RIVER_TOLERANCE) * 2.0 + shape.edge();
+
+        for (int direction = -1; direction <= 1; direction += 2) {
+            if (world.height((int) (x + side[0] * reach * direction), (int) (z + side[1] * reach * direction)) < this.seaLevel - 1) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** Whether the ground rises enough on both sides of a canyon. */

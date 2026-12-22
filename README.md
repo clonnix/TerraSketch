@@ -20,12 +20,12 @@ Press **TerraSketch** on the main menu or on the create world screen.
 
 | Where | Control | Does |
 |---|---|---|
-| Map | Drag, scroll | Move and zoom |
-| Map | Click | Fly to that place |
-| 3D view | Drag | Look around |
-| 3D view | W A S D, Space, Shift | Fly |
-| Top buttons | Type, Customize, Data Packs | Change the world, with the game's own screens |
-| Top buttons | View | Show the map, the 3D view, or both |
+| Map | Right-drag, scroll | Move and zoom |
+| Map, with **Select** | Click on an empty place | Moves the eye of the 3D view there |
+| 3D | Drag | Look around |
+| Both | W A S D, Space, Shift | Fly |
+| Top | World type, Customize, Data packs | Change the world, with the game's own screens |
+| Top | Map, 3D | Choose what fills the screen |
 
 Real blocks reach as far as the render distance in your video settings, from 4 up to 12 chunks. Until they are ready,
 you see the simplified terrain.
@@ -34,19 +34,29 @@ you see the simplified terrain.
 
 ## Drawing
 
-Press **Draw** and pick a tool. Drag over the map to draw a line, or click for a single spot. Click on a line to select it.
+Pick a tool on the left and click on the map to place points. Lines connect them. A right-click ends the line, and you
+can also hold the button and draw. Click a point to change it, or drag it somewhere else.
 
 | Control | Does |
 |---|---|
-| Width | How wide it is: the whole range, the water of a river, or the floor of a canyon |
-| Edge | How wide river banks and canyon walls are |
-| Lowest, Highest | The heights: lowest and highest peak, floor and rim of a canyon, or the bottom of water |
-| Biome, Building | Every biome and structure of the game, your mods and your data packs |
-| Shift and scroll on a selected line | Makes the line wider or narrower at that place only |
-| Right-drag, right-click | Moves the map, flies there |
-| Delete, Ctrl+Z | Deletes the selected line, undoes the last change |
-| Stop at | How much alike a world has to be, from 50% to 100% |
-| Find a seed | Tries seeds until one is good enough, or until you stop it and take the best one so far |
+| Height | How high the ground is at this point, or the bottom of water. Also by dragging the point in the graph below the map |
+| Maybe, Close, Strict, Exact | How sure it has to be that this point is in the world, see below |
+| Height may be off by, Place may be off by | How much room for error the point has |
+| Width, banks, walls, depth, steepness | The shape of the whole line |
+| Biome, Structure | Every biome and structure of the game, your mods and your data packs |
+| Shift and scroll | Makes the line wider or narrower at the selected point only |
+| Delete, Ctrl+Z, Ctrl+Y | Deletes the selected point, undoes and redoes |
+| Stop searching at | How much alike a world has to be, from 50% to 100% |
+
+Every point has its own strictness:
+
+- **Maybe** is nice to have and hardly counts.
+- **Close** counts, but a world can still miss it.
+- **Strict** skips every world that misses it.
+- **Exact** does the same, with almost no room for error.
+
+Every strict point makes a matching world much rarer. When none has all of them, you get to see the closest one, and
+which points are off.
 
 The search also looks around in every world, so the drawing moves to the place where it fits best. That can be a few
 thousand blocks from the middle of the world, and the map takes you there.
@@ -91,3 +101,6 @@ Needs Java 21.
 ```
 
 The mod ends up in `build/mods`. To start the game with the mod, run `./gradlew :neoforge:runClient`.
+
+The screen uses the font Hanken Grotesk (SIL Open Font License) and icons from Lucide (ISC License). Their licenses are
+in the mod file.

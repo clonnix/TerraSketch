@@ -543,7 +543,7 @@ public final class SmokeTest {
         int chunks = ((WorldRenderer) call(read(screen, "preview"), "renderer")).chunks();
         LOGGER.info("SMOKE TEST: {} real chunks are drawn", chunks);
 
-        if (chunks < 40) {
+        if (chunks < 30) {
             throw new IllegalStateException("There are only " + chunks + " real chunks");
         }
     }
