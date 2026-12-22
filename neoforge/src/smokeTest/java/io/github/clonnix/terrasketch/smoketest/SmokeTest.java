@@ -368,10 +368,12 @@ public final class SmokeTest {
         TerrainSampler sampler = GeneratorTerrain.of(level).openSampler();
 
         for (int i = 0; i < 225; i++) {
-            int chunkX = (i % 15 - 7) * 23;
-            int chunkZ = (i / 15 - 7) * 19;
-            int x = chunkX << 4;
-            int z = chunkZ << 4;
+            // Nine places in each of 25 chunks, because the game also looks for structures all around every chunk.
+            int chunk = i / 9;
+            int chunkX = (chunk % 5 - 2) * 67;
+            int chunkZ = (chunk / 5 - 2) * 61;
+            int x = (chunkX << 4) + i % 3 * 4;
+            int z = (chunkZ << 4) + i / 3 % 3 * 4;
             var biome = level.getChunk(chunkX, chunkZ, ChunkStatus.BIOMES).getNoiseBiome(x >> 2, 100 >> 2, z >> 2);
             String expected = biome.unwrapKey().orElseThrow().location().toString();
             map += sampler.biome(x, 100, z).equals(expected) ? 1 : 0;
