@@ -31,6 +31,11 @@ final class PointReading implements DensityFunction.Visitor {
         return function.mapAll(new PointReading(terrain));
     }
 
+    /** For formulas that the game reads directly, without paying attention to any marks. */
+    static DensityFunction withoutMarks(DensityFunction function) {
+        return function.mapAll(part -> part instanceof DensityFunctions.MarkerOrMarked marker ? marker.wrapped() : part);
+    }
+
     /** Without cells, which is faster for places that are far apart. */
     static DensityFunction prepareRough(DensityFunction function) {
         return function.mapAll(new PointReading(null));

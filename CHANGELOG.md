@@ -6,6 +6,6 @@
 - 3D view with real chunks close by, including trees, water and structures, and simplified terrain far away
 - World types, customized worlds and data packs can be changed without leaving the map
 - Try seeds and use the one you like for a new world
-- Draw mountains, hills, land, sea, rivers, canyons and biomes, with your own widths and heights
-- Search for a seed that looks like the drawing
+- Draw mountains, hills, land, sea, rivers, canyons, biomes and structures, with your own widths and heights
+- Search for a seed that is like the drawing, until it is as good as you want
 - Preview worlds that were left behind by a crash are deleted when the game starts

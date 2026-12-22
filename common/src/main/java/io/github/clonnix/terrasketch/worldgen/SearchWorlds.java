@@ -167,7 +167,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
 
         private BiomeSource biomeSource() {
             if (this.biomeSource == null) {
-                this.biomeSource = SearchWorlds.this.biomes.of(this.seed);
+                this.biomeSource = SearchWorlds.this.biomes.of(this.seed, this.wiring);
             }
 
             return this.biomeSource;
