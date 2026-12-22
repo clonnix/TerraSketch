@@ -16,9 +16,12 @@ public final class Settings {
     private static final int USUAL_CUTOFF = 80;
     private static final String GRAPHICS = "graphics_card_percent";
     private static final int USUAL_GRAPHICS = 100;
+    /** Only in the file while the graphics card is searching, so it is still there after a crash. */
+    private static final String SEARCHING = "graphics_card_is_searching";
 
     private static int cutoff = USUAL_CUTOFF;
     private static volatile int graphics = USUAL_GRAPHICS;
+    private static boolean searching;
 
     static {
         load();
@@ -45,6 +48,12 @@ public final class Settings {
         graphics = percent;
     }
 
+    /** Some drivers crash when they have to calculate. The next start then leaves the graphics card alone. */
+    public static synchronized void setSearching(boolean value) {
+        searching = value;
+        save();
+    }
+
     private static Path file() {
         return Minecraft.getInstance().gameDirectory.toPath().resolve("config").resolve(TerraSketch.MOD_ID + ".properties");
     }
@@ -56,13 +65,18 @@ public final class Settings {
                 properties.load(reader);
                 cutoff = Math.clamp(Integer.parseInt(properties.getProperty(CUTOFF, "" + USUAL_CUTOFF).strip()), 1, 100);
                 graphics = Math.clamp(Integer.parseInt(properties.getProperty(GRAPHICS, "" + USUAL_GRAPHICS).strip()), 0, 100);
+
+                if (Boolean.parseBoolean(properties.getProperty(SEARCHING))) {
+                    graphics = 0;
+                    TerraSketch.LOGGER.warn("The game stopped while the graphics card was searching, so it is turned off for searching. The slider turns it on again");
+                }
             } catch (IOException | IllegalArgumentException error) {
                 TerraSketch.LOGGER.warn("Could not read the settings", error);
             }
         }
     }
 
-    public static void save() {
+    public static synchronized void save() {
         try {
             Files.createDirectories(file().getParent());
 
@@ -70,6 +84,11 @@ public final class Settings {
                 Properties properties = new Properties();
                 properties.setProperty(CUTOFF, Integer.toString(cutoff));
                 properties.setProperty(GRAPHICS, Integer.toString(graphics));
+
+                if (searching) {
+                    properties.setProperty(SEARCHING, "true");
+                }
+
                 properties.store(writer, "TerraSketch. The cutoff is from 1 to 100, and 100 only stops at a perfect match. The graphics card is not used at 0.");
             }
         } catch (IOException error) {

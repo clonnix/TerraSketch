@@ -3,7 +3,14 @@ package io.github.clonnix.terrasketch.core.fast;
 import io.github.clonnix.terrasketch.core.sketch.RoughLayout;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 
-/** A terrain generator that runs outside of the game. It has the same numbers, but is a lot faster. */
+import java.lang.ref.Reference;
+
+/**
+ * A terrain generator that runs outside of the game. It has the same numbers, but is a lot faster.
+ *
+ * <p>Everything native is freed once Java does not need the object anymore. That can already be while its last method
+ * runs, so all of them keep it alive until they are done.
+ */
 public final class FastGenerator {
     private final long pointer;
 
@@ -30,7 +37,11 @@ public final class FastGenerator {
 
     /** How many blocks its quick estimates are off for most places, or -1 when it does not use any. */
     public int estimateError() {
-        return Native.estimateError(this.pointer);
+        try {
+            return Native.estimateError(this.pointer);
+        } finally {
+            Reference.reachabilityFence(this);
+        }
     }
 
     /**
@@ -44,6 +55,8 @@ public final class FastGenerator {
             return new Shaders(Integer.parseInt(parts[0]), parts[1], parts[2]);
         } catch (IllegalStateException error) {
             throw new UnsupportedOperationException(error.getMessage());
+        } finally {
+            Reference.reachabilityFence(this);
         }
     }
 
@@ -76,7 +89,11 @@ public final class FastGenerator {
     }
 
     public boolean hasClimate() {
-        return Native.hasClimate(this.pointer);
+        try {
+            return Native.hasClimate(this.pointer);
+        } finally {
+            Reference.reachabilityFence(this);
+        }
     }
 
     public World openWorld() {
@@ -98,6 +115,7 @@ public final class FastGenerator {
         private World(FastGenerator generator) {
             this.generator = generator;
             long opened = Native.openWorld(generator.pointer);
+            Reference.reachabilityFence(generator);
             this.pointer = opened;
             Native.CLEANER.register(this, () -> Native.closeWorld(opened));
         }
@@ -105,13 +123,21 @@ public final class FastGenerator {
         /** The highest solid block. */
         public int height(long seed, int x, int z) {
             this.open(seed);
-            return Native.height(this.pointer, x, z);
+            try {
+                return Native.height(this.pointer, x, z);
+            } finally {
+                Reference.reachabilityFence(this);
+            }
         }
 
         /** About how high it is, which is a lot faster. Only for generators that have estimates. */
         public int estimate(long seed, int x, int z) {
             this.open(seed);
-            return Native.estimate(this.pointer, x, z);
+            try {
+                return Native.estimate(this.pointer, x, z);
+            } finally {
+                Reference.reachabilityFence(this);
+            }
         }
 
         /**
@@ -121,14 +147,22 @@ public final class FastGenerator {
          */
         public void climate(long seed, int x, int y, int z, float[] values) {
             this.open(seed);
-            Native.climate(this.pointer, x, y, z, values);
+            try {
+                Native.climate(this.pointer, x, y, z, values);
+            } finally {
+                Reference.reachabilityFence(this);
+            }
         }
 
         private void open(long seed) {
             if (!this.isOpen || this.seed != seed) {
                 this.isOpen = true;
                 this.seed = seed;
-                Native.setSeed(this.pointer, seed);
+                try {
+                    Native.setSeed(this.pointer, seed);
+                } finally {
+                    Reference.reachabilityFence(this);
+                }
             }
         }
     }
@@ -144,6 +178,7 @@ public final class FastGenerator {
         private Scout(FastGenerator generator, RoughLayout layout) {
             this.generator = generator;
             long opened = Native.openScout(generator.pointer, layout.grid(), layout.wholes(), layout.parts());
+            Reference.reachabilityFence(generator);
             this.pointer = opened;
             Native.CLEANER.register(this, () -> Native.closeScout(opened));
         }
@@ -151,7 +186,13 @@ public final class FastGenerator {
         @Override
         public int look(long random, double needed, boolean lenient, SeedSearch.Match[] matches) {
             int count = Math.min(COUNT, matches.length);
-            int promising = Native.look(this.pointer, random, count, (float) needed, lenient, this.found);
+            int promising;
+
+            try {
+                promising = Native.look(this.pointer, random, count, (float) needed, lenient, this.found);
+            } finally {
+                Reference.reachabilityFence(this);
+            }
 
             for (int i = 0; i < promising; i++) {
                 matches[i] = this.match(i, !lenient);
@@ -162,7 +203,11 @@ public final class FastGenerator {
 
         @Override
         public SeedSearch.Match settle(SeedSearch.Match rough) {
-            Native.settle(this.pointer, rough.seed(), rough.moveX(), rough.moveZ(), this.found);
+            try {
+                Native.settle(this.pointer, rough.seed(), rough.moveX(), rough.moveZ(), this.found);
+            } finally {
+                Reference.reachabilityFence(this);
+            }
             return this.match(0, rough.complete());
         }
 
@@ -173,12 +218,20 @@ public final class FastGenerator {
 
         /** How much a world is like the drawing at the place of the match, according to estimates. */
         public float score(SeedSearch.Match match) {
-            return Native.score(this.pointer, match.seed(), match.moveX(), match.moveZ());
+            try {
+                return Native.score(this.pointer, match.seed(), match.moveX(), match.moveZ());
+            } finally {
+                Reference.reachabilityFence(this);
+            }
         }
 
         /** The drawing, as the shaders need it. */
         public int[] words() {
-            return Native.sketchWords(this.pointer);
+            try {
+                return Native.sketchWords(this.pointer);
+            } finally {
+                Reference.reachabilityFence(this);
+            }
         }
 
         @Override

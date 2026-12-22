@@ -47,6 +47,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         LOCK.lock();
 
         try {
+            Settings.setSearching(true);
             GLFW.glfwMakeContextCurrent(window);
             GL.createCapabilities();
             String name = GL43C.glGetString(GL43C.GL_RENDERER);
@@ -216,6 +217,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
                 GL.setCapabilities(null);
                 GLFW.glfwMakeContextCurrent(0L);
             }
+            Settings.setSearching(false);
         } finally {
             LOCK.unlock();
         }

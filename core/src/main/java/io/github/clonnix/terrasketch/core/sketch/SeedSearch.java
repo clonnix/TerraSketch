@@ -212,21 +212,27 @@ public final class SeedSearch implements AutoCloseable {
             }
         }
 
-        if (score > record && this.needsStructures) {
-            score = this.wishes.score(world, moveX, moveZ, record, true, true);
+        Match match = this.judge(world, rough.seed, moveX, moveZ, score, false);
+
+        // Making sure that structures are there takes very long, so only for worlds that would be the new best one.
+        if (this.needsStructures && !this.stopped.get() && match.isBetterThan(this.best.get())) {
+            score = this.wishes.score(world, moveX, moveZ, 0.0, true, true);
+            match = this.judge(world, rough.seed, moveX, moveZ, score, true);
         }
 
-        if (this.stopped.get() || score <= record) {
+        if (this.stopped.get() || !match.isBetterThan(this.best.get())) {
             return;
         }
 
-        boolean complete = this.wishes.score(world, moveX, moveZ, 0.0, this.needsStructures, false) != Wishes.RULED_OUT;
-        Match match = new Match(rough.seed, moveX, moveZ, score, complete);
-        Match winner = this.best.accumulateAndGet(match, (a, b) -> a == null || b.isBetterThan(a) ? b : a);
+        Match winner = this.best.accumulateAndGet(match, (a, b) -> b.isBetterThan(a) ? b : a);
 
         if (winner.complete && winner.score >= this.cutoff - 1.0e-9) {
             this.stopped.set(true);
         }
+    }
+
+    private Match judge(World world, long seed, int moveX, int moveZ, double score, boolean confirmed) {
+        return new Match(seed, moveX, moveZ, score, this.wishes.score(world, moveX, moveZ, 0.0, confirmed, false) != Wishes.RULED_OUT);
     }
 
     /** The best world so far, or null before the first one is done. */
@@ -329,7 +335,7 @@ public final class SeedSearch implements AutoCloseable {
      */
     public record Match(long seed, int moveX, int moveZ, double score, boolean complete) {
         private boolean isBetterThan(Match other) {
-            return this.complete == other.complete ? this.score > other.score : this.complete;
+            return other == null || (this.complete == other.complete ? this.score > other.score : this.complete);
         }
     }
 
