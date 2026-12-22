@@ -21,6 +21,8 @@ const CELL_STEPS: usize = 512;
 /// threads most of it would wait.
 const THREADS: usize = 128;
 const SHUFFLE_THREADS: usize = 64;
+/// How many different scores of the sieve are counted.
+const SIEVE_SCORES: usize = 1024;
 /// Noise that is read again this far away, as a part of the cells of its smallest octave, follows from the slope.
 const NEAR: f32 = 0.25;
 /// How many of the next probes can fill up the threads that have nothing to do for the current one.
@@ -157,11 +159,12 @@ float rarity(float value, bool wide) {
 }
 ";
 
-const CHOSEN: &str = "// Which seeds are left, if there was a sieve.
-layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint chosen[]; };
+const CHOSEN: &str = "// Which seeds are left if there was a sieve, with the score that they had there.
+layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
 layout(location = 10) uniform uint most_chosen;
 uint seed_count() { return most_chosen == 0u ? count : min(kept, most_chosen); }
-uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot]; }
+uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot] & 65535u; }
+uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot] >> 16; }
 ";
 
 /// Only for formulas that have noise at other heights than 0.
@@ -234,12 +237,11 @@ fn sieve(generator: &Generator) -> Result<Sieve, String> {
 layout(local_size_x = {THREADS}) in;
 struct Probe {{ ivec4 what; vec4 part; }};
 layout(std430, binding = 1) readonly buffer Tables {{ uint shuffled[]; }};
-layout(std430, binding = 3) buffer Results {{ uint found; uint passed; uint sifted; }};
-layout(std430, binding = 5) buffer Chosen {{ uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint chosen[]; }};
+layout(std430, binding = 5) buffer Chosen {{ uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[{SIEVE_SCORES}]; uint chosen[]; }};
 layout(std430, binding = 6) readonly buffer Probes {{ Probe probes[]; }};
 layout(location = 0) uniform uint count;
 layout(location = 1) uniform int probe_count;
-layout(location = 2) uniform float needed;
+layout(location = 2) uniform uint needed;
 // The columns and rows of the lattice.
 layout(location = 3) uniform ivec2 size;
 layout(location = 4) uniform ivec2 origin;
@@ -281,13 +283,15 @@ void main() {{
     barrier();
     if (thread >= {moves}u) return;
     for (uint i = thread + {moves}u; i < {THREADS}u; i += {moves}u) score += parts[i];
-    atomicMax(best, uint(clamp(score, 0.0, 1.0) * 1048575.0));
+    atomicMax(best, uint(clamp(score, 0.0, 1.0) * 65535.0));
     barrier();
-    if (thread == 0u && float(best) > needed * 1048575.0) {{
-        atomicAdd(sifted, 1u);
+    if (thread == 0u) {{
+        // How many seeds have which score tells what the next ones need.
+        atomicAdd(counts[best * {SIEVE_SCORES}u >> 16], 1u);
+        if (best < needed) return;
         uint slot = atomicAdd(kept, 1u);
         if (slot >= most) return;
-        chosen[slot] = seed;
+        chosen[slot] = seed | best << 16;
         atomicMax(shuffles[0], ((slot + 1u) * octaves + {SHUFFLE_THREADS}u - 1u) / {SHUFFLE_THREADS}u);
         atomicMax(looks[0], slot + 1u);
     }}
@@ -813,7 +817,7 @@ void main() {{
     barrier();
     if (thread == 0u) {{
         uint slot = atomicAdd(found, 1u);
-        if (slot < most_results) results[slot] = uvec4(seed_at(seed), best & 255u, best >> 8, 0u);
+        if (slot < most_results) results[slot] = uvec4(seed_at(seed), best & 255u, best >> 8, score_at(seed));
     }}
 }}
 ", numbers.len(), cells / 2, generator.sea_level, cells / 2);

@@ -246,7 +246,7 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_score
     })
 }
 
-/// How many octaves there are, how many numbers each has, the two programs for the graphics card, and the numbers for each, with a line of dashes in between.
+/// Everything for the graphics card: how many octaves there are, how many numbers each has, the two programs for the graphics card, and the numbers for each, with a line of dashes in between.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_shaders(mut env: JNIEnv, _: JClass, scout: jlong) -> jstring {
     guard(&mut env, |env| {
@@ -255,7 +255,9 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_shade
         let list = |words: &mut dyn Iterator<Item = u32>| words.map(|word| (word as i32).to_string()).collect::<Vec<_>>().join(" ");
         let all = [shaders.octaves.to_string(), shaders.table.to_string(), shaders.shuffle, shaders.look, list(&mut shaders.names.iter().copied()),
             list(&mut shaders.numbers.iter().map(|number| number.to_bits()))].join("\n----\n");
-        env.new_string(all).map(|string| Pointer(string.into_raw())).map_err(text)
+        let sieve = shaders.sieve.map(|sieve| [String::new(), sieve.octaves.to_string(), sieve.table.to_string(), sieve.shuffle, sieve.sift,
+            list(&mut sieve.names.iter().copied()), list(&mut sieve.numbers.iter().map(|number| number.to_bits()))].join("\n----\n"));
+        env.new_string(all + &sieve.unwrap_or_default()).map(|string| Pointer(string.into_raw())).map_err(text)
     }).0
 }
 
@@ -265,6 +267,22 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_sketc
     guard(&mut env, |env| {
         let open: &mut OpenScout = unsafe { borrow(scout) };
         let words: Vec<jint> = open.sketch.words().iter().map(|&word| word as jint).collect();
+        let array = env.new_int_array(words.len() as jint).map_err(text)?;
+        env.set_int_array_region(&array, 0, &words).map_err(text)?;
+        Ok(Pointer(array.into_raw()))
+    }).0
+}
+
+/// The drawing for the sieve: the columns and rows of the lattice, the block of its first cell, how far the cells are apart, and
+/// the probes. Empty when there cannot be a sieve.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_sieveWords(mut env: JNIEnv, _: JClass, scout: jlong) -> jintArray {
+    guard(&mut env, |env| {
+        let open: &mut OpenScout = unsafe { borrow(scout) };
+        let words: Vec<jint> = open.sketch.sieve().map_or(Vec::new(), |lattice| {
+            let layout = [lattice.columns, lattice.rows, lattice.origin_x, lattice.origin_z, lattice.step];
+            layout.into_iter().chain(lattice.probes.iter().map(|&word| word as jint)).collect()
+        });
         let array = env.new_int_array(words.len() as jint).map_err(text)?;
         env.set_int_array_region(&array, 0, &words).map_err(text)?;
         Ok(Pointer(array.into_raw()))

@@ -65,13 +65,29 @@ public final class FastGenerator {
      * @param look    slides the drawing over the estimated heights of every seed
      * @param names   the numbers that the first one reads
      * @param numbers the numbers that the second one reads
+     * @param sieve   sorts out most seeds before that, or null when it cannot
      */
-    public record Shaders(int octaves, int table, String shuffle, String look, int[] names, int[] numbers) {
+    public record Shaders(int octaves, int table, String shuffle, String look, int[] names, int[] numbers, Sieve sieve) {
         public static final int PROBE_BYTES = 12 * 4;
         /** How far the drawing can move to each side, in steps of the grid. */
         public static final int RANGE = 14;
         /** Only every second step is tried. */
         public static final int ACROSS = RANGE + 1;
+
+        /** The memory for the tables of one seed. */
+        public long seedBytes() {
+            return (long) this.octaves * this.table * Integer.BYTES;
+        }
+    }
+
+    /**
+     * The same for a much rougher look, with fewer octaves.
+     *
+     * @param layout the columns and rows of its lattice, the block where it starts, and how far its cells are apart
+     * @param probes the drawing
+     */
+    public record Sieve(int octaves, int table, String shuffle, String sift, int[] names, int[] numbers, int[] layout, int[] probes) {
+        public static final int PROBE_BYTES = 8 * 4;
 
         /** The memory for the tables of one seed. */
         public long seedBytes() {
@@ -234,7 +250,15 @@ public final class FastGenerator {
         public Shaders shaders() {
             try {
                 String[] parts = Native.shaders(this.pointer).split("\n----\n");
-                return new Shaders(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), parts[2], parts[3], numbers(parts[4]), numbers(parts[5]));
+                Sieve sieve = null;
+
+                if (parts.length > 6) {
+                    int[] words = Native.sieveWords(this.pointer);
+                    sieve = new Sieve(Integer.parseInt(parts[6]), Integer.parseInt(parts[7]), parts[8], parts[9], numbers(parts[10]), numbers(parts[11]),
+                            Arrays.copyOf(words, 5), Arrays.copyOfRange(words, 5, words.length));
+                }
+
+                return new Shaders(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), parts[2], parts[3], numbers(parts[4]), numbers(parts[5]), sieve);
             } catch (IllegalStateException error) {
                 throw new UnsupportedOperationException(error.getMessage());
             } finally {

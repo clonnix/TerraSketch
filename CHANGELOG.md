@@ -15,6 +15,7 @@
 - The graphics card no longer waits for single heights, which makes large drawings a lot faster
 - Large drawings without strict points start with a coarse look, which sorts out most seeds a lot faster
 - The graphics card looks at about twice as many seeds, because more of them fit in its fast memory, and slopes follow from one reading of a noise instead of three
+- A sieve sorts out most seeds with a few very rough heights before the graphics card really looks at them. It learns how strict it can be for each drawing and terrain
 - Caves are only calculated for worlds that would be the new best one, so twice as many worlds get compared exactly
 - The game keeps running while slow terrain mods such as Sprez's Realistic Terrain Generator answer questions
 - Heights above flooded caves at the coast are right more often
