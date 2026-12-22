@@ -30,7 +30,7 @@ final class ChoiceScreen extends Screen {
         super(Component.translatable(kind == StrokeKind.STRUCTURE ? "terrasketch.structure.title" : "terrasketch.biome.title"));
         this.kind = kind;
         this.parent = parent;
-        this.choices = biomes;
+        this.choices = choices;
         this.onChosen = onChosen;
     }
 
