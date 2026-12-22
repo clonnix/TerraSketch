@@ -155,6 +155,7 @@ public final class TerraSketchScreen extends Screen {
                 SeedSearch.Match best = this.search.best();
                 long seeds = this.search.triedSeeds();
                 this.ui.showProgress(new TerraSketchUi.Progress(seeds, Math.round(seeds / Math.max(0.1, this.search.seconds())),
+                        this.search.hasBulk() ? Math.round(this.search.bulkPerSecond()) : -1L,
                         best == null ? -1 : TerraSketchUi.percent(best.score()), best != null && best.complete()));
             }
         }

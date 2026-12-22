@@ -36,6 +36,11 @@ public final class SeedSearch implements AutoCloseable {
 
     private final AtomicReference<Match> best = new AtomicReference<>();
     private final LongAdder tried = new LongAdder();
+    private final LongAdder triedInBulk = new LongAdder();
+    private final int threads;
+    private volatile boolean bulkRuns;
+    /** When the graphics card was ready, because preparing it says nothing about its speed. */
+    private volatile long bulkStart;
     private final AtomicBoolean stopped = new AtomicBoolean();
     private final RoughScores strictScores = new RoughScores();
     private final RoughScores lenientScores = new RoughScores();
@@ -54,6 +59,7 @@ public final class SeedSearch implements AutoCloseable {
         this.wishes = new Wishes(sketch, seaLevel);
         this.roughLook = new RoughLook(sketch, seaLevel);
         this.cutoff = cutoff;
+        this.threads = threads;
         this.onError = onError;
         this.needsStructures = sketch.strokes().stream().anyMatch(stroke -> stroke.kind() == StrokeKind.STRUCTURE);
 
@@ -84,16 +90,22 @@ public final class SeedSearch implements AutoCloseable {
                 return;
             }
 
+            this.bulkStart = System.nanoTime();
+            this.bulkRuns = true;
+
             for (int turn = 0; !this.stopped.get(); turn++) {
                 boolean lenient = this.wantsLenient() && turn % LENIENT == 0;
                 Finds finds = lenient ? this.lenientFinds : this.strictFinds;
                 List<Match> found = scout.look(random.nextLong(), finds.needed(), lenient);
                 finds.add(found);
                 this.tried.add(scout.lastSeeds());
+                this.triedInBulk.add(scout.lastSeeds());
             }
         } catch (Throwable error) {
             // The search goes on without it.
             this.onError.accept(error);
+        } finally {
+            this.bulkRuns = false;
         }
     }
 
@@ -132,12 +144,20 @@ public final class SeedSearch implements AutoCloseable {
     /** Lets a scout look at the seeds, and only compares the ones that it finds. */
     private void follow(Scout scout, SplittableRandom random) {
         Match[] found = new Match[scout.seedsPerLook()];
+        long lookingTime = 0L;
+        long findsTime = 0L;
+        long looked = 0L;
 
         while (!this.stopped.get()) {
-            Match find = this.takeFind();
+            // Only comparing is worth it when the graphics card looks at a lot more seeds than all threads could.
+            double ownSpeed = looked * 1.0e9 / Math.max(1L, lookingTime) * this.threads;
+            boolean mayTake = looked > 0L && (findsTime <= lookingTime || this.bulkPerSecond() > ownSpeed * 2.0);
+            Match find = mayTake ? this.takeFind() : null;
 
             if (find != null) {
+                long taken = System.nanoTime();
                 this.compare(scout.settle(find), 0.0, !find.complete);
+                findsTime += System.nanoTime() - taken;
                 continue;
             }
 
@@ -155,6 +175,8 @@ public final class SeedSearch implements AutoCloseable {
             }
 
             scores.balance(between - before, System.nanoTime() - between);
+            lookingTime += System.nanoTime() - before;
+            looked += found.length;
             this.tried.add(found.length);
         }
     }
@@ -264,6 +286,16 @@ public final class SeedSearch implements AutoCloseable {
 
     public long triedSeeds() {
         return this.tried.sum();
+    }
+
+    /** Whether a {@link BulkScout} helps. It takes a moment until it is ready. */
+    public boolean hasBulk() {
+        return this.bulkRuns;
+    }
+
+    /** How many seeds the {@link BulkScout} looks at. */
+    public double bulkPerSecond() {
+        return this.bulkRuns ? this.triedInBulk.sum() * 1.0e9 / Math.max(1L, System.nanoTime() - this.bulkStart) : 0.0;
     }
 
     public double seconds() {

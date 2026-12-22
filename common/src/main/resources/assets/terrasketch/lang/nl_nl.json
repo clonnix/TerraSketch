@@ -89,6 +89,8 @@
   "terrasketch.search.best": "Beste tot nu toe: %s%%",
   "terrasketch.search.closest": "Dichtstbij: %s%%, mist een streng punt",
   "terrasketch.search.speed": "%s seeds, %s per seconde",
+  "terrasketch.search.graphics": "De videokaart doet er daarvan %s",
+  "terrasketch.search.processor": "Alleen de processor zoekt",
   "terrasketch.result.match": "%s%% gelijk",
   "terrasketch.result.closest": "Dichtstbij: %s%%",
   "terrasketch.result.seeds": "Beste van %s seeds",

@@ -89,6 +89,8 @@
   "terrasketch.search.best": "Best so far: %s%%",
   "terrasketch.search.closest": "Closest: %s%%, misses a strict point",
   "terrasketch.search.speed": "%s seeds, %s per second",
+  "terrasketch.search.graphics": "The graphics card does %s of those",
+  "terrasketch.search.processor": "Only the processor is searching",
   "terrasketch.result.match": "%s%% match",
   "terrasketch.result.closest": "Closest: %s%%",
   "terrasketch.result.seeds": "Best of %s seeds",

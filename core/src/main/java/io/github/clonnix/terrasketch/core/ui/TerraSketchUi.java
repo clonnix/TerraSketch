@@ -537,7 +537,7 @@ public final class TerraSketchUi {
         double x = this.width - EDGE - SIDE;
         double sideHeight = this.height - EDGE * 2.0;
         painter.panel(x, EDGE, SIDE, sideHeight);
-        double footer = this.result != null ? 180.0 : this.isSearching() ? 222.0 : 172.0;
+        double footer = this.result != null ? 180.0 : this.isSearching() ? 242.0 : 172.0;
         double top = EDGE + 6.0;
         double bottom = EDGE + sideHeight - footer;
         this.scrollArea = new double[]{top, bottom};
@@ -952,9 +952,11 @@ public final class TerraSketchUi {
             if (this.progress != null) {
                 painter.text(Painter.fit(this.host.text("search.speed", this.number(this.progress.seeds), this.number(this.progress.perSecond)), 14.0, Weight.REGULAR, INNER),
                         x, y + 32.0, 14.0, Weight.REGULAR, Painter.MUTED);
+                String card = this.progress.cardPerSecond < 0 ? this.host.text("search.processor") : this.host.text("search.graphics", this.number(this.progress.cardPerSecond));
+                painter.text(Painter.fit(card, 14.0, Weight.REGULAR, INNER), x, y + 52.0, 14.0, Weight.REGULAR, Painter.MUTED);
             }
 
-            y += 50.0;
+            y += 70.0;
         }
 
         this.slider(painter, "cutoff", x, y, INNER, this.host.text("slider.cutoff"), this.host.cutoff() + "%", this.host.cutoff(), 50, 100, false, this.host::setCutoff);
@@ -1540,7 +1542,7 @@ public final class TerraSketchUi {
      * @param best     how much the best world is alike in percent, or -1 when there is none yet
      * @param complete whether it has all strict points
      */
-    public record Progress(long seeds, long perSecond, int best, boolean complete) {
+    public record Progress(long seeds, long perSecond, long cardPerSecond, int best, boolean complete) {
     }
 
     /** @param reports what was found for every stroke that asks for something */
