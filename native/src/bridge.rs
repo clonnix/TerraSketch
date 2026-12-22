@@ -22,7 +22,7 @@ struct OpenWorld {
 struct OpenScout {
     scout: Scout<'static>,
     sketch: Arc<Sketch>,
-    _generator: Arc<Generator>,
+    generator: Arc<Generator>,
 }
 
 /// Turns errors and bugs into Java exceptions, because the game must never crash.
@@ -185,7 +185,7 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_openS
 
         let sketch = Arc::new(sketch);
         let generator: Arc<Generator> = unsafe { borrow::<Arc<Generator>>(generator) }.clone();
-        Ok(give(OpenScout { scout: Scout::new(extend(&generator), extend(&sketch)), sketch, _generator: generator }))
+        Ok(give(OpenScout { scout: Scout::new(extend(&generator), extend(&sketch)), sketch, generator }))
     })
 }
 
@@ -225,17 +225,19 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_settl
 pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_score(mut env: JNIEnv, _: JClass, scout: jlong, seed: jlong, x: jint, z: jint) -> jfloat {
     guard(&mut env, |_| {
         let open: &mut OpenScout = unsafe { borrow(scout) };
-        Ok(open.scout.score_at(seed, x, z))
+        Ok(open.scout.score_on_grid(seed, x / open.sketch.step, z / open.sketch.step))
     })
 }
 
-/// How many octaves there are, and the two programs for the graphics card, with a line of dashes between them.
+/// How many octaves there are, the two programs for the graphics card, and the numbers for each, with a line of dashes in between.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_shaders(mut env: JNIEnv, _: JClass, generator: jlong) -> jstring {
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_shaders(mut env: JNIEnv, _: JClass, scout: jlong) -> jstring {
     guard(&mut env, |env| {
-        let generator: &mut Arc<Generator> = unsafe { borrow(generator) };
-        let shaders = crate::gpu::write(generator)?;
-        let all = format!("{}\n----\n{}\n----\n{}", shaders.octaves, shaders.shuffle, shaders.look);
+        let open: &mut OpenScout = unsafe { borrow(scout) };
+        let shaders = crate::gpu::write(&open.generator, &open.sketch)?;
+        let list = |words: &mut dyn Iterator<Item = u32>| words.map(|word| (word as i32).to_string()).collect::<Vec<_>>().join(" ");
+        let all = [shaders.octaves.to_string(), shaders.shuffle, shaders.look, list(&mut shaders.names.iter().copied()),
+            list(&mut shaders.numbers.iter().map(|number| number.to_bits()))].join("\n----\n");
         env.new_string(all).map(|string| Pointer(string.into_raw())).map_err(text)
     }).0
 }

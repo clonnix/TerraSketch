@@ -84,9 +84,8 @@ impl Sketch {
     /// The probes for the graphics card, twelve numbers for each.
     pub fn words(&self) -> Vec<u32> {
         self.probes.iter().flat_map(|probe| {
-            let [middle, left, right] = probe.places;
-            [probe.kind as i32, probe.height, probe.height_off, i32::from(probe.required), middle.0, middle.1, left.0, left.1, right.0, right.1,
-                probe.weight.to_bits() as i32, probe.depth.to_bits() as i32].map(|number| number as u32)
+            [probe.kind as i32, probe.height, probe.height_off, i32::from(probe.required), probe.middle, probe.left, probe.right, 0,
+                probe.weight.to_bits() as i32, probe.depth.to_bits() as i32, 0, 0].map(|number| number as u32)
         }).collect()
     }
 }
@@ -154,12 +153,13 @@ impl<'a> Scout<'a> {
         (found.2 > needed).then_some(Match { seed, move_x: found.0, move_z: found.1, score: found.2 })
     }
 
-    /// The score of the drawing at one place, with estimates.
-    pub fn score_at(&mut self, seed: i64, x: i32, z: i32) -> f32 {
+    /// The score of the drawing on the grid, after moving it by so many cells.
+    pub fn score_on_grid(&mut self, seed: i64, x: i32, z: i32) -> f32 {
         self.world.open(seed);
-        let mut best = (0, 0, -1.0);
-        self.score_places(&[(x, z)], &mut best);
-        best.2
+        self.heights.fill(UNKNOWN);
+        self.moves.clear();
+        self.moves.push((z * self.sketch.columns + x, 0.0));
+        self.best_of_moves(-1.0, true).map_or(0.0, |best| best.1)
     }
 
     /// Moves the drawing to where it fits best, from a place that the graphics card found.

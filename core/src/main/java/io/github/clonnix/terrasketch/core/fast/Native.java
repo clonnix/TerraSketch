@@ -88,7 +88,7 @@ final class Native {
 
     static native float score(long scout, long seed, int moveX, int moveZ);
 
-    static native String shaders(long generator);
+    static native String shaders(long scout);
 
     static native int[] sketchWords(long scout);
 

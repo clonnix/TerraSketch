@@ -4,6 +4,7 @@ import io.github.clonnix.terrasketch.core.sketch.RoughLayout;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 
 import java.lang.ref.Reference;
+import java.util.Arrays;
 
 /**
  * A terrain generator that runs outside of the game. It has the same numbers, but is a lot faster.
@@ -45,22 +46,6 @@ public final class FastGenerator {
     }
 
     /**
-     * The first look at a seed, written for graphics cards.
-     *
-     * @throws UnsupportedOperationException when the formulas cannot be used there
-     */
-    public Shaders shaders() {
-        try {
-            String[] parts = Native.shaders(this.pointer).split("\n----\n");
-            return new Shaders(Integer.parseInt(parts[0]), parts[1], parts[2]);
-        } catch (IllegalStateException error) {
-            throw new UnsupportedOperationException(error.getMessage());
-        } finally {
-            Reference.reachabilityFence(this);
-        }
-    }
-
-    /**
      * Makes random seeds.
      *
      * @param words gets the four numbers for each of them that the shaders need
@@ -77,8 +62,10 @@ public final class FastGenerator {
      * @param octaves how many shuffled tables every seed needs
      * @param shuffle makes the tables
      * @param look    slides the drawing over the estimated heights of every seed
+     * @param names   the numbers that the first one reads
+     * @param numbers the numbers that the second one reads
      */
-    public record Shaders(int octaves, String shuffle, String look) {
+    public record Shaders(int octaves, String shuffle, String look, int[] names, int[] numbers) {
         /** The size of one shuffled table. */
         public static final int TABLE_BYTES = 68 * 4;
         public static final int PROBE_BYTES = 12 * 4;
@@ -216,7 +203,27 @@ public final class FastGenerator {
             return new SeedSearch.Match(this.found[number * 3], (int) (move >> 32), (int) move, Float.intBitsToFloat((int) this.found[number * 3 + 2]), complete);
         }
 
-        /** How much a world is like the drawing at the place of the match, according to estimates. */
+        /**
+         * The same look, written for graphics cards.
+         *
+         * @throws UnsupportedOperationException when the formulas cannot be used there
+         */
+        public Shaders shaders() {
+            try {
+                String[] parts = Native.shaders(this.pointer).split("\n----\n");
+                return new Shaders(Integer.parseInt(parts[0]), parts[1], parts[2], numbers(parts[3]), numbers(parts[4]));
+            } catch (IllegalStateException error) {
+                throw new UnsupportedOperationException(error.getMessage());
+            } finally {
+                Reference.reachabilityFence(this);
+            }
+        }
+
+        private static int[] numbers(String text) {
+            return Arrays.stream(text.split(" ")).mapToInt(Integer::parseInt).toArray();
+        }
+
+        /** How much a world is like the drawing on the coarse grid, to compare it with what a graphics card says. */
         public float score(SeedSearch.Match match) {
             try {
                 return Native.score(this.pointer, match.seed(), match.moveX(), match.moveZ());

@@ -2,15 +2,18 @@
 
 use crate::program::{Id, Program, SplineValue, Spot, Step};
 use crate::random::Name;
-use crate::search::RANGE;
+use crate::search::{RANGE, Sketch};
 use crate::terrain::Generator;
 use std::fmt::Write;
 
 /// Numbers per octave: the shuffled table with four in one, and the offset.
 pub const OCTAVE_SIZE: usize = 68;
-/// Every graphics card offers 32 KiB of fast memory for a group of threads, and the list of moves needs some as well.
-/// Terrain with more octaves than fit reads them from normal memory, which is slower.
-const LARGEST_TABLES: usize = 29_100;
+/// Every graphics card offers this much fast memory for a group of threads.
+const FAST_MEMORY: usize = 32 * 1024;
+/// The largest grid whose heights are remembered. Drawings that need more calculate some heights several times.
+const MOST_CELLS: usize = 5120;
+/// Drawings with about as many cells share a program, because compiling one takes a while.
+const CELL_STEPS: usize = 512;
 const THREADS: usize = 64;
 
 /// The two programs: one shuffles all octaves of all seeds, the other looks at the seeds.
@@ -18,6 +21,10 @@ pub struct Shaders {
     pub shuffle: String,
     pub look: String,
     pub octaves: usize,
+    /// What both programs read, four numbers at a time. Written into the programs, some drivers would copy all of them
+    /// for every thread.
+    pub names: Vec<u32>,
+    pub numbers: Vec<f32>,
 }
 
 const RANDOM: &str = "
@@ -79,7 +86,10 @@ float bend(float at, float from, float to, float a, float b, float slope_a, floa
 // All octaves of both halves of a noise.
 float noise(int start, int count, vec3 p) {
     float sum = 0.0;
-    for (int i = start; i < start + count; i++) sum += LAYERS[i].y * perlin(i, p * LAYERS[i].x);
+    for (int i = start; i < start + count; i++) {
+        vec2 layer = numbers[i].xy;
+        sum += layer.y * perlin(i, p * layer.x);
+    }
     return sum;
 }
 float rarity(float value, bool wide) {
@@ -93,76 +103,67 @@ fn float(value: f32) -> String {
     if value.is_finite() { format!("{value:?}") } else if value > 0.0 { "1e30".into() } else { "-1e30".into() }
 }
 
-fn words(name: &Name) -> String {
-    let [a, b, c, d] = name.words();
-    format!("uvec4({a}u, {b}u, {c}u, {d}u)")
-}
-
-fn array(kind: &str, values: &[String]) -> String {
-    format!("{kind}[]({})", values.join(", "))
-}
-
-pub fn write(generator: &Generator) -> Result<Shaders, String> {
+pub fn write(generator: &Generator, sketch: &Sketch) -> Result<Shaders, String> {
     let program = &generator.glimpse;
-    let octaves = program.octaves;
 
     if !generator.can_estimate() {
         return Err("there are no estimates".into());
     }
 
-    Ok(Shaders { shuffle: shuffle(program), look: look(generator)?, octaves })
+    let (shuffle, names) = shuffle(program);
+    let (look, numbers) = look(generator, (sketch.columns * sketch.rows) as usize)?;
+    Ok(Shaders { shuffle, look, octaves: program.octaves, names, numbers })
 }
 
-fn shuffle(program: &Program) -> String {
-    let mut noises = Vec::new();
-    let mut names = Vec::new();
+fn shuffle(program: &Program) -> (String, Vec<u32>) {
+    let words = |name: &Name| name.words();
+    let mut names: Vec<[u32; 4]> = Vec::new();
 
     for noise in &program.noises {
         let octaves = noise.octave_names();
 
         for half in 0..2 {
             for octave in &octaves {
-                noises.push(format!("{}, {half}u", words(noise.name())));
-                names.push(words(octave));
+                names.extend([words(noise.name()), words(octave), [half, 0, 0, 0]]);
             }
         }
     }
 
-    let count = names.len();
-    let noises: (Vec<String>, Vec<String>) = noises.iter().map(|noise| noise.rsplit_once(", ").map(|(name, half)| (name.to_owned(), half.to_owned())).unwrap()).unzip();
-    format!("#version 430 core
+    let octaves = names.len() / 3;
+    let code = format!("#version 430 core
 layout(local_size_x = {THREADS}) in;
 layout(std430, binding = 0) readonly buffer Seeds {{ uvec4 seeds[]; }};
 layout(std430, binding = 1) writeonly buffer Tables {{ uint result[]; }};
+layout(std140, binding = 0) uniform Names {{ uvec4 names[{}]; }};
 layout(location = 0) uniform uint count;
-const uvec4 NOISES[{count}] = {};
-const uint HALVES[{count}] = {};
-const uvec4 NAMES[{count}] = {};
+shared uint table[{THREADS} * 64];
 {RANDOM}
 void main() {{
     uint work = gl_WorkGroupID.x * {THREADS}u + gl_LocalInvocationID.x;
-    uint seed = work / {count}u;
-    uint octave = work % {count}u;
+    uint seed = work / {octaves}u;
+    uint octave = work % {octaves}u;
     if (seed >= count) return;
-    state = NOISES[octave] ^ seeds[seed];
-    if (HALVES[octave] == 1u) {{ next(); next(); }}
+    state = names[octave * 3u] ^ seeds[seed];
+    if (names[octave * 3u + 2u].x == 1u) {{ next(); next(); }}
     uvec2 low = next();
     uvec2 high = next();
-    state = NAMES[octave] ^ uvec4(low, high);
+    state = names[octave * 3u + 1u] ^ uvec4(low, high);
     uint start = work * {OCTAVE_SIZE}u;
     for (uint i = 0u; i < 3u; i++) result[start + 64u + i] = floatBitsToUint(next_offset());
-    uint table[64];
-    for (uint i = 0u; i < 64u; i++) table[i] = i * 0x04040404u + 0x03020100u;
+    uint own = gl_LocalInvocationID.x * 64u;
+    for (uint i = 0u; i < 64u; i++) table[own + i] = i * 0x04040404u + 0x03020100u;
     for (uint i = 0u; i < 256u; i++) {{
         uint other = i + next_below(256u - i);
-        uint a = table[i >> 2] >> ((i & 3u) << 3) & 255u;
-        uint b = table[other >> 2] >> ((other & 3u) << 3) & 255u;
-        table[i >> 2] ^= (a ^ b) << ((i & 3u) << 3);
-        table[other >> 2] ^= (a ^ b) << ((other & 3u) << 3);
+        uint first = own + (i >> 2), second = own + (other >> 2);
+        uint a = table[first] >> ((i & 3u) << 3) & 255u;
+        uint b = table[second] >> ((other & 3u) << 3) & 255u;
+        table[first] ^= (a ^ b) << ((i & 3u) << 3);
+        table[second] ^= (a ^ b) << ((other & 3u) << 3);
     }}
-    for (uint i = 0u; i < 64u; i++) result[start + i] = table[i];
+    for (uint i = 0u; i < 64u; i++) result[start + i] = table[own + i];
 }}
-", array("uvec4", &noises.0), array("uint", &noises.1), array("uvec4", &names))
+", names.len());
+    (code, names.concat())
 }
 
 /// Everything that estimates need, as code.
@@ -177,12 +178,11 @@ impl Writer<'_> {
     }
 
     /// The frequency and the weight of every octave.
-    fn layers(&self) -> String {
-        let layers: Vec<String> = self.program.noises.iter().flat_map(|noise| {
-            let first = noise.layers().map(|(frequency, _, weight)| (frequency, weight));
-            first.chain(noise.layers().map(|(_, stretched, weight)| (stretched, weight)))
-        }).map(|(frequency, weight)| format!("vec2({}, {})", float(frequency), float(weight))).collect();
-        format!("const vec2 LAYERS[{}] = {};\n", layers.len(), array("vec2", &layers))
+    fn layers(&self) -> Vec<[f32; 4]> {
+        self.program.noises.iter().flat_map(|noise| {
+            let first = noise.layers().map(|(frequency, _, weight)| [frequency, weight, 0.0, 0.0]);
+            first.chain(noise.layers().map(|(_, stretched, weight)| [stretched, weight, 0.0, 0.0]))
+        }).collect()
     }
 
     fn place(&self, spot: Spot) -> &'static str {
@@ -190,24 +190,31 @@ impl Writer<'_> {
     }
 
     /// Has every spline within this one only once, because the compiler copies them to wherever they are used.
-    fn spline(&self, index: usize) -> String {
+    fn spline(&self, index: usize, numbers: &mut Vec<[f32; 4]>) -> String {
         let spline = &self.program.splines[index];
-        let count = spline.locations.len();
-        let numbers = |values: &[f32]| array("float", &values.iter().map(|&value| float(value)).collect::<Vec<_>>());
-        let mut code = format!("const float AT_{index}[{count}] = {};\nconst float SLOPES_{index}[{count}] = {};\n", numbers(&spline.locations), numbers(&spline.slopes));
-        let _ = write!(code, "float spline_{index}() {{\n    float at = v{}, a = 0.0, b = 0.0, value;\n    int i = -1;\n", spline.coordinate);
-        let _ = writeln!(code, "    while (i < {} && AT_{index}[i + 1] <= at) i++;", count - 1);
+        let (first, last) = (numbers.len(), spline.locations.len() - 1);
+        let mut code = format!("float spline_{index}() {{
+    float at = v{};
+    int i = -1;
+    while (i < {last} && numbers[{first} + i + 1].x <= at) i++;
+    int low = max(i, 0), high = min(i + 1, {last});
+    vec4 from = numbers[{first} + low], to = numbers[{first} + high];\n", spline.coordinate);
 
         for (k, &value) in spline.values.iter().enumerate() {
-            let _ = match value {
-                SplineValue::Constant(value) => writeln!(code, "    value = {};\n    if (i == {k}) a = value; else if (i == {k} - 1) b = value;", float(value)),
-                SplineValue::Spline(inner) => writeln!(code, "    if (i == {k} || i == {k} - 1) {{ value = spline_{inner}(); if (i == {k}) a = value; else b = value; }}"),
-            };
+            let mut constant = 0.0;
+
+            match value {
+                SplineValue::Constant(value) => constant = value,
+                SplineValue::Spline(inner) => {
+                    let _ = writeln!(code, "    if (low == {k} || high == {k}) {{ float value = spline_{inner}(); if (low == {k}) from.z = value; if (high == {k}) to.z = value; }}");
+                }
+            }
+
+            numbers.push([spline.locations[k], spline.slopes[k], constant, 0.0]);
         }
 
-        let _ = write!(code, "    if (i < 0) return b + SLOPES_{index}[0] * (at - AT_{index}[0]);
-    if (i == {last}) return a + SLOPES_{index}[{last}] * (at - AT_{index}[{last}]);
-    return bend(at, AT_{index}[i], AT_{index}[i + 1], a, b, SLOPES_{index}[i], SLOPES_{index}[i + 1]);\n}}\n", last = count - 1);
+        code += "    if (low == high || i < 0) return from.z + from.y * (at - from.x);
+    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);\n}\n";
         code
     }
 
@@ -255,16 +262,18 @@ impl Writer<'_> {
     }
 }
 
-fn look(generator: &Generator) -> Result<String, String> {
+fn look(generator: &Generator, cells: usize) -> Result<(String, Vec<f32>), String> {
     let program = &generator.glimpse;
     let writer = Writer { program, sea_level: generator.sea_level };
     let mut code = String::new();
+    // The octaves come first, so their own number is where they are.
+    let mut numbers = writer.layers();
 
     // Splines read their coordinates from here.
     let _ = writeln!(code, "vec3 here, column;\nfloat {};", (0..program.nodes.len()).map(|id| format!("v{id}")).collect::<Vec<_>>().join(", "));
 
     for index in 0..program.splines.len() {
-        code += &writer.spline(index);
+        code += &writer.spline(index, &mut numbers);
     }
 
     let _ = writeln!(code, "float depth(ivec2 place) {{\n    here = vec3(place.x, {}, place.y);\n    column = vec3(place.x & ~3, 0, place.y & ~3);", generator.sea_level);
@@ -276,13 +285,18 @@ fn look(generator: &Generator) -> Result<String, String> {
     let _ = writeln!(code, "    return v{};\n}}", generator.depth);
     let octaves = program.octaves;
     let steps = generator.steps.len();
-    let depths: Vec<String> = generator.steps.iter().map(|step| float(step.0)).collect();
-    let heights: Vec<String> = generator.steps.iter().map(|step| float(step.1)).collect();
+    let first_step = numbers.len();
+    numbers.extend(generator.steps.iter().map(|step| [step.0, step.1, 0.0, 0.0]));
     let across = RANGE + 1;
     let moves = across * across;
-    // Where the shuffled tables are read from while looking.
-    let (memory, load) = if octaves * (256 + 16) <= LARGEST_TABLES {
-        (format!("uint four(int octave, int index) {{ return tables[octave * 64 + index]; }}
+    let cells = cells.div_ceil(CELL_STEPS) * CELL_STEPS;
+    let remembered = if cells <= MOST_CELLS { cells } else { 1 };
+    let used = moves as usize * 16 + 8 + remembered * 4;
+    // Where the shuffled tables are read from while looking. Terrain with many octaves reads them from slower memory.
+    let (memory, load) = if octaves * (256 + 16) + used <= FAST_MEMORY {
+        (format!("shared uint tables[{octaves} * 64];
+shared vec3 offsets[{octaves}];
+uint four(int octave, int index) {{ return tables[octave * 64 + index]; }}
 vec3 offset(int octave) {{ return offsets[octave]; }}
 "), format!("    for (uint i = thread; i < {octaves}u * 64u; i += {THREADS}u) tables[i] = shuffled[start + (i >> 6) * {OCTAVE_SIZE}u + (i & 63u)];
     for (uint i = thread; i < {octaves}u; i += {THREADS}u) {{
@@ -298,10 +312,10 @@ vec3 offset(int octave) {{
 }}
 "), String::new())
     };
-    let layers = writer.layers();
-    Ok(format!("#version 430 core
+    let (known, remember) = if remembered == cells { ("heights[cell]", "heights[cell] = height;") } else { ("UNKNOWN", "") };
+    let look = format!("#version 430 core
 layout(local_size_x = {THREADS}) in;
-struct Probe {{ ivec4 what; ivec4 middle_left; ivec4 right_weight; }};
+struct Probe {{ ivec4 what; ivec4 cells; ivec4 weight_depth; }};
 layout(std430, binding = 1) readonly buffer Tables {{ uint shuffled[]; }};
 layout(std430, binding = 2) readonly buffer Probes {{ Probe probes[]; }};
 layout(std430, binding = 3) buffer Results {{ uint found; uint space[3]; uvec4 results[]; }};
@@ -311,32 +325,44 @@ layout(location = 2) uniform int step_size;
 layout(location = 3) uniform float needed;
 layout(location = 4) uniform bool lenient;
 layout(location = 5) uniform uint most_results;
-shared uint tables[{octaves} * 64];
-shared vec3 offsets[{octaves}];
+layout(std140, binding = 0) uniform Numbers {{ vec4 numbers[{}]; }};
+layout(location = 6) uniform ivec2 origin;
+layout(location = 7) uniform int columns;
+const int UNKNOWN = -1000000;
+// The ground at the cells of the grid, as far as something asked for it.
+shared int heights[{remembered}];
 shared int moves[2][{moves}];
 shared float scores[2][{moves}];
 shared uint left;
 shared uint best;
-const float DEPTHS[{steps}] = {};
-const float HEIGHTS[{steps}] = {};
 const int SEA = {};
 uint start;
 {memory}int entry(int octave, int index) {{
     index &= 255;
     return int(four(octave, index >> 2) >> ((index & 3) << 3) & 255u);
 }}
-{layers}{NOISE}
+{NOISE}
 {code}
-int ground(ivec2 place) {{
+int estimate(ivec2 place) {{
     float at = depth(place);
     int low = 0, high = {steps};
     while (low < high) {{
         int middle = (low + high) / 2;
-        if (DEPTHS[middle] <= at) low = middle + 1; else high = middle;
+        if (numbers[{first_step} + middle].x <= at) low = middle + 1; else high = middle;
     }}
-    if (low == 0) return int(HEIGHTS[0]);
-    if (low == {steps}) return int(HEIGHTS[{steps} - 1]);
-    return int(mix(HEIGHTS[low - 1], HEIGHTS[low], (at - DEPTHS[low - 1]) / (DEPTHS[low] - DEPTHS[low - 1])));
+    vec2 from = numbers[{first_step} + max(low - 1, 0)].xy;
+    if (low == 0 || low == {steps}) return int(from.y);
+    vec2 to = numbers[{first_step} + low].xy;
+    return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
+}}
+// While one probe is looked at, every thread asks for other cells.
+int ground(int cell) {{
+    int height = {known};
+    if (height == UNKNOWN) {{
+        height = estimate(origin + ivec2(cell % columns, cell / columns) * step_size);
+        {remember}
+    }}
+    return height;
 }}
 bool fits(int kind, int height, int wanted, int off) {{
     switch (kind) {{
@@ -358,6 +384,7 @@ void main() {{
     if (seed >= count) return;
     start = seed * {octaves}u * {OCTAVE_SIZE}u;
 {load}    for (int i = int(thread); i < {moves}; i += {THREADS}) {{ moves[0][i] = i; scores[0][i] = 0.0; }}
+    for (uint i = thread; i < {remembered}u; i += {THREADS}u) heights[i] = UNKNOWN;
     uint alive = {moves}u;
     float possible = 1.0;
     if (thread == 0u) {{ left = 0u; best = 0u; }}
@@ -366,7 +393,7 @@ void main() {{
     for (int p = 0; p < probe_count; p++) {{
         Probe probe = probes[p];
         int kind = probe.what.x;
-        float weight = intBitsToFloat(probe.right_weight.z);
+        float weight = intBitsToFloat(probe.weight_depth.x);
         possible -= weight;
         for (uint i = thread; i < alive; i += {THREADS}u) {{
             int number = moves[now][i];
@@ -374,18 +401,18 @@ void main() {{
             if (kind == 5) {{
                 score += weight;
             }} else {{
-                ivec2 move = (ivec2(number % {across}, number / {across}) * 2 - {RANGE}) * step_size;
+                int move = (number / {across} * 2 - {RANGE}) * columns + number % {across} * 2 - {RANGE};
                 int height = 0, sides = -100000;
                 bool good = true;
                 for (int side = 0; side < (kind == 3 || kind == 4 ? 3 : 1); side++) {{
-                    int here = ground(move + (side == 0 ? probe.middle_left.xy : side == 1 ? probe.middle_left.zw : probe.right_weight.xy));
+                    int here = ground(move + probe.cells[side]);
                     if (side > 0) {{ sides = max(sides, here); continue; }}
                     height = here;
                     good = probe.what.w == 0 || lenient || fits(kind, height, probe.what.y, probe.what.z);
                     if (!good) break;
                 }}
                 if (!good) continue;
-                score += weight * rate(kind, height, sides, probe.what.y, probe.what.z, intBitsToFloat(probe.right_weight.w));
+                score += weight * rate(kind, height, sides, probe.what.y, probe.what.z, intBitsToFloat(probe.weight_depth.y));
             }}
             if (score + possible > needed) {{
                 uint slot = atomicAdd(left, 1u);
@@ -409,5 +436,6 @@ void main() {{
         if (slot < most_results) results[slot] = uvec4(seed, best & 255u, best >> 8, 0u);
     }}
 }}
-", array("float", &depths), array("float", &heights), generator.sea_level))
+", numbers.len(), generator.sea_level);
+    Ok((look, numbers.concat()))
 }

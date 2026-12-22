@@ -18,3 +18,26 @@ pub fn drawing(strict: usize) -> Sketch {
 
     Sketch { origin_x: -4000, origin_z: -4000, columns, rows: 2 * RANGE + 12, step: 208, probes }
 }
+
+/// Five long lines with many points, like a drawing of a whole island.
+#[allow(dead_code)]
+pub fn large() -> Sketch {
+    let mut sketch = drawing(0);
+    sketch.probes.clear();
+    let cell = |x: i32, z: i32| (z + RANGE) * sketch.columns + x + RANGE;
+    let place = |x: i32, z: i32| (sketch.origin_x + (x + RANGE) * sketch.step, sketch.origin_z + (z + RANGE) * sketch.step);
+
+    for line in 0..5 {
+        for i in 0..18 {
+            let (x, z) = (1 + i * 13 / 17, 1 + (line * 2 + i * (line - 2) / 9).clamp(0, 8));
+            let river = line == 2;
+            let height = if river { 56 } else { 180 };
+            sketch.probes.push(Probe {
+                kind: if river { Kind::River } else { Kind::Mountains }, middle: cell(x, z), left: cell(x, z - 1), right: cell(x, z + 1),
+                places: [place(x, z), place(x, z - 1), place(x, z + 1)], height, height_off: 55, depth: 0.0, required: false, weight: 1.0 / 90.0,
+            });
+        }
+    }
+
+    sketch
+}
