@@ -14,6 +14,7 @@ use std::sync::Arc;
 /// Both keep what they refer to alive. The order matters: the first field is dropped first.
 struct OpenWorld {
     world: World<'static>,
+    surface: World<'static>,
     glimpse: World<'static>,
     climate: World<'static>,
     generator: Arc<Generator>,
@@ -89,7 +90,7 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_close
 pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_openWorld(mut env: JNIEnv, _: JClass, generator: jlong) -> jlong {
     guard(&mut env, |_| {
         let generator: Arc<Generator> = unsafe { borrow::<Arc<Generator>>(generator) }.clone();
-        Ok(give(OpenWorld { world: World::new(&extend(&generator).program), glimpse: World::new(&extend(&generator).glimpse), climate: World::new(&extend(&generator).climate), generator }))
+        Ok(give(OpenWorld { world: World::new(&extend(&generator).program), surface: World::new(&extend(&generator).surface), glimpse: World::new(&extend(&generator).glimpse), climate: World::new(&extend(&generator).climate), generator }))
     })
 }
 
@@ -97,6 +98,7 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_openW
 pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_setSeed(_: JNIEnv, _: JClass, world: jlong, seed: jlong) {
     let open: &mut OpenWorld = unsafe { borrow(world) };
     open.world.open(seed);
+    open.surface.open(seed);
     open.glimpse.open(seed);
     open.climate.open(seed);
 }
@@ -106,6 +108,21 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_heigh
     guard(&mut env, |_| {
         let open: &mut OpenWorld = unsafe { borrow(world) };
         Ok(open.generator.height(&mut open.world, x, z))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_hasSurface(_: JNIEnv, _: JClass, generator: jlong) -> jboolean {
+    let generator: &mut Arc<Generator> = unsafe { borrow(generator) };
+    jboolean::from(!generator.surface.nodes.is_empty())
+}
+
+/// The height without what only matters below the ground.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_surface(mut env: JNIEnv, _: JClass, world: jlong, x: jint, z: jint) -> jint {
+    guard(&mut env, |_| {
+        let open: &mut OpenWorld = unsafe { borrow(world) };
+        Ok(open.generator.height(&mut open.surface, x, z))
     })
 }
 

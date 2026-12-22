@@ -75,6 +75,15 @@ public final class FastGenerator {
         public static final int ACROSS = RANGE + 1;
     }
 
+    /** Whether there are heights without the underground. Some formulas have no caves in them. */
+    public boolean hasSurface() {
+        try {
+            return Native.hasSurface(this.pointer);
+        } finally {
+            Reference.reachabilityFence(this);
+        }
+    }
+
     public boolean hasClimate() {
         try {
             return Native.hasClimate(this.pointer);
@@ -112,6 +121,16 @@ public final class FastGenerator {
             this.open(seed);
             try {
                 return Native.height(this.pointer, x, z);
+            } finally {
+                Reference.reachabilityFence(this);
+            }
+        }
+
+        /** The highest solid block if there were no caves. Faster, and right for nearly all places. Only for generators that have it. */
+        public int surface(long seed, int x, int z) {
+            this.open(seed);
+            try {
+                return Native.surface(this.pointer, x, z);
             } finally {
                 Reference.reachabilityFence(this);
             }

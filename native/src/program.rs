@@ -98,6 +98,15 @@ impl Program {
         }).sum()
     }
 
+    /// How many octaves a formula reads again for every height. The others are the same for a whole column.
+    pub fn octaves_per_height(&self, root: Id) -> usize {
+        self.nodes.iter().zip(self.needed(root)).filter(|(node, needed)| *needed && !node.flat).map(|(node, _)| match node.step {
+            Step::Noise { noise, .. } | Step::Shift { noise, .. } | Step::Rarity { noise, .. } => self.noises[noise].len(),
+            Step::Blended { .. } => BlendedShape::LEN,
+            _ => 0,
+        }).sum()
+    }
+
     /// Everything that a formula needs.
     pub fn needed(&self, root: Id) -> Vec<bool> {
         let mut needed = vec![false; self.nodes.len()];

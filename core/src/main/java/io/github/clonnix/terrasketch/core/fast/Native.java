@@ -72,6 +72,10 @@ final class Native {
 
     static native int height(long world, int x, int z);
 
+    static native boolean hasSurface(long generator);
+
+    static native int surface(long world, int x, int z);
+
     static native int estimate(long world, int x, int z);
 
     static native boolean hasClimate(long generator);

@@ -227,7 +227,8 @@ public final class SeedSearch implements AutoCloseable {
     }
 
     /** Compares exactly, and moves the sketch around in ever smaller steps to where it fits best. */
-    private void lookPrecisely(World world, Match rough, int distance) {
+    private void lookPrecisely(World whole, Match rough, int distance) {
+        World world = whole.surface();
         Match known = this.best.get();
         // A world that has all strict points always beats one that does not.
         double record = known == null || !known.complete ? 0.0 : known.score;
@@ -256,10 +257,10 @@ public final class SeedSearch implements AutoCloseable {
 
         Match match = this.judge(world, rough.seed, moveX, moveZ, score, false);
 
-        // Making sure that structures are there takes very long, so only for worlds that would be the new best one.
-        if (this.needsStructures && !this.stopped.get() && match.isBetterThan(this.best.get())) {
-            score = this.wishes.score(world, moveX, moveZ, 0.0, true, true);
-            match = this.judge(world, rough.seed, moveX, moveZ, score, true);
+        // Caves and making sure that structures are there take long, so only for worlds that would be the new best one.
+        if ((this.needsStructures || world != whole) && !this.stopped.get() && match.isBetterThan(this.best.get())) {
+            score = this.wishes.score(whole, moveX, moveZ, 0.0, this.needsStructures, true);
+            match = this.judge(whole, rough.seed, moveX, moveZ, score, this.needsStructures);
         }
 
         if (this.stopped.get() || !match.isBetterThan(this.best.get())) {
@@ -373,6 +374,14 @@ public final class SeedSearch implements AutoCloseable {
     public interface World {
         /** The highest solid block. */
         int height(int blockX, int blockZ);
+
+        /**
+         * The same world for everything that can be seen from above. Its heights are faster and miss a few entrances of
+         * caves, so what it finds has to be checked with this one. Anything that is drawn below the ground needs this one, too.
+         */
+        default World surface() {
+            return this;
+        }
 
         /** An estimate of {@link #height} that is much faster. */
         int roughHeight(int blockX, int blockZ);

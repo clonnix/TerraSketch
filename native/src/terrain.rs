@@ -21,6 +21,12 @@ const DETAIL: f32 = 0.1;
 /// How many blocks an estimate may change for most places when it leaves out noise that does not matter much.
 const TRIMMED_ERROR: i32 = 5;
 
+/// Places that tell whether a part of the formula matters for the surface.
+const SURFACE_SEEDS: i64 = 12;
+const SURFACE_PLACES: i32 = 40;
+/// How many of those may be more than two blocks off without the underground, in percent. Those are mostly entrances of caves.
+const SURFACE_WRONG: usize = 5;
+
 /// The order that the game has them in.
 const CLIMATE: [&str; 6] = ["temperature", "vegetation", "continents", "erosion", "depth", "ridges"];
 
@@ -28,6 +34,8 @@ const CLIMATE: [&str; 6] = ["temperature", "vegetation", "continents", "erosion"
 pub struct Generator {
     pub program: Program,
     pub density: Id,
+    /// The same without what only matters below the ground, such as most caves. Empty when that would not save much.
+    pub surface: Program,
     /// Roughly how high the ground is, with a formula that only looks at a column once. It has a program of its own.
     pub glimpse: Program,
     pub depth: Id,
@@ -57,6 +65,7 @@ impl Generator {
         let mut generator = Self {
             program,
             density,
+            surface: Program::default(),
             climate,
             climate_roots,
             glimpse: Program::default(),
@@ -67,6 +76,8 @@ impl Generator {
             max_y: whole("max_y")?,
             sea_level: whole("sea_level")?,
         };
+        generator.leave_out_underground();
+
         // Some mods hide important things in the details, so those need all of them.
         for simplify in [Some(DETAIL), None] {
             let mut compiler = Compiler::new(&export)?;
@@ -89,6 +100,65 @@ impl Generator {
 
         generator.steps.clear();
         Ok(generator)
+    }
+
+    /// Caves are the most expensive part of many formulas, and nobody sees them from above. Formulas do not say what a cave
+    /// is, so this tries what happens to the surface when one side of a choice is always taken.
+    fn leave_out_underground(&mut self) {
+        let whole = self.program.octaves_per_height(self.density);
+        let places: Vec<(i64, i32, i32)> = (0..SURFACE_SEEDS).flat_map(|seed| (0..SURFACE_PLACES).map(move |i| (seed * 91 + 17, i * 1709 % 9001, i * 2203 % 8009))).collect();
+        let mut world = World::new(&self.program);
+        let real: Vec<i32> = places.iter().map(|&(seed, x, z)| {
+            world.open(seed);
+            self.height(&mut world, x, z)
+        }).collect();
+        drop(world);
+        let mut program = self.program.clone();
+
+        // From the end, because the last choices have the most below them.
+        for id in (0..program.nodes.len()).rev() {
+            if program.nodes[id].flat || !program.needed(self.density)[id] {
+                continue;
+            }
+
+            let sides = match program.nodes[id].step {
+                Step::Least(a, b) | Step::Most(a, b) => [a, b],
+                Step::Range { inside, outside, .. } => [inside, outside],
+                _ => continue,
+            };
+            let before = program.octaves_per_height(self.density);
+
+            for side in sides {
+                let mut less = program.clone();
+                less.nodes[id].step = Step::Linear(side, 1.0, 0.0);
+
+                if less.octaves_per_height(self.density) < before && self.has_surface(&less, &places, &real) {
+                    program = less;
+                    break;
+                }
+            }
+        }
+
+        if program.octaves_per_height(self.density) * 4 <= whole * 3 {
+            self.surface = program.trimmed(self.density, &vec![u32::MAX; program.nodes.len()]);
+        }
+    }
+
+    fn has_surface(&self, program: &Program, places: &[(i64, i32, i32)], real: &[i32]) -> bool {
+        let mut world = World::new(program);
+        let mut opened = i64::MIN;
+        let mut wrong = 0;
+
+        // Ends as soon as it is clear.
+        places.iter().zip(real).all(|(&(seed, x, z), real)| {
+            if seed != opened {
+                world.open(seed);
+                opened = seed;
+            }
+
+            wrong += usize::from((self.height(&mut world, x, z) - real).abs() > 2);
+            wrong * 100 <= places.len() * SURFACE_WRONG
+        })
     }
 
     /// Generators first decide roughly how high the ground is. What that number means is different for each of them, so

@@ -93,8 +93,8 @@ final class SearchWorlds implements SeedSearch.Worlds {
                 return null;
             }
 
-            TerraSketch.LOGGER.info("The native search is ready after {} ms, {} of {} places are different, estimates are {} blocks off",
-                    (System.nanoTime() - start) / 1_000_000L, wrong, COMPARED, opened.estimateError());
+            TerraSketch.LOGGER.info("The native search is ready after {} ms, {} of {} places are different, estimates are {} blocks off, caves {}",
+                    (System.nanoTime() - start) / 1_000_000L, wrong, COMPARED, opened.estimateError(), opened.hasSurface() ? "only matter for the last check" : "cost nothing extra");
             return opened;
         } catch (RuntimeException error) {
             TerraSketch.LOGGER.info("The native search cannot be used: {}", error.getMessage());
@@ -297,6 +297,11 @@ final class SearchWorlds implements SeedSearch.Worlds {
             return solid;
         }
 
+        @Override
+        public SeedSearch.World surface() {
+            return SearchWorlds.this.fast != null && SearchWorlds.this.fast.hasSurface() ? new Surface(this) : this;
+        }
+
         private boolean isSolid(int x, int y, int z) {
             return this.density(x, y, z) > 0.0;
         }
@@ -396,6 +401,35 @@ final class SearchWorlds implements SeedSearch.Worlds {
             }
 
             return this.places.distance(id, x, z, largest, confirmed);
+        }
+    }
+
+    /** Only has faster heights. */
+    private final class Surface implements SeedSearch.World {
+        private final World world;
+
+        private Surface(World world) {
+            this.world = world;
+        }
+
+        @Override
+        public int height(int x, int z) {
+            return SearchWorlds.this.fastWorlds.get().surface(this.world.seed, x, z);
+        }
+
+        @Override
+        public int roughHeight(int x, int z) {
+            return this.world.roughHeight(x, z);
+        }
+
+        @Override
+        public String biome(int x, int y, int z) {
+            return this.world.biome(x, y, z);
+        }
+
+        @Override
+        public double structureDistance(String id, int x, int z, double largest, boolean confirmed) {
+            return this.world.structureDistance(id, x, z, largest, confirmed);
         }
     }
 }
