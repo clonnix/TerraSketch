@@ -6,7 +6,9 @@ import io.github.clonnix.terrasketch.TerraSketch;
 import io.github.clonnix.terrasketch.core.fast.FastGenerator;
 import io.github.clonnix.terrasketch.core.sketch.RoughLayout;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
+import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.levelgen.DensityFunction;
@@ -319,11 +321,15 @@ final class SearchWorlds implements SeedSearch.Worlds {
 
         @Override
         public String biome(int x, int y, int z) {
+            return this.biome(x, y, z, this.climate());
+        }
+
+        private Climate.Sampler climate() {
             if (this.climate == null) {
                 this.climate = SearchWorlds.this.hasFastClimate ? this.fastClimate() : this.slowClimate();
             }
 
-            return this.biome(x, y, z, this.climate);
+            return this.climate;
         }
 
         private Climate.Sampler slowClimate() {
@@ -337,15 +343,19 @@ final class SearchWorlds implements SeedSearch.Worlds {
         }
 
         private String biome(int x, int y, int z, Climate.Sampler climate) {
-            return this.biomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, climate)
-                    .unwrapKey().map(key -> key.location().toString()).orElse("");
+            return this.biomeHolder(x, y, z, climate).unwrapKey().map(key -> key.location().toString()).orElse("");
+        }
+
+        private Holder<Biome> biomeHolder(int x, int y, int z, Climate.Sampler climate) {
+            return this.biomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, climate);
         }
 
         @Override
         public double structureDistance(String id, int x, int z, double largest, boolean confirmed) {
             if (this.places == null) {
                 this.places = SearchWorlds.this.structures.new OfSeed(this.seed, this.biomeSource(),
-                        () -> RandomState.create(SearchWorlds.this.settings, SearchWorlds.this.noises, this.seed));
+                        () -> RandomState.create(SearchWorlds.this.settings, SearchWorlds.this.noises, this.seed),
+                        (blockX, blockZ) -> this.biomeHolder(blockX, this.roughHeight(blockX, blockZ), blockZ, this.climate()));
             }
 
             return this.places.distance(id, x, z, largest, confirmed);

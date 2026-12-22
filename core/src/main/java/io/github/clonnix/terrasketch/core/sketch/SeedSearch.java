@@ -37,6 +37,9 @@ public final class SeedSearch implements AutoCloseable {
     private final AtomicBoolean stopped = new AtomicBoolean();
     private final RoughScores strictScores = new RoughScores();
     private final RoughScores lenientScores = new RoughScores();
+    /** The same for looks that also know about biomes and structures. */
+    private final RoughScores strictDetails = new RoughScores();
+    private final RoughScores lenientDetails = new RoughScores();
     /** What a graphics card found. The lenient ones only count as long as there is nothing better. */
     private final Finds strictFinds = new Finds();
     private final Finds lenientFinds = new Finds();
@@ -158,8 +161,20 @@ public final class SeedSearch implements AutoCloseable {
     private void compare(Match found, double needed, boolean lenient) {
         World world = this.worlds.open(found.seed);
 
-        if (!this.roughLook.needsMoreThanHeights()) {
+        if (!this.roughLook.hasMoreThanHeights()) {
             this.lookPrecisely(world, found, SETTLED);
+            return;
+        }
+
+        if (!this.roughLook.needsMoreThanHeights()) {
+            RoughScores scores = lenient ? this.lenientDetails : this.strictDetails;
+            Match detailed = this.roughLook.lookAround(found, world, scores.needed());
+            scores.add(detailed != null);
+
+            if (detailed != null) {
+                this.lookPrecisely(world, detailed, detailed.moveX == found.moveX && detailed.moveZ == found.moveZ ? SETTLED : this.roughLook.step() / 2);
+            }
+
             return;
         }
 

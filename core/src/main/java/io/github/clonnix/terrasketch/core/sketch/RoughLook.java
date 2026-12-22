@@ -130,6 +130,67 @@ final class RoughLook {
         return heights < 0.25;
     }
 
+    boolean hasMoreThanHeights() {
+        return Arrays.stream(this.probes).anyMatch(probe -> probe.id != null);
+    }
+
+    /**
+     * Looks at everything that was drawn, but only close to a place where the heights are already right.
+     *
+     * @return the best place, or null if none is better than needed
+     */
+    SeedSearch.Match lookAround(SeedSearch.Match found, SeedSearch.World world, double needed) {
+        int bestX = 0;
+        int bestZ = 0;
+        double best = -1.0;
+
+        // The place itself first, because the others are hardly ever better.
+        for (int i = 0; i < 9; i++) {
+            int place = (i + 4) % 9;
+            int x = found.moveX() + (place % 3 - 1) * this.step;
+            int z = found.moveZ() + (place / 3 - 1) * this.step;
+            double score = this.scoreAt(world, x, z, Math.max(best, needed));
+
+            if (score > best) {
+                best = score;
+                bestX = x;
+                bestZ = z;
+            }
+        }
+
+        return best > needed ? new SeedSearch.Match(found.seed(), bestX, bestZ, best, found.complete()) : null;
+    }
+
+    private double scoreAt(SeedSearch.World world, int moveX, int moveZ, double needed) {
+        double score = 0.0;
+        double left = 1.0;
+
+        for (Probe probe : this.probes) {
+            int x = (int) probe.x + moveX;
+            int z = (int) probe.z + moveZ;
+            double rating;
+
+            if (probe.kind == StrokeKind.STRUCTURE) {
+                rating = Wishes.near(world.structureDistance(probe.id, x, z, probe.placeOff * 2.0, false), probe.placeOff);
+            } else {
+                int middle = world.roughHeight(x, z);
+                double biome = probe.id == null || probe.id.equals(world.biome(x, middle, z)) ? 1.0 : 0.0;
+                int sides = probe.kind == StrokeKind.RIVER || probe.kind == StrokeKind.CANYON
+                        ? Math.max(world.roughHeight((int) (x - probe.sideX), (int) (z - probe.sideZ)), world.roughHeight((int) (x + probe.sideX), (int) (z + probe.sideZ))) : 0;
+                rating = probe.kind == StrokeKind.BIOME ? biome : this.rateHeight(probe, middle, sides) * (0.7 + 0.3 * biome);
+            }
+
+            score += rating * probe.weight;
+            left -= probe.weight;
+
+            if (score + left <= needed) {
+                return score;
+            }
+        }
+
+        return score;
+    }
+
     int step() {
         return this.step;
     }
@@ -268,20 +329,20 @@ final class RoughLook {
             return biome;
         }
 
-        int middle = grid.height(probe.middle + move);
+        int sides = probe.kind == StrokeKind.RIVER || probe.kind == StrokeKind.CANYON
+                ? Math.max(grid.height(probe.left + move), grid.height(probe.right + move)) : 0;
+        return this.rateHeight(probe, grid.height(probe.middle + move), sides) * (0.7 + 0.3 * biome);
+    }
+
+    /** @param sides the highest ground next to it, which only rivers and canyons need */
+    private double rateHeight(Probe probe, int middle, int sides) {
         double rating = Math.clamp(1.0 - (Math.abs(middle - probe.height) - probe.heightOff) / FADE, 0.0, 1.0);
 
-        switch (probe.kind) {
-            case RIVER -> rating = middle < this.seaLevel - 1
-                    ? Math.max(grid.height(probe.left + move), grid.height(probe.right + move)) >= this.seaLevel ? 1.0 : 0.4
-                    : Math.clamp(1.0 - (middle - this.seaLevel) / 40.0, 0.0, 0.7);
-            case CANYON -> rating *= Math.clamp((Math.max(grid.height(probe.left + move), grid.height(probe.right + move)) - middle)
-                    / Math.max(1.0, probe.depth * 0.7), 0.0, 1.0);
-            default -> {
-            }
-        }
-
-        return rating * (0.7 + 0.3 * biome);
+        return switch (probe.kind) {
+            case RIVER -> middle < this.seaLevel - 1 ? sides >= this.seaLevel ? 1.0 : 0.4 : Math.clamp(1.0 - (middle - this.seaLevel) / 40.0, 0.0, 0.7);
+            case CANYON -> rating * Math.clamp((sides - middle) / Math.max(1.0, probe.depth * 0.7), 0.0, 1.0);
+            default -> rating;
+        };
     }
 
     private record Probe(StrokeKind kind, String id, double x, double z, double sideX, double sideZ, int middle, int left, int right, int height, int heightOff,

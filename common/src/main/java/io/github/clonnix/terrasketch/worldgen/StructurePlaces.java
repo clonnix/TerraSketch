@@ -8,6 +8,7 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
@@ -68,20 +69,29 @@ final class StructurePlaces {
         return List.copyOf(this.sets.keySet());
     }
 
+    /** Knows the biome on the ground. */
+    @FunctionalInterface
+    interface Surface {
+        Holder<Biome> biome(int x, int z);
+    }
+
     /** The structures of one seed. */
     final class OfSeed {
         private final long seed;
         private final BiomeSource biomes;
         private final Supplier<RandomState> random;
+        private final Surface surface;
+        private final Map<Long, Holder<Biome>> surfaceBiomes = new ConcurrentHashMap<>();
         private final Map<StructureSet, Map<Long, String>> confirmed = new ConcurrentHashMap<>();
         /** The game asks the generator for biomes, so it needs one that belongs to this seed. */
         private final ChunkGenerator generator;
         private RandomState state;
 
-        OfSeed(long seed, BiomeSource biomes, Supplier<RandomState> random) {
+        OfSeed(long seed, BiomeSource biomes, Supplier<RandomState> random, Surface surface) {
             this.seed = seed;
             this.biomes = biomes;
             this.random = random;
+            this.surface = surface;
             ChunkGenerator original = StructurePlaces.this.generator;
             this.generator = biomes != original.getBiomeSource() && original instanceof NoiseBasedChunkGenerator noise
                     ? new NoiseBasedChunkGenerator(biomes, noise.generatorSettings()) : original;
@@ -101,7 +111,7 @@ final class StructurePlaces {
                         double distance = Math.hypot(chunk.getMinBlockX() + 8 - x, chunk.getMinBlockZ() + 8 - z);
 
                         if (distance < best && placement.applyAdditionalChunkRestrictions(chunk.x, chunk.z, this.seed)
-                                && (!confirm || this.confirm(set, chunk).equals(id))) {
+                                && (confirm ? this.confirm(set, chunk).equals(id) : this.isLikely(set, id, chunk))) {
                             best = distance;
                         }
                     }
@@ -109,6 +119,20 @@ final class StructurePlaces {
             }
 
             return best;
+        }
+
+        /** Most places are in the wrong biome. Seeing that beforehand saves nearly all of the slow checks. */
+        private boolean isLikely(StructureSet set, String id, ChunkPos chunk) {
+            for (StructureSet.StructureSelectionEntry entry : set.structures()) {
+                if (id(entry.structure()).equals(id)) {
+                    Structure structure = entry.structure().value();
+                    // Biomes deep below the ground are different ones.
+                    return structure.step() != GenerationStep.Decoration.SURFACE_STRUCTURES || structure.biomes().contains(
+                            this.surfaceBiomes.computeIfAbsent(chunk.toLong(), key -> this.surface.biome(chunk.getMiddleBlockX(), chunk.getMiddleBlockZ())));
+                }
+            }
+
+            return false;
         }
 
         /** Which structure of a set really starts in a chunk. Follows the same steps as the game, so the result is the same. */
