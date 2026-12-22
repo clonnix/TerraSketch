@@ -47,6 +47,7 @@ can also hold the button and draw. Click a point to change it, or drag it somewh
 | Shift and scroll | Makes the line wider or narrower at the selected point only |
 | Delete, Ctrl+Z, Ctrl+Y | Deletes the selected point, undoes and redoes |
 | Stop searching at | How much alike a world has to be, from 50% to 100% |
+| Graphics card | How much of the time a search uses the graphics card. Turn it down when the game stutters while searching |
 
 Every point has its own strictness:
 
@@ -63,6 +64,14 @@ thousand blocks from the middle of the world, and the map takes you there.
 
 A match of 100% means that every place that is checked is as you drew it: heights, widths, biomes and structures. The
 more you draw, the rarer that is. A drawing with many details may never reach it, because no such seed exists.
+
+## How it searches
+
+- The formulas of your terrain are given to a search engine written in Rust, which uses all threads of the processor.
+- The graphics card takes the first look: it checks thousands of seeds at once and only passes on the promising ones.
+  This needs OpenGL 4.3, so it does not work on a Mac.
+- Both are first compared with the game itself. If they do not get the same heights, they are not used.
+- Terrain with formulas that they do not know, like Lithosphere, is searched with the game's own code. That is slower.
 
 ## Works with
 
@@ -88,15 +97,22 @@ Known limits:
 |---|---|
 | `core` | Terrain sampling, tiles and drawing. Plain Java without Minecraft, covered by unit tests. |
 | `common` | Reads Minecraft's generators, runs the hidden world that real blocks come from, and shows the screen. Works without a mod loader. |
+| `native` | The fast part of the seed search, in Rust, and the programs for the graphics card. |
 | `neoforge` | Connects `common` to NeoForge and builds the mod file. |
 | `neoforge/src/smokeTest` | Plays through the mod in the real game. Never part of the released file. |
 | `buildSrc` | Versions and build settings that all modules share. |
 
 ## Building
 
-Needs Java 21.
+Needs Java 21, and Rust for the fast search. The mod also works without the second part, but searches a lot slower.
+The folder is `windows-x64`, `linux-x64`, `macos-arm64` or `macos-x64`.
 
 ```
+cd native
+cargo build --release
+mkdir -p libs/terrasketch/native/linux-x64
+cp target/release/libterrasketch.so libs/terrasketch/native/linux-x64/
+cd ..
 ./gradlew build
 ```
 
