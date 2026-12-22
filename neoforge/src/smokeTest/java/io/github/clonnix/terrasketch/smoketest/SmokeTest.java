@@ -543,11 +543,49 @@ public final class SmokeTest {
             }
 
             LOGGER.info("SMOKE TEST: {} at {} blocks: {}", id, (int) distance, found);
+
+            if (!found) {
+                this.explain(level, world, id, distance, reach);
+            }
+
             right += found ? 1 : 0;
         }
 
         if (right < claimed - 1) {
             throw new IllegalStateException("Only " + right + " of " + claimed + " structures are there");
+        }
+    }
+
+    /** Shows what the game and the search think about the places where a structure should have been. */
+    private void explain(ServerLevel level, SeedSearch.World world, String id, double distance, int reach) {
+        var generator = level.getChunkSource().getGenerator();
+        var random = level.getChunkSource().randomState();
+
+        for (int i = 0; i < (reach * 2 + 1) * (reach * 2 + 1); i++) {
+            int chunkX = i % (reach * 2 + 1) - reach;
+            int chunkZ = i / (reach * 2 + 1) - reach;
+
+            if (Math.abs(Math.hypot(chunkX * 16 + 8, chunkZ * 16 + 8) - distance) >= 1.0) {
+                continue;
+            }
+
+            String starts = level.getChunk(chunkX, chunkZ, ChunkStatus.STRUCTURE_STARTS).getAllStarts().entrySet().stream().filter(entry -> entry.getValue().isValid())
+                    .map(entry -> level.registryAccess().registryOrThrow(Registries.STRUCTURE).getKey(entry.getKey()).toString()).toList().toString();
+
+            for (int[] place : new int[][]{{0, 0}, {8, 8}}) {
+                int x = chunkX * 16 + place[0];
+                int z = chunkZ * 16 + place[1];
+                int real = generator.getBaseHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, level, random);
+                StringBuilder biomes = new StringBuilder();
+
+                for (int y : new int[]{real, 100, 60, 0, -40}) {
+                    String game = generator.getBiomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, random.sampler()).unwrapKey().orElseThrow().location().toString();
+                    biomes.append(' ').append(y).append('=').append(game).append(game.equals(world.biome(x, y, z)) ? "" : " but search " + world.biome(x, y, z));
+                }
+
+                LOGGER.info("SMOKE TEST: {} should be in chunk {} {}, which has {}. At {} {} the surface is {} and the search says {},{}",
+                        id, chunkX, chunkZ, starts, x, z, real, world.height(x, z), biomes);
+            }
         }
     }
 
