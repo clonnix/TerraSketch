@@ -373,6 +373,21 @@ public final class SmokeTest {
 
         LOGGER.info("SMOKE TEST: {} of 900 biomes are right, {} are from mods. {} estimated heights are close", biomes, modded, close);
 
+        for (int i = 0; i < 3; i++) {
+            var method = world.getClass().getDeclaredMethods();
+            for (var candidate : method) {
+                if (candidate.getName().equals("climate")) {
+                    try {
+                        candidate.setAccessible(true);
+                        LOGGER.info("SMOKE TEST: search climate {}, world climate {}", ((net.minecraft.world.level.biome.Climate.Sampler) candidate.invoke(world)).sample(i * 700, 25, i * 300),
+                                level.getChunkSource().randomState().sampler().sample(i * 700, 25, i * 300));
+                    } catch (ReflectiveOperationException error) {
+                        throw new IllegalStateException(error);
+                    }
+                }
+            }
+        }
+
         if (biomes < 890) {
             throw new IllegalStateException("The search is wrong about biomes");
         }

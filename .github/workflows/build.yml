@@ -55,6 +55,18 @@ jobs:
           - name: drawing-c2me
             mods: terralith tectonic c2me-neoforge
             drawing: true
+          - name: drawing-terralith
+            mods: terralith
+            drawing: true
+          - name: drawing-tectonic
+            mods: tectonic
+            drawing: true
+          - name: drawing-only-c2me
+            mods: c2me-neoforge
+            drawing: true
+          - name: drawing-biomes-o-plenty
+            mods: biomes-o-plenty
+            drawing: true
           - name: custom-settings
             mods: ""
             custom: true

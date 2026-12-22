@@ -171,8 +171,8 @@ final class SearchWorlds implements SeedSearch.Worlds {
             return this.biomeSource;
         }
 
-        @Override
-        public String biome(int x, int y, int z) {
+        /** The numbers that biomes are chosen by. */
+        Climate.Sampler climate() {
             if (this.climate == null) {
                 NoiseRouter router = SearchWorlds.this.settings.noiseRouter();
                 this.climate = new Climate.Sampler(this.prepare(router.temperature()), this.prepare(router.vegetation()),
@@ -180,7 +180,12 @@ final class SearchWorlds implements SeedSearch.Worlds {
                         this.prepare(router.ridges()), SearchWorlds.this.settings.spawnTarget());
             }
 
-            return this.biomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, this.climate)
+            return this.climate;
+        }
+
+        @Override
+        public String biome(int x, int y, int z) {
+            return this.biomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, this.climate())
                     .unwrapKey().map(key -> key.location().toString()).orElse("");
         }
 
