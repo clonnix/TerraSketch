@@ -1,0 +1,292 @@
+//! Perlin noise, for eight places at once.
+
+use crate::random::{Name, Positions, Xoroshiro};
+
+pub const LANES: usize = 8;
+/// Results are rounded to 32 bits, which is a lot more exact than a block.
+pub type Lanes = [f32; LANES];
+/// Places need more, because worlds are large.
+pub type Places = [f64; LANES];
+
+/// One layer of noise: a shuffled table, and where it starts.
+#[derive(Clone)]
+#[repr(C, align(32))]
+pub struct Octave {
+    /// A little longer than needed, because places are read four bytes at a time.
+    table: [u8; 260],
+    offset: [f64; 3],
+}
+
+impl Octave {
+    pub const EMPTY: Self = Self { table: [0; 260], offset: [0.0; 3] };
+
+    pub fn shuffle(&mut self, random: &mut Xoroshiro) {
+        self.offset = [random.next_f64() * 256.0, random.next_f64() * 256.0, random.next_f64() * 256.0];
+        self.table[..256].iter_mut().enumerate().for_each(|(i, value)| *value = i as u8);
+
+        for i in 0..256 {
+            let other = i + random.next_below(256 - i as u32) as usize;
+            self.table.swap(i, other);
+        }
+    }
+
+    #[inline(always)]
+    fn split(place: &Places, offset: f64) -> ([i32; LANES], Lanes) {
+        let mut cell = [0; LANES];
+        let mut inside = [0.0; LANES];
+
+        for i in 0..LANES {
+            let moved = place[i] + offset;
+            let floor = moved.floor();
+            cell[i] = floor as i64 as i32 & 255;
+            inside[i] = (moved - floor) as f32;
+        }
+
+        (cell, inside)
+    }
+
+    /// The noise at eight places.
+    #[inline(always)]
+    pub fn at(&self, x: &Places, y: &Places, z: &Places) -> Lanes {
+        let (cell_x, inside_x) = Self::split(x, self.offset[0]);
+        let (cell_y, inside_y) = Self::split(y, self.offset[1]);
+        let (cell_z, inside_z) = Self::split(z, self.offset[2]);
+        self.blend(&cell_x, &cell_y, &cell_z, &inside_x, &inside_y, &inside_z, &inside_y)
+    }
+
+    /// Noise that is stretched into layers, for the oldest part of the terrain.
+    #[inline(always)]
+    pub fn layered(&self, x: &Places, y: &Places, z: &Places, layer: f64, limit: &Places) -> Lanes {
+        let (cell_x, inside_x) = Self::split(x, self.offset[0]);
+        let (cell_y, inside_y) = Self::split(y, self.offset[1]);
+        let (cell_z, inside_z) = Self::split(z, self.offset[2]);
+        let mut stretched = inside_y;
+
+        if layer != 0.0 {
+            for i in 0..LANES {
+                let inside = inside_y[i] as f64;
+                let height = if limit[i] >= 0.0 && limit[i] < inside { limit[i] } else { inside };
+                stretched[i] = (inside - (height / layer + 1.0E-7f32 as f64).floor() * layer) as f32;
+            }
+        }
+
+        self.blend(&cell_x, &cell_y, &cell_z, &inside_x, &stretched, &inside_z, &inside_y)
+    }
+
+    #[inline(always)]
+    fn blend(&self, cx: &[i32; LANES], cy: &[i32; LANES], cz: &[i32; LANES], x: &Lanes, y: &Lanes, z: &Lanes, smooth_y: &Lanes) -> Lanes {
+        #[cfg(target_arch = "x86_64")]
+        if cfg!(target_feature = "avx2") {
+            return unsafe { self.blend_avx2(cx, cy, cz, x, y, z, smooth_y) };
+        }
+
+        self.blend_plain(cx, cy, cz, x, y, z, smooth_y)
+    }
+
+    #[inline(always)]
+    fn blend_plain(&self, cx: &[i32; LANES], cy: &[i32; LANES], cz: &[i32; LANES], x: &Lanes, y: &Lanes, z: &Lanes, smooth_y: &Lanes) -> Lanes {
+        let at = |index: i32| self.table[(index & 255) as usize] as i32;
+        std::array::from_fn(|i| {
+            let (a, b) = (at(cx[i]), at(cx[i] + 1));
+            let corners = [at(a + cy[i]), at(b + cy[i]), at(a + cy[i] + 1), at(b + cy[i] + 1)];
+            let slope = |corner: usize, up: i32| {
+                let hash = at(corners[corner] + cz[i] + up) & 15;
+                let (dx, dy, dz) = (x[i] - (corner & 1) as f32, y[i] - (corner >> 1) as f32, z[i] - up as f32);
+                let u = if hash < 8 { dx } else { dy };
+                let v = if hash < 4 { dy } else if hash == 12 || hash == 14 { dx } else { dz };
+                (if hash & 1 == 0 { u } else { -u }) + if hash & 2 == 0 { v } else { -v }
+            };
+            let (u, v, w) = (smooth(x[i]), smooth(smooth_y[i]), smooth(z[i]));
+            let side = |up: i32| lerp(v, lerp(u, slope(0, up), slope(1, up)), lerp(u, slope(2, up), slope(3, up)));
+            lerp(w, side(0), side(1))
+        })
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn blend_avx2(&self, cx: &[i32; LANES], cy: &[i32; LANES], cz: &[i32; LANES], x: &Lanes, y: &Lanes, z: &Lanes, smooth_y: &Lanes) -> Lanes {
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let byte = _mm256_set1_epi32(255);
+            let one = _mm256_set1_epi32(1);
+            let table = self.table.as_ptr().cast::<i32>();
+            let at = |index: __m256i| _mm256_and_si256(_mm256_i32gather_epi32::<1>(table, _mm256_and_si256(index, byte)), byte);
+            let ints = |values: &[i32; LANES]| _mm256_loadu_si256(values.as_ptr().cast());
+            let (cx, cy, cz) = (ints(cx), ints(cy), ints(cz));
+            let ones = _mm256_set1_ps(1.0);
+            let x0 = _mm256_loadu_ps(x.as_ptr());
+            let y0 = _mm256_loadu_ps(y.as_ptr());
+            let z0 = _mm256_loadu_ps(z.as_ptr());
+            let x1 = _mm256_sub_ps(x0, ones);
+            let y1 = _mm256_sub_ps(y0, ones);
+            let z1 = _mm256_sub_ps(z0, ones);
+            let a = _mm256_add_epi32(at(cx), cy);
+            let b = _mm256_add_epi32(at(_mm256_add_epi32(cx, one)), cy);
+            let c00 = _mm256_add_epi32(at(a), cz);
+            let c10 = _mm256_add_epi32(at(b), cz);
+            let c01 = _mm256_add_epi32(at(_mm256_add_epi32(a, one)), cz);
+            let c11 = _mm256_add_epi32(at(_mm256_add_epi32(b, one)), cz);
+            let slope = |hash: __m256i, x: __m256, y: __m256, z: __m256| {
+                // The lowest four bits choose a direction. Shifting them to the front makes them work as signs.
+                let bit3 = _mm256_castsi256_ps(_mm256_slli_epi32::<28>(hash));
+                let bit2 = _mm256_castsi256_ps(_mm256_slli_epi32::<29>(hash));
+                let bit1 = _mm256_slli_epi32::<30>(hash);
+                let bit0 = _mm256_slli_epi32::<31>(hash);
+                let sign = _mm256_set1_epi32(i32::MIN);
+                let u = _mm256_blendv_ps(x, y, bit3);
+                let special = _mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_and_si256(hash, _mm256_set1_epi32(13)), _mm256_set1_epi32(12)));
+                let far = _mm256_blendv_ps(z, x, special);
+                let v = _mm256_blendv_ps(y, far, _mm256_or_ps(bit3, bit2));
+                _mm256_add_ps(
+                    _mm256_xor_ps(u, _mm256_castsi256_ps(_mm256_and_si256(bit0, sign))),
+                    _mm256_xor_ps(v, _mm256_castsi256_ps(_mm256_and_si256(bit1, sign))),
+                )
+            };
+            let blend = |t: __m256, from: __m256, to: __m256| _mm256_fmadd_ps(t, _mm256_sub_ps(to, from), from);
+            let smooth = |t: __m256| {
+                let inner = _mm256_fmadd_ps(t, _mm256_fmsub_ps(t, _mm256_set1_ps(6.0), _mm256_set1_ps(15.0)), _mm256_set1_ps(10.0));
+                _mm256_mul_ps(_mm256_mul_ps(_mm256_mul_ps(t, t), t), inner)
+            };
+            let u = smooth(x0);
+            let v = smooth(_mm256_loadu_ps(smooth_y.as_ptr()));
+            let w = smooth(z0);
+            let near = blend(v, blend(u, slope(at(c00), x0, y0, z0), slope(at(c10), x1, y0, z0)), blend(u, slope(at(c01), x0, y1, z0), slope(at(c11), x1, y1, z0)));
+            let next = |hash: __m256i| at(_mm256_add_epi32(hash, one));
+            let far = blend(v, blend(u, slope(next(c00), x0, y0, z1), slope(next(c10), x1, y0, z1)), blend(u, slope(next(c01), x0, y1, z1), slope(next(c11), x1, y1, z1)));
+            let mut result = [0.0; LANES];
+            _mm256_storeu_ps(result.as_mut_ptr(), blend(w, near, far));
+            result
+        }
+    }
+}
+
+#[inline(always)]
+fn smooth(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+#[inline(always)]
+pub fn lerp(t: f32, from: f32, to: f32) -> f32 {
+    from + t * (to - from)
+}
+
+/// Noise that adds up several octaves, twice. Everything that does not depend on the seed.
+#[derive(Clone, Debug)]
+pub struct NoiseShape {
+    name: Name,
+    /// The hash of the name, the frequency and the weight of every octave that counts, the largest shapes first.
+    octaves: Vec<(Name, f64, f32)>,
+}
+
+/// The second half is stretched a tiny bit, so the two do not line up.
+const STRETCH: f64 = 1.018_126_888_217_522_7;
+
+impl NoiseShape {
+    pub fn new(seed_name: &str, first_octave: i32, amplitudes: &[f64]) -> Self {
+        let used: Vec<usize> = (0..amplitudes.len()).filter(|&i| amplitudes[i] != 0.0).collect();
+        let span = used.last().map_or(0, |last| last - used[0]);
+        let factor = 0.166_666_666_666_666_66 / (0.1 * (1.0 + 1.0 / (span + 1) as f64));
+        let count = amplitudes.len() as i32;
+        let loudest = 2f64.powi(count - 1) / (2f64.powi(count) - 1.0);
+        let octaves = used.into_iter().map(|i| {
+            let octave = first_octave + i as i32;
+            (Name::new(&format!("octave_{octave}")), 2f64.powi(octave), (amplitudes[i] * loudest * 0.5f64.powi(i as i32) * factor) as f32)
+        }).collect();
+        Self { name: Name::new(seed_name), octaves }
+    }
+
+    /// How many octaves of space it needs.
+    pub fn len(&self) -> usize {
+        self.octaves.len() * 2
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.octaves.is_empty()
+    }
+
+    pub fn shuffle(&self, positions: &Positions, space: &mut [Octave]) {
+        let mut random = positions.of_name(&self.name);
+        let count = self.octaves.len();
+
+        for half in 0..2 {
+            let positions = random.fork();
+
+            for (i, (name, ..)) in self.octaves.iter().enumerate() {
+                space[half * count + i].shuffle(&mut positions.of_name(name));
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn at(&self, space: &[Octave], x: &Places, y: &Places, z: &Places) -> Lanes {
+        let count = self.octaves.len();
+        let mut sum = [0.0; LANES];
+
+        for (i, &(_, frequency, weight)) in self.octaves.iter().enumerate() {
+            for half in 0..2 {
+                let scale = if half == 0 { frequency } else { frequency * STRETCH };
+                let noise = space[half * count + i].at(&x.map(|x| x * scale), &y.map(|y| y * scale), &z.map(|z| z * scale));
+
+                for lane in 0..LANES {
+                    sum[lane] += noise[lane] * weight;
+                }
+            }
+        }
+
+        sum
+    }
+}
+
+/// The oldest noise of the game, which makes the ground uneven and full of overhangs.
+#[derive(Clone, Debug)]
+pub struct BlendedShape {
+    pub xz_scale: f64,
+    pub y_scale: f64,
+    pub xz_factor: f64,
+    pub y_factor: f64,
+    pub smear: f64,
+}
+
+impl BlendedShape {
+    pub const LEN: usize = 40;
+
+    pub fn shuffle(&self, positions: &Positions, space: &mut [Octave]) {
+        let mut random = positions.of_name(&Name::new("minecraft:terrain"));
+        space.iter_mut().for_each(|octave| octave.shuffle(&mut random));
+    }
+
+    #[inline(always)]
+    pub fn at(&self, space: &[Octave], x: &Places, y: &Places, z: &Places) -> Lanes {
+        let (scale_xz, scale_y) = (684.412 * self.xz_scale, 684.412 * self.y_scale);
+        let (x, y, z) = (x.map(|x| x * scale_xz), y.map(|y| y * scale_y), z.map(|z| z * scale_xz));
+        let smear = scale_y * self.smear;
+        let octave = |octave: &Octave, i: i32, xz: f64, height: f64| {
+            let part = 0.5f64.powi(i);
+            let y = y.map(|y| y / height * part);
+            octave.layered(&x.map(|x| x / xz * part), &y, &z.map(|z| z / xz * part), smear / height * part, &y).map(|value| value * 2f32.powi(i))
+        };
+        let mut main = [0.0; LANES];
+
+        for i in 0..8 {
+            let noise = octave(&space[32 + i], i as i32, self.xz_factor, self.y_factor);
+            (0..LANES).for_each(|lane| main[lane] += noise[lane]);
+        }
+
+        let choice = main.map(|value| (value / 10.0 + 1.0) / 2.0);
+        let mut ends = [[0.0; LANES]; 2];
+
+        for (end, sum) in ends.iter_mut().enumerate() {
+            // Most places only need one of the two.
+            if choice.iter().any(|&value| if end == 0 { value < 1.0 } else { value > 0.0 }) {
+                for i in 0..16 {
+                    let noise = octave(&space[end * 16 + i], i as i32, 1.0, 1.0);
+                    (0..LANES).for_each(|lane| sum[lane] += noise[lane]);
+                }
+            }
+        }
+
+        std::array::from_fn(|lane| lerp(choice[lane].clamp(0.0, 1.0), ends[0][lane] / 512.0, ends[1][lane] / 512.0) / 128.0)
+    }
+}

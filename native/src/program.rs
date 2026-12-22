@@ -1,0 +1,379 @@
+//! Turns the formulas of a generator into a list of steps without any repetition.
+
+use crate::noise::{BlendedShape, NoiseShape};
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+
+pub type Id = u32;
+
+/// Where a formula is asked: at the place itself, or at the corner of its 4 by 4 column at height 0, as the game does
+/// for everything that is the same for a whole column.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Spot {
+    Here,
+    Column,
+}
+
+#[derive(Clone, Debug)]
+pub enum Step {
+    Constant(f32),
+    Add(Id, Id),
+    Multiply(Id, Id),
+    Least(Id, Id),
+    Most(Id, Id),
+    /// Adds a number after multiplying with another one.
+    Linear(Id, f32, f32),
+    Absolute(Id),
+    Square(Id),
+    Cube(Id),
+    /// Makes numbers below zero smaller.
+    ShrinkNegative(Id, f32),
+    Squeeze(Id),
+    Clamp(Id, f32, f32),
+    Root(Id),
+    Sine(Id),
+    Cosine(Id),
+    Floor(Id),
+    Ceiling(Id),
+    Coordinate(u8),
+    Gradient { from_y: f64, to_y: f64, from: f64, to: f64 },
+    Noise { noise: usize, scale_xz: f64, scale_y: f64, shift: [Option<Id>; 3], spot: Spot },
+    /// The noise that places are shifted by. It is always read flat, and once with its directions switched.
+    Shift { noise: usize, order: [Option<u8>; 3], spot: Spot },
+    /// Noise that is wider in some places, for caves.
+    Rarity { noise: usize, input: Id, wide: bool, spot: Spot },
+    Blended { shape: usize, spot: Spot },
+    Range { input: Id, low: f32, high: f32, inside: Id, outside: Id },
+    Spline { spline: usize },
+}
+
+#[derive(Clone, Debug)]
+pub struct Spline {
+    pub coordinate: Id,
+    pub locations: Vec<f32>,
+    pub values: Vec<SplineValue>,
+    pub slopes: Vec<f32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum SplineValue {
+    Constant(f32),
+    Spline(usize),
+}
+
+/// A step, and whether it is the same for a whole column.
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub step: Step,
+    pub flat: bool,
+}
+
+#[derive(Default, Debug)]
+pub struct Program {
+    pub nodes: Vec<Node>,
+    pub splines: Vec<Spline>,
+    pub noises: Vec<NoiseShape>,
+    pub blended: Vec<BlendedShape>,
+    /// Where the octaves of every noise start in memory, the blended ones last.
+    pub spaces: Vec<usize>,
+    pub octaves: usize,
+}
+
+impl Program {
+    pub fn blended_space(&self, index: usize) -> usize {
+        self.spaces[self.noises.len() + index]
+    }
+}
+
+pub struct Compiler<'a> {
+    functions: &'a Map<String, Value>,
+    noises: &'a Map<String, Value>,
+    program: Program,
+    /// Formulas with a name, and formulas that look exactly the same.
+    known: HashMap<(String, Spot), Id>,
+    same: HashMap<String, Id>,
+    noise_ids: HashMap<String, usize>,
+    spline_ids: HashMap<(String, Spot), usize>,
+}
+
+type Result<T> = std::result::Result<T, String>;
+
+fn number(object: &Map<String, Value>, name: &str) -> Result<f64> {
+    object.get(name).and_then(Value::as_f64).ok_or_else(|| format!("there is no number {name}"))
+}
+
+fn or_number(object: &Map<String, Value>, name: &str, usual: f64) -> f64 {
+    object.get(name).and_then(Value::as_f64).unwrap_or(usual)
+}
+
+impl<'a> Compiler<'a> {
+    pub fn new(export: &'a Value) -> Result<Self> {
+        let part = |name: &str| export.get(name).and_then(Value::as_object).ok_or_else(|| format!("there are no {name}"));
+        Ok(Self {
+            functions: part("functions")?,
+            noises: part("noises")?,
+            program: Program::default(),
+            known: HashMap::new(),
+            same: HashMap::new(),
+            noise_ids: HashMap::new(),
+            spline_ids: HashMap::new(),
+        })
+    }
+
+    pub fn finish(mut self) -> Program {
+        let mut start = 0;
+
+        for length in self.program.noises.iter().map(NoiseShape::len).chain(self.program.blended.iter().map(|_| BlendedShape::LEN)) {
+            self.program.spaces.push(start);
+            start += length;
+        }
+
+        self.program.octaves = start;
+        self.program
+    }
+
+    fn step(&self, id: Id) -> &Step {
+        &self.program.nodes[id as usize].step
+    }
+
+    fn constant_of(&self, id: Id) -> Option<f32> {
+        if let Step::Constant(value) = self.step(id) { Some(*value) } else { None }
+    }
+
+    fn push(&mut self, step: Step) -> Id {
+        // Numbers that are already known do not have to be calculated again for every place.
+        let step = match step {
+            Step::Add(a, b) => match (self.constant_of(a), self.constant_of(b)) {
+                (Some(a), Some(b)) => Step::Constant(a + b),
+                (Some(a), _) => Step::Linear(b, 1.0, a),
+                (_, Some(b)) => Step::Linear(a, 1.0, b),
+                _ => step,
+            },
+            Step::Multiply(a, b) => match (self.constant_of(a), self.constant_of(b)) {
+                (Some(a), Some(b)) => Step::Constant(a * b),
+                (Some(0.0), _) | (_, Some(0.0)) => Step::Constant(0.0),
+                (Some(a), _) => Step::Linear(b, a, 0.0),
+                (_, Some(b)) => Step::Linear(a, b, 0.0),
+                _ => step,
+            },
+            other => other,
+        };
+        let step = match step {
+            Step::Linear(input, 1.0, 0.0) => return input,
+            Step::Linear(input, factor, extra) => match *self.step(input) {
+                Step::Linear(inner, inner_factor, inner_extra) => Step::Linear(inner, inner_factor * factor, inner_extra * factor + extra),
+                Step::Constant(value) => Step::Constant(value * factor + extra),
+                _ => step,
+            },
+            other => other,
+        };
+        let text = format!("{step:?}");
+
+        if let Some(&id) = self.same.get(&text) {
+            return id;
+        }
+
+        let flat = self.is_flat(&step);
+        let id = self.program.nodes.len() as Id;
+        self.program.nodes.push(Node { step, flat });
+        self.same.insert(text, id);
+        id
+    }
+
+    fn is_flat(&self, step: &Step) -> bool {
+        let flat = |id: &Id| self.program.nodes[*id as usize].flat;
+        match step {
+            Step::Constant(_) => true,
+            Step::Add(a, b) | Step::Multiply(a, b) | Step::Least(a, b) | Step::Most(a, b) => flat(a) && flat(b),
+            Step::Linear(a, ..) | Step::Absolute(a) | Step::Square(a) | Step::Cube(a) | Step::ShrinkNegative(a, _) | Step::Squeeze(a)
+            | Step::Clamp(a, ..) | Step::Root(a) | Step::Sine(a) | Step::Cosine(a) | Step::Floor(a) | Step::Ceiling(a) => flat(a),
+            Step::Coordinate(axis) => *axis != 1,
+            Step::Gradient { .. } => false,
+            Step::Noise { scale_y, shift, spot, .. } => (*spot == Spot::Column || *scale_y == 0.0) && shift.iter().flatten().all(flat),
+            Step::Shift { order, spot, .. } => *spot == Spot::Column || !order.contains(&Some(1)),
+            Step::Rarity { input, spot, .. } => *spot == Spot::Column && flat(input),
+            Step::Blended { spot, .. } => *spot == Spot::Column,
+            Step::Range { input, inside, outside, .. } => flat(input) && flat(inside) && flat(outside),
+            Step::Spline { spline } => self.spline_is_flat(*spline),
+        }
+    }
+
+    fn spline_is_flat(&self, spline: usize) -> bool {
+        let spline = &self.program.splines[spline];
+        self.program.nodes[spline.coordinate as usize].flat
+            && spline.values.iter().all(|value| if let SplineValue::Spline(inner) = value { self.spline_is_flat(*inner) } else { true })
+    }
+
+    pub fn compile(&mut self, json: &Value, spot: Spot) -> Result<Id> {
+        match json {
+            Value::Number(value) => Ok(self.push(Step::Constant(value.as_f64().unwrap_or(0.0) as f32))),
+            Value::String(name) => {
+                let key = (name.clone(), spot);
+
+                if let Some(&id) = self.known.get(&key) {
+                    return Ok(id);
+                }
+
+                let function = self.functions.get(name).ok_or_else(|| format!("there is no formula called {name}"))?;
+                let id = self.compile(function, spot)?;
+                self.known.insert(key, id);
+                Ok(id)
+            }
+            Value::Object(object) => {
+                let kind = object.get("type").and_then(Value::as_str).ok_or("a formula has no type")?;
+                self.object(kind, object, spot)
+            }
+            _ => Err(format!("this is not a formula: {json}")),
+        }
+    }
+
+    fn part(&mut self, object: &Map<String, Value>, name: &str, spot: Spot) -> Result<Id> {
+        self.compile(object.get(name).ok_or_else(|| format!("a formula has no {name}"))?, spot)
+    }
+
+    fn object(&mut self, kind: &str, object: &Map<String, Value>, spot: Spot) -> Result<Id> {
+        let short = kind.strip_prefix("minecraft:").unwrap_or(kind);
+        let step = match short {
+            "constant" => Step::Constant(number(object, "argument")? as f32),
+            "add" | "mul" | "min" | "max" => {
+                let first = self.part(object, "argument1", spot)?;
+                let second = self.part(object, "argument2", spot)?;
+                match short {
+                    "add" => Step::Add(first, second),
+                    "mul" => Step::Multiply(first, second),
+                    "min" => Step::Least(first, second),
+                    _ => Step::Most(first, second),
+                }
+            }
+            "abs" => Step::Absolute(self.part(object, "argument", spot)?),
+            "square" => Step::Square(self.part(object, "argument", spot)?),
+            "cube" => Step::Cube(self.part(object, "argument", spot)?),
+            "half_negative" => Step::ShrinkNegative(self.part(object, "argument", spot)?, 0.5),
+            "quarter_negative" => Step::ShrinkNegative(self.part(object, "argument", spot)?, 0.25),
+            "squeeze" => Step::Squeeze(self.part(object, "argument", spot)?),
+            "lithostitched:sqrt" => Step::Root(self.part(object, "argument", spot)?),
+            "lithostitched:sin" => Step::Sine(self.part(object, "argument", spot)?),
+            "lithostitched:cos" => Step::Cosine(self.part(object, "argument", spot)?),
+            "lithostitched:floor" => Step::Floor(self.part(object, "argument", spot)?),
+            "lithostitched:ceil" => Step::Ceiling(self.part(object, "argument", spot)?),
+            "clamp" => Step::Clamp(self.part(object, "input", spot)?, number(object, "min")? as f32, number(object, "max")? as f32),
+            "interpolated" | "cache_2d" | "cache_once" | "cache_all_in_cell" | "blend_density" => return self.part(object, "argument", spot),
+            "flat_cache" => return self.part(object, "argument", Spot::Column),
+            "blend_alpha" => Step::Constant(1.0),
+            "blend_offset" | "beardifier" => Step::Constant(0.0),
+            "lithostitched:axis" => {
+                let axis = object.get("axis").and_then(Value::as_str).and_then(|axis| "xyz".find(axis)).ok_or("unknown axis")?;
+
+                if spot == Spot::Column {
+                    return Err("coordinates of columns are not supported".into());
+                }
+
+                Step::Coordinate(axis as u8)
+            }
+            "y_clamped_gradient" => {
+                let (from_y, to_y) = (number(object, "from_y")?, number(object, "to_y")?);
+                let (from, to) = (number(object, "from_value")?, number(object, "to_value")?);
+
+                if spot == Spot::Column {
+                    Step::Constant((from + ((0.0 - from_y) / (to_y - from_y)).clamp(0.0, 1.0) * (to - from)) as f32)
+                } else {
+                    Step::Gradient { from_y, to_y, from, to }
+                }
+            }
+            "noise" => Step::Noise {
+                noise: self.noise(object, "noise")?,
+                scale_xz: or_number(object, "xz_scale", 1.0),
+                scale_y: or_number(object, "y_scale", 1.0),
+                shift: [None; 3],
+                spot,
+            },
+            "shifted_noise" => {
+                let mut shift = [None; 3];
+
+                for (shift, name) in shift.iter_mut().zip(["shift_x", "shift_y", "shift_z"]) {
+                    let id = self.part(object, name, spot)?;
+                    *shift = Some(id).filter(|&id| self.constant_of(id) != Some(0.0));
+                }
+
+                Step::Noise { noise: self.noise(object, "noise")?, scale_xz: number(object, "xz_scale")?, scale_y: number(object, "y_scale")?, shift, spot }
+            }
+            "shift_a" => Step::Shift { noise: self.noise(object, "argument")?, order: [Some(0), None, Some(2)], spot },
+            "shift_b" => Step::Shift { noise: self.noise(object, "argument")?, order: [Some(2), Some(0), None], spot },
+            "shift" => Step::Shift { noise: self.noise(object, "argument")?, order: [Some(0), Some(1), Some(2)], spot },
+            "weird_scaled_sampler" => Step::Rarity {
+                noise: self.noise(object, "noise")?,
+                input: self.part(object, "input", spot)?,
+                wide: object.get("rarity_value_mapper").and_then(Value::as_str) == Some("type_2"),
+                spot,
+            },
+            "old_blended_noise" => {
+                self.program.blended.push(BlendedShape {
+                    xz_scale: number(object, "xz_scale")?,
+                    y_scale: number(object, "y_scale")?,
+                    xz_factor: number(object, "xz_factor")?,
+                    y_factor: number(object, "y_factor")?,
+                    smear: number(object, "smear_scale_multiplier")?,
+                });
+                Step::Blended { shape: self.program.blended.len() - 1, spot }
+            }
+            "range_choice" => Step::Range {
+                input: self.part(object, "input", spot)?,
+                low: number(object, "min_inclusive")? as f32,
+                high: number(object, "max_exclusive")? as f32,
+                inside: self.part(object, "when_in_range", spot)?,
+                outside: self.part(object, "when_out_of_range", spot)?,
+            },
+            "spline" => match self.spline(object.get("spline").ok_or("a spline is empty")?, spot)? {
+                SplineValue::Constant(value) => Step::Constant(value),
+                SplineValue::Spline(spline) => Step::Spline { spline },
+            },
+            _ => return Err(format!("formulas of the kind {kind} are not supported")),
+        };
+        Ok(self.push(step))
+    }
+
+    fn spline(&mut self, json: &Value, spot: Spot) -> Result<SplineValue> {
+        if let Some(value) = json.as_f64() {
+            return Ok(SplineValue::Constant(value as f32));
+        }
+
+        // The same spline often returns at many places inside of others.
+        let key = (json.to_string(), spot);
+
+        if let Some(&known) = self.spline_ids.get(&key) {
+            return Ok(SplineValue::Spline(known));
+        }
+
+        let object = json.as_object().ok_or("this is not a spline")?;
+        let coordinate = self.part(object, "coordinate", spot)?;
+        let points = object.get("points").and_then(Value::as_array).ok_or("a spline has no points")?;
+        let mut spline = Spline { coordinate, locations: Vec::new(), values: Vec::new(), slopes: Vec::new() };
+
+        for point in points {
+            let point = point.as_object().ok_or("this is not a point of a spline")?;
+            spline.locations.push(number(point, "location")? as f32);
+            spline.slopes.push(number(point, "derivative")? as f32);
+            spline.values.push(self.spline(point.get("value").ok_or("a point has no value")?, spot)?);
+        }
+
+        self.program.splines.push(spline);
+        let id = self.program.splines.len() - 1;
+        self.spline_ids.insert(key, id);
+        Ok(SplineValue::Spline(id))
+    }
+
+    fn noise(&mut self, object: &Map<String, Value>, name: &str) -> Result<usize> {
+        let id = object.get(name).and_then(Value::as_str).ok_or("noises without a name are not supported")?;
+
+        if let Some(&known) = self.noise_ids.get(id) {
+            return Ok(known);
+        }
+
+        let noise = self.noises.get(id).and_then(Value::as_object).ok_or_else(|| format!("there is no noise called {id}"))?;
+        let amplitudes: Vec<f64> = noise.get("amplitudes").and_then(Value::as_array).ok_or("a noise has no amplitudes")?.iter().filter_map(Value::as_f64).collect();
+        let seed_name = noise.get("seed_name").and_then(Value::as_str).ok_or("a noise has no seed")?;
+        self.program.noises.push(NoiseShape::new(seed_name, number(noise, "first_octave")? as i32, &amplitudes));
+        self.noise_ids.insert(id.to_owned(), self.program.noises.len() - 1);
+        Ok(self.program.noises.len() - 1)
+    }
+}

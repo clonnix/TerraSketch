@@ -1,0 +1,21 @@
+[package]
+name = "terrasketch-native"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "The part of TerraSketch that looks at millions of seeds"
+
+[lib]
+name = "terrasketch"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = { version = "0.21", default-features = false }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

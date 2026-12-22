@@ -12,6 +12,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.Noises;
@@ -62,9 +63,21 @@ final class FormulaExport {
     }
 
     private JsonElement write(DensityFunction function) {
-        JsonElement json = DensityFunction.HOLDER_HELPER_CODEC.encodeStart(this.ops, function).getOrThrow();
+        // Mods can put a named formula directly inside of another one, which the game cannot write down.
+        DensityFunction plain = function.mapAll(FormulaExport::withoutName);
+        JsonElement json = DensityFunction.HOLDER_HELPER_CODEC.encodeStart(this.ops, plain).getOrThrow();
         this.open.add(json);
         return json;
+    }
+
+    private static DensityFunction withoutName(DensityFunction function) {
+        DensityFunction found = function;
+
+        while (found instanceof DensityFunctions.HolderHolder named) {
+            found = named.function().value();
+        }
+
+        return found;
     }
 
     /** Adds everything that is mentioned by name, until nothing new is mentioned any more. */
