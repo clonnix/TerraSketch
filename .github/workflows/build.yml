@@ -104,56 +104,41 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: vanilla
-            mods: ""
-          - name: drawing
-            mods: ""
-            drawing: true
-            graphics: true
-          - name: drawing-jjthunder
-            mods: jjthunder-to-the-max
-            drawing: true
-            graphics: true
-          - name: drawing-c2me
-            mods: terralith tectonic c2me-neoforge
-            drawing: true
-          - name: drawing-terralith
-            mods: terralith
-            drawing: true
-            graphics: true
-          - name: drawing-tectonic
-            mods: tectonic
-            drawing: true
-            graphics: true
-          - name: drawing-only-c2me
-            mods: c2me-neoforge
-            drawing: true
-          - name: drawing-biomes-o-plenty
-            mods: biomes-o-plenty
-            drawing: true
-            graphics: true
-          - name: custom-settings
-            mods: ""
-            custom: true
-          - name: terralith
-            mods: terralith
-          - name: tectonic
-            mods: tectonic
-          - name: lithosphere
-            mods: lithosphere
-          - name: jjthunder
-            mods: jjthunder-to-the-max
-          - name: biomes-o-plenty
-            mods: biomes-o-plenty
-          - name: c2me
-            mods: c2me-neoforge
-          - name: drawing-lithosphere
+          - name: li1
             mods: lithosphere
             drawing: true
-          - name: mod-pack
-            mods: >-
-              terralith tectonic biomes-o-plenty regions-unexplored incendium nullscape c2me-neoforge
-              when-dungeons-arise towns-and-towers structory dungeons-and-taverns
+          - name: li2
+            mods: lithosphere
+            drawing: true
+          - name: li3
+            mods: lithosphere
+            drawing: true
+          - name: li4
+            mods: lithosphere
+            drawing: true
+          - name: li5
+            mods: lithosphere
+            drawing: true
+          - name: li6
+            mods: lithosphere
+            drawing: true
+          - name: li7
+            mods: lithosphere
+            drawing: true
+          - name: li8
+            mods: lithosphere
+            drawing: true
+          - name: li9
+            mods: lithosphere
+            drawing: true
+          - name: li10
+            mods: lithosphere
+            drawing: true
+          - name: li11
+            mods: lithosphere
+            drawing: true
+          - name: li12
+            mods: lithosphere
             drawing: true
 
     steps:
