@@ -78,6 +78,8 @@ more you draw, the rarer that is. A drawing with many details may never reach it
 - The graphics card takes the first look: it checks thousands of seeds at once and only passes on the promising ones.
   This needs OpenGL 4.3, so it does not work on a Mac.
 - Both are first compared with the game itself. If they do not get the same heights, they are not used.
+- For the first look, TerraSketch measures how much every layer of noise changes the ground, and leaves out the ones that
+  hardly do. That works for every terrain mod. The worlds that are left are compared with the exact heights.
 - Terrain with formulas that they do not know, like Lithosphere, is searched with the game's own code. That is slower.
 
 ## Works with
@@ -124,6 +126,11 @@ cd ..
 ```
 
 The mod ends up in `build/mods`. To start the game with the mod, run `./gradlew :neoforge:runClient`.
+
+Some ideas for the search come from other seed finders, all with the MIT License:
+[Cubiomes](https://github.com/Cubitect/cubiomes) by Cubitect (noise at a single height),
+[MountainRangeFinder](https://github.com/Daveofthecave/MountainRangeFinder) by Daveofthecave (the largest noise first) and
+[JUNO](https://github.com/xu-shawn/JUNO-Project) by Justin Parker (no small shifts on the graphics card).
 
 The screen uses the font Hanken Grotesk (SIL Open Font License) and icons from Lucide (ISC License). Their licenses are
 in the mod file.

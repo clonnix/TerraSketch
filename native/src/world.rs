@@ -331,7 +331,7 @@ impl<'a> World<'a> {
             Step::Ceiling(a) => self.get(a).map(f32::ceil),
             Step::Coordinate { axis, spot } => self.place(spot)[axis as usize].map(|value| value as f32),
             Step::Gradient { from_y, to_y, from, to } => self.y.map(|y| (from + ((y - from_y) / (to_y - from_y)).clamp(0.0, 1.0) * (to - from)) as f32),
-            Step::Noise { noise, scale_xz, scale_y, shift, spot } => {
+            Step::Noise { noise, scale_xz, scale_y, shift, spot, mask } => {
                 let shifts = shift.map(|id| id.map(|id| self.get(id)));
                 let mut place = self.place(spot);
 
@@ -341,7 +341,18 @@ impl<'a> World<'a> {
                     }
                 }
 
-                self.noise(noise, &place)
+                if mask & self.program.noises[noise].mask() == 0 {
+                    return [0.0; LANES];
+                }
+
+                self.prepare(noise);
+                let space = &self.octaves[self.program.spaces[noise]..];
+
+                if scale_y == 0.0 && shift[1].is_none() {
+                    self.program.noises[noise].flat(space, &place[0], &place[2], mask)
+                } else {
+                    self.program.noises[noise].at(space, &place[0], &place[1], &place[2], mask)
+                }
             }
             Step::Shift { noise, order, spot } => {
                 let place = self.place(spot);
@@ -398,17 +409,20 @@ impl<'a> World<'a> {
     }
 
     #[inline(always)]
-    fn noise(&mut self, index: usize, place: &[Places; 3]) -> Lanes {
+    /// Shuffles the tables of a noise the first time that something asks for it in this world.
+    fn prepare(&mut self, index: usize) {
         let shape = &self.program.noises[index];
         let start = self.program.spaces[index];
-        let space = start..start + shape.len();
 
         if self.shuffled[index] != self.turn {
             self.shuffled[index] = self.turn;
-            shape.shuffle(&self.positions, &mut self.octaves[space.clone()]);
+            shape.shuffle(&self.positions, &mut self.octaves[start..start + shape.len()]);
         }
+    }
 
-        shape.at(&self.octaves[space], &place[0], &place[1], &place[2])
+    fn noise(&mut self, index: usize, place: &[Places; 3]) -> Lanes {
+        self.prepare(index);
+        self.program.noises[index].at(&self.octaves[self.program.spaces[index]..], &place[0], &place[1], &place[2], u32::MAX)
     }
 
     fn spline(&mut self, index: usize, lane: usize) -> f32 {

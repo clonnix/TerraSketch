@@ -15,10 +15,13 @@ pub struct Octave {
     /// A little longer than needed, because places are read four bytes at a time.
     table: [u8; 260],
     offset: [f64; 3],
+    /// Most noise is read at height 0 only. For that, the first two of three lookups are the same for a whole column of
+    /// cells, below and above that height.
+    columns: [[u8; 2]; 258],
 }
 
 impl Octave {
-    pub const EMPTY: Self = Self { table: [0; 260], offset: [0.0; 3] };
+    pub const EMPTY: Self = Self { table: [0; 260], offset: [0.0; 3], columns: [[0; 2]; 258] };
 
     pub fn shuffle(&mut self, random: &mut Xoroshiro) {
         self.offset = [random.next_f64() * 256.0, random.next_f64() * 256.0, random.next_f64() * 256.0];
@@ -27,6 +30,62 @@ impl Octave {
         for i in 0..256 {
             let other = i + random.next_below(256 - i as u32) as usize;
             self.table.swap(i, other);
+        }
+
+        self.table.copy_within(..4, 256);
+        let height = self.offset[1] as usize;
+
+        for i in 0..258 {
+            let below = self.table[i & 255] as usize + height;
+            self.columns[i] = [self.table[below & 255], self.table[below + 1 & 255]];
+        }
+    }
+
+    /// The noise at height 0. An idea from Cubiomes, which also keeps what belongs to that height.
+    #[inline(always)]
+    pub fn flat(&self, x: &Places, z: &Places) -> Lanes {
+        let (cell_x, inside_x) = Self::split(x, self.offset[0]);
+        let (cell_z, inside_z) = Self::split(z, self.offset[2]);
+        let inside_y = [(self.offset[1] - self.offset[1].floor()) as f32; LANES];
+
+        #[cfg(target_arch = "x86_64")]
+        if cfg!(target_feature = "avx2") {
+            return unsafe { self.flat_avx2(&cell_x, &cell_z, &inside_x, &inside_y, &inside_z) };
+        }
+
+        self.blend_plain(&cell_x, &[self.offset[1] as i32 & 255; LANES], &cell_z, &inside_x, &inside_y, &inside_z, &inside_y)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    unsafe fn flat_avx2(&self, cx: &[i32; LANES], cz: &[i32; LANES], x: &Lanes, y: &Lanes, z: &Lanes) -> Lanes {
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let byte = _mm256_set1_epi32(255);
+            let cz = _mm256_loadu_si256(cz.as_ptr().cast());
+            // Every one of these reads four bytes: below and above, for this cell and the next one.
+            let columns = _mm256_i32gather_epi32::<2>(self.columns.as_ptr().cast(), _mm256_loadu_si256(cx.as_ptr().cast()));
+            // And these read the cell and the one behind it.
+            let row = |column: __m256i| {
+                let index = _mm256_and_si256(_mm256_add_epi32(_mm256_and_si256(column, byte), cz), byte);
+                _mm256_i32gather_epi32::<1>(self.table.as_ptr().cast(), index)
+            };
+            let (h00, h01) = (row(columns), row(_mm256_srli_epi32::<8>(columns)));
+            let (h10, h11) = (row(_mm256_srli_epi32::<16>(columns)), row(_mm256_srli_epi32::<24>(columns)));
+            let ones = _mm256_set1_ps(1.0);
+            let (x0, y0, z0) = (_mm256_loadu_ps(x.as_ptr()), _mm256_loadu_ps(y.as_ptr()), _mm256_loadu_ps(z.as_ptr()));
+            let (x1, y1, z1) = (_mm256_sub_ps(x0, ones), _mm256_sub_ps(y0, ones), _mm256_sub_ps(z0, ones));
+            let blend = |t: __m256, from: __m256, to: __m256| _mm256_fmadd_ps(t, _mm256_sub_ps(to, from), from);
+            let (u, v, w) = (smooth_avx2(x0), smooth_avx2(y0), smooth_avx2(z0));
+            let side = |shift: bool, z: __m256| {
+                let hash = |hash: __m256i| if shift { _mm256_srli_epi32::<8>(hash) } else { hash };
+                blend(v, blend(u, slope_avx2(hash(h00), x0, y0, z), slope_avx2(hash(h10), x1, y0, z)),
+                    blend(u, slope_avx2(hash(h01), x0, y1, z), slope_avx2(hash(h11), x1, y1, z)))
+            };
+            let mut result = [0.0; LANES];
+            _mm256_storeu_ps(result.as_mut_ptr(), blend(w, side(false, z0), side(true, z1)));
+            result
         }
     }
 
@@ -162,6 +221,36 @@ impl Octave {
     }
 }
 
+/// How the noise rises from a corner. The lowest four bits choose a direction, and work as signs once they are in front.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+unsafe fn slope_avx2(hash: std::arch::x86_64::__m256i, x: std::arch::x86_64::__m256, y: std::arch::x86_64::__m256, z: std::arch::x86_64::__m256) -> std::arch::x86_64::__m256 {
+    use std::arch::x86_64::*;
+
+    unsafe {
+        let bit3 = _mm256_castsi256_ps(_mm256_slli_epi32::<28>(hash));
+        let bit2 = _mm256_castsi256_ps(_mm256_slli_epi32::<29>(hash));
+        let sign = _mm256_set1_epi32(i32::MIN);
+        let bit1 = _mm256_castsi256_ps(_mm256_and_si256(_mm256_slli_epi32::<30>(hash), sign));
+        let bit0 = _mm256_castsi256_ps(_mm256_slli_epi32::<31>(hash));
+        let u = _mm256_blendv_ps(x, y, bit3);
+        let special = _mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_and_si256(hash, _mm256_set1_epi32(13)), _mm256_set1_epi32(12)));
+        let v = _mm256_blendv_ps(y, _mm256_blendv_ps(z, x, special), _mm256_or_ps(bit3, bit2));
+        _mm256_add_ps(_mm256_xor_ps(u, bit0), _mm256_xor_ps(v, bit1))
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+unsafe fn smooth_avx2(t: std::arch::x86_64::__m256) -> std::arch::x86_64::__m256 {
+    use std::arch::x86_64::*;
+
+    unsafe {
+        let inner = _mm256_fmadd_ps(t, _mm256_fmsub_ps(t, _mm256_set1_ps(6.0), _mm256_set1_ps(15.0)), _mm256_set1_ps(10.0));
+        _mm256_mul_ps(_mm256_mul_ps(_mm256_mul_ps(t, t), t), inner)
+    }
+}
+
 #[inline(always)]
 fn smooth(t: f32) -> f32 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
@@ -202,6 +291,20 @@ impl NoiseShape {
         let largest = self.octaves.iter().map(|octave| octave.2.abs()).fold(0.0, f32::max);
         self.octaves.retain(|octave| octave.2.abs() >= largest * smallest);
         self
+    }
+
+    /// Leaves out octaves whose bit is not set.
+    pub fn keep(&mut self, mask: u32) {
+        let mut bit = 0;
+        self.octaves.retain(|_| {
+            bit += 1;
+            mask >> (bit - 1) & 1 == 1
+        });
+    }
+
+    /// One bit for every octave.
+    pub fn mask(&self) -> u32 {
+        ((1u64 << self.octaves.len().min(32)) as u32).wrapping_sub(1)
     }
 
     pub fn name(&self) -> &Name {
@@ -245,14 +348,29 @@ impl NoiseShape {
     }
 
     #[inline(always)]
-    pub fn at(&self, space: &[Octave], x: &Places, y: &Places, z: &Places) -> Lanes {
+    pub fn at(&self, space: &[Octave], x: &Places, y: &Places, z: &Places, mask: u32) -> Lanes {
+        self.sum(space, mask, |octave, scale| octave.at(&x.map(|x| x * scale), &y.map(|y| y * scale), &z.map(|z| z * scale)))
+    }
+
+    /// At height 0, and only with the octaves of the mask.
+    #[inline(always)]
+    pub fn flat(&self, space: &[Octave], x: &Places, z: &Places, mask: u32) -> Lanes {
+        self.sum(space, mask, |octave, scale| octave.flat(&x.map(|x| x * scale), &z.map(|z| z * scale)))
+    }
+
+    #[inline(always)]
+    fn sum(&self, space: &[Octave], mask: u32, read: impl Fn(&Octave, f64) -> Lanes) -> Lanes {
         let count = self.octaves.len();
         let mut sum = [0.0; LANES];
 
         for (i, &(_, frequency, weight)) in self.octaves.iter().enumerate() {
+            if mask >> i & 1 == 0 {
+                continue;
+            }
+
             for half in 0..2 {
                 let scale = if half == 0 { frequency } else { frequency * STRETCH };
-                let noise = space[half * count + i].at(&x.map(|x| x * scale), &y.map(|y| y * scale), &z.map(|z| z * scale));
+                let noise = read(&space[half * count + i], scale);
 
                 for lane in 0..LANES {
                     sum[lane] += noise[lane] * weight;

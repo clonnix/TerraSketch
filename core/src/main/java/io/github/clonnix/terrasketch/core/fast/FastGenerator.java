@@ -67,7 +67,7 @@ public final class FastGenerator {
      */
     public record Shaders(int octaves, String shuffle, String look, int[] names, int[] numbers) {
         /** The size of one shuffled table. */
-        public static final int TABLE_BYTES = 68 * 4;
+        public static final int TABLE_BYTES = 196 * 4;
         public static final int PROBE_BYTES = 12 * 4;
         /** How far the drawing can move to each side, in steps of the grid. */
         public static final int RANGE = 14;

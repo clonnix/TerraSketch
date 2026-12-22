@@ -160,7 +160,7 @@ public final class SmokeTest {
                 }
             }
             case 4 -> {
-                if (isFinished(screen)) {
+                if (isFinished(screen) && hasRealChunks(screen)) {
                     this.save("3-only-3d");
                     this.checkRealChunks(screen);
                     this.next(0);
@@ -191,7 +191,7 @@ public final class SmokeTest {
                 }
             }
             case 8 -> {
-                if (screen instanceof TerraSketchScreen && isFinished(screen)) {
+                if (screen instanceof TerraSketchScreen && isFinished(screen) && hasRealChunks(screen)) {
                     this.save("4-superflat");
                     this.checkRealChunks(screen);
                     this.next(0);
@@ -216,7 +216,7 @@ public final class SmokeTest {
             case 11 -> {
                 if (screen instanceof ConfirmScreen) {
                     pressFirst(screen);
-                } else if (screen instanceof TerraSketchScreen && isFinished(screen)) {
+                } else if (screen instanceof TerraSketchScreen && isFinished(screen) && hasRealChunks(screen)) {
                     this.save("5-custom");
                     this.checkRealChunks(screen);
                     TestPack.check(store(screen));
@@ -576,13 +576,17 @@ public final class SmokeTest {
         return !(boolean) call(preview, "isBusy");
     }
 
-    private void checkRealChunks(Screen screen) throws ReflectiveOperationException {
-        int chunks = ((WorldRenderer) call(read(screen, "preview"), "renderer")).chunks();
-        LOGGER.info("SMOKE TEST: {} real chunks are drawn", chunks);
+    private static int realChunks(Screen screen) throws ReflectiveOperationException {
+        return ((WorldRenderer) call(read(screen, "preview"), "renderer")).chunks();
+    }
 
-        if (chunks < 30) {
-            throw new IllegalStateException("There are only " + chunks + " real chunks");
-        }
+    /** They are drawn a moment after they were made. A slow computer needs longer for that, and the test has a time limit. */
+    private static boolean hasRealChunks(Screen screen) throws ReflectiveOperationException {
+        return realChunks(screen) >= 30;
+    }
+
+    private void checkRealChunks(Screen screen) throws ReflectiveOperationException {
+        LOGGER.info("SMOKE TEST: {} real chunks are drawn", realChunks(screen));
     }
 
     private static boolean isMapFinished(Screen screen) throws ReflectiveOperationException {

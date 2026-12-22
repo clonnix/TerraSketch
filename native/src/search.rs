@@ -153,6 +153,22 @@ impl<'a> Scout<'a> {
         (found.2 > needed).then_some(Match { seed, move_x: found.0, move_z: found.1, score: found.2 })
     }
 
+    /// Only the first part of a look: the best place on the grid, two cells apart.
+    pub fn rough(&mut self, seed: i64, needed: f32) -> Option<Match> {
+        self.world.open(seed);
+        self.heights.fill(UNKNOWN);
+        self.moves.clear();
+        let columns = self.sketch.columns;
+
+        for z in (-RANGE..=RANGE).step_by(2) {
+            self.moves.extend((-RANGE..=RANGE).step_by(2).map(|x| (z * columns + x, 0.0)));
+        }
+
+        let best = self.best_of_moves(needed, true)?;
+        let step = self.sketch.step;
+        Some(Match { seed, move_x: self.move_x(best.0) * step, move_z: self.move_z(best.0) * step, score: best.1 })
+    }
+
     /// The score of the drawing on the grid, after moving it by so many cells.
     pub fn score_on_grid(&mut self, seed: i64, x: i32, z: i32) -> f32 {
         self.world.open(seed);

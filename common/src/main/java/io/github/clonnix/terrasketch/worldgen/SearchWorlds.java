@@ -28,6 +28,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
     private static final int STEP = 16;
     /** How far above solid ground there can be a roof of a cave. */
     private static final int ROOF = 80;
+    private static final int ROOF_STEP = 4;
     private static final long[] EXAMPLES = {11L, 222L, 3333L, 44444L};
     private static final int SAMPLES_PER_EXAMPLE = 256;
     private static final int GROUPS = 64;
@@ -270,11 +271,14 @@ final class SearchWorlds implements SeedSearch.Worlds {
 
             int air = solid + STEP;
 
+            // Above flooded caves at the coast, the ground can be a roof of only five blocks.
+            int step = solid < SearchWorlds.this.settings.seaLevel() ? ROOF_STEP : ROOF_STEP * 2;
+
             // Large steps can go straight through a thin roof of a cave, and that roof is the ground to stand on.
-            for (int y = Math.min(solid + ROOF, SearchWorlds.this.maxY - STEP) + STEP / 2; y > solid; y -= STEP) {
+            for (int y = Math.min(solid + ROOF, SearchWorlds.this.maxY - STEP); y > solid; y -= step) {
                 if (this.isSolid(x, y, z)) {
                     solid = y;
-                    air = y + STEP / 2;
+                    air = y + step;
                     break;
                 }
             }

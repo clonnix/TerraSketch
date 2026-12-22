@@ -1,7 +1,7 @@
 //! The ground of a world, as high as the search needs to know it.
 
 use crate::noise::{LANES, lerp};
-use crate::program::{Compiler, Id, Program, Spot};
+use crate::program::{Compiler, Id, Program, Spot, Step};
 use crate::world::World;
 
 const STEP: i32 = 16;
@@ -18,6 +18,8 @@ const GROUP: usize = 16;
 const LARGEST_ERROR: i32 = 20;
 /// Octaves that are smaller than this part of the largest one hardly change an estimate.
 const DETAIL: f32 = 0.1;
+/// How many blocks an estimate may change for most places when it leaves out noise that does not matter much.
+const TRIMMED_ERROR: i32 = 5;
 
 /// The order that the game has them in.
 const CLIMATE: [&str; 6] = ["temperature", "vegetation", "continents", "erosion", "depth", "ridges"];
@@ -80,6 +82,7 @@ impl Generator {
             generator.learn();
 
             if generator.error <= LARGEST_ERROR {
+                generator.trim();
                 return Ok(generator);
             }
         }
@@ -145,6 +148,85 @@ impl Generator {
         self.error = errors[errors.len() * 3 / 4];
     }
 
+    /// Leaves out as many octaves as possible while the ground stays about the same.
+    fn trim(&mut self) {
+        let influences = self.influences();
+        let (mut low, mut high) = (0, influences.len());
+
+        while low < high {
+            let middle = (low + high).div_ceil(2);
+            if self.without(&influences, middle).1 <= TRIMMED_ERROR { low = middle } else { high = middle - 1 }
+        }
+
+        let (whole, steps, error) = (self.glimpse.clone(), self.steps.clone(), self.error);
+        self.glimpse = self.without(&influences, low).0;
+        self.learn();
+
+        // A little worse is fine, because many more seeds in the same time are worth more.
+        if self.error > LARGEST_ERROR.max(error + TRIMMED_ERROR + 1) {
+            (self.glimpse, self.steps, self.error) = (whole, steps, error);
+        }
+    }
+
+    /// How much every octave of every noise changes the ground, from the least to the most: the step, the octave, and the
+    /// average square of the difference in blocks. Mods combine dozens of noises, and most of them hardly do anything.
+    pub fn influences(&self) -> Vec<(usize, u32, f32)> {
+        let places = self.places();
+        let whole = self.heights_at(&self.glimpse, &places);
+        let mut masks = vec![u32::MAX; self.glimpse.nodes.len()];
+        let mut influences = Vec::new();
+        let needed = self.glimpse.needed(self.depth);
+
+        for id in 0..masks.len() {
+            if let Step::Noise { noise, .. } = self.glimpse.nodes[id].step && needed[id] {
+                for octave in 0..self.glimpse.noises[noise].len() as u32 / 2 {
+                    masks[id] = !(1 << octave);
+                    let without = self.heights_at(&self.glimpse.trimmed(self.depth, &masks), &places);
+                    let change = whole.iter().zip(&without).map(|(a, b)| (a - b).pow(2) as f32).sum::<f32>() / whole.len() as f32;
+                    influences.push((id, octave, change));
+                }
+
+                masks[id] = u32::MAX;
+            }
+        }
+
+        influences.sort_by(|a, b| a.2.total_cmp(&b.2));
+        influences
+    }
+
+    /// The program without so many of the octaves that matter the least, and how far that is off for most places.
+    pub fn without(&self, influences: &[(usize, u32, f32)], count: usize) -> (Program, i32) {
+        let mut masks = vec![u32::MAX; self.glimpse.nodes.len()];
+
+        for &(id, octave, _) in &influences[..count] {
+            masks[id] &= !(1 << octave);
+        }
+
+        let places = self.places();
+        let program = self.glimpse.trimmed(self.depth, &masks);
+        let (whole, less) = (self.heights_at(&self.glimpse, &places), self.heights_at(&program, &places));
+        let mut errors: Vec<i32> = whole.iter().zip(&less).map(|(a, b)| (a - b).abs()).collect();
+        errors.sort_unstable();
+        (program, errors[errors.len() * 3 / 4])
+    }
+
+    fn places(&self) -> Vec<(i64, [i32; LANES], [i32; LANES])> {
+        (0..128).map(|i| (1000 + i / 4, std::array::from_fn(|lane| (i as i32 * 8 + lane as i32) * 709 % 9001), std::array::from_fn(|lane| (i as i32 * 8 + lane as i32) * 1013 % 8009))).collect()
+    }
+
+    fn heights_at(&self, program: &Program, places: &[(i64, [i32; LANES], [i32; LANES])]) -> Vec<i32> {
+        let mut world = World::new(program);
+        let mut opened = i64::MIN;
+        places.iter().flat_map(|(seed, x, z)| {
+            if *seed != opened {
+                world.open(*seed);
+                opened = *seed;
+            }
+
+            self.depths(&mut world, x, z).map(|depth| self.usual_height(depth))
+        }).collect()
+    }
+
     fn usual_height(&self, depth: f32) -> i32 {
         let after = self.steps.partition_point(|step| step.0 <= depth);
 
@@ -199,11 +281,21 @@ impl Generator {
         // Large steps can go straight through a thin roof of a cave, and that roof is the ground to stand on. The lanes
         // that are left already look closer at the ground that was found.
         const NEAR: [i32; LANES] = [4, 8, 12, 24, 40, 56, 72, 88];
+        // Above flooded caves at the coast, the ground can be a roof of only five blocks.
+        const BETWEEN: [i32; LANES] = [16, 20, 28, 32, 36, 44, 48, 52];
         let near = NEAR.map(|above| found + above);
         let is_solid = solid(&near);
         let is_ground = |lane: usize| is_solid[lane] && near[lane] < self.max_y;
-        let ground = if let Some(lane) = (3..LANES).rev().find(|&lane| is_ground(lane)) {
-            near[lane]
+        let high = (3..LANES).rev().find(|&lane| is_ground(lane)).map(|lane| near[lane]);
+        let thin = if found < self.sea_level {
+            let between = BETWEEN.map(|above| found + above);
+            let is_solid = solid(&between);
+            (0..LANES).rev().find(|&lane| is_solid[lane] && between[lane] < self.max_y).map(|lane| between[lane])
+        } else {
+            None
+        };
+        let ground = if let Some(height) = high.max(thin) {
+            height
         } else if is_ground(1) {
             found + if is_ground(2) { 12 } else { 8 }
         } else {

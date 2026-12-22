@@ -6,8 +6,9 @@ use crate::search::{RANGE, Sketch};
 use crate::terrain::Generator;
 use std::fmt::Write;
 
-/// Numbers per octave: the shuffled table with four in one, and the offset.
-pub const OCTAVE_SIZE: usize = 68;
+/// Numbers per octave: the shuffled table with four in one, the first two lookups for height 0 with two pairs in one, and
+/// the offset.
+pub const OCTAVE_SIZE: usize = 196;
 /// Every graphics card offers this much fast memory for a group of threads.
 const FAST_MEMORY: usize = 32 * 1024;
 /// The largest grid whose heights are remembered. Drawings that need more calculate some heights several times.
@@ -83,12 +84,39 @@ float bend(float at, float from, float to, float a, float b, float slope_a, floa
     float t = (at - from) / width;
     return mix(a, b, t) + t * (1.0 - t) * mix(slope_a * width - (b - a), (b - a) - slope_b * width, t);
 }
-// All octaves of both halves of a noise.
-float noise(int start, int count, vec3 p) {
+// The same at height 0, which needs less because of the prepared pairs.
+float flat_perlin(int octave, vec2 place) {
+    vec3 start = offset(octave);
+    place += start.xz;
+    vec2 cell = floor(place);
+    vec2 at = place - cell;
+    float height = fract(start.y);
+    ivec2 c = ivec2(cell);
+    int low = pairs(octave, c.x & 255), high = pairs(octave, c.x + 1 & 255);
+    int c00 = (low & 255) + c.y, c01 = (low >> 8) + c.y, c10 = (high & 255) + c.y, c11 = (high >> 8) + c.y;
+    vec3 s = vec3(at.x, height, at.y);
+    s = s * s * s * (s * (s * 6.0 - 15.0) + 10.0);
+    vec4 below = vec4(slope(entry(octave, c00), at.x, height, at.y), slope(entry(octave, c10), at.x - 1.0, height, at.y),
+        slope(entry(octave, c00 + 1), at.x, height, at.y - 1.0), slope(entry(octave, c10 + 1), at.x - 1.0, height, at.y - 1.0));
+    vec4 above = vec4(slope(entry(octave, c01), at.x, height - 1.0, at.y), slope(entry(octave, c11), at.x - 1.0, height - 1.0, at.y),
+        slope(entry(octave, c01 + 1), at.x, height - 1.0, at.y - 1.0), slope(entry(octave, c11 + 1), at.x - 1.0, height - 1.0, at.y - 1.0));
+    vec4 all = mix(below, above, s.y);
+    return mix(mix(all.x, all.y, s.x), mix(all.z, all.w, s.x), s.z);
+}
+// The octaves of a noise: the frequency and the weight of each, and where its table is.
+float noise(int first, int count, vec3 p) {
     float sum = 0.0;
-    for (int i = start; i < start + count; i++) {
-        vec2 layer = numbers[i].xy;
-        sum += layer.y * perlin(i, p * layer.x);
+    for (int i = first; i < first + count; i++) {
+        vec3 layer = numbers[i].xyz;
+        sum += layer.y * perlin(int(layer.z), p * layer.x);
+    }
+    return sum;
+}
+float flat_noise(int first, int count, vec2 p) {
+    float sum = 0.0;
+    for (int i = first; i < first + count; i++) {
+        vec3 layer = numbers[i].xyz;
+        sum += layer.y * flat_perlin(int(layer.z), p * layer.x);
     }
     return sum;
 }
@@ -149,7 +177,10 @@ void main() {{
     uvec2 high = next();
     state = names[octave * 3u + 1u] ^ uvec4(low, high);
     uint start = work * {OCTAVE_SIZE}u;
-    for (uint i = 0u; i < 3u; i++) result[start + 64u + i] = floatBitsToUint(next_offset());
+    vec3 offset = vec3(next_offset(), 0.0, 0.0);
+    offset.y = next_offset();
+    offset.z = next_offset();
+    for (uint i = 0u; i < 3u; i++) result[start + 192u + i] = floatBitsToUint(offset[i]);
     uint own = gl_LocalInvocationID.x * 64u;
     for (uint i = 0u; i < 64u; i++) table[own + i] = i * 0x04040404u + 0x03020100u;
     for (uint i = 0u; i < 256u; i++) {{
@@ -161,6 +192,17 @@ void main() {{
         table[second] ^= (a ^ b) << ((other & 3u) << 3);
     }}
     for (uint i = 0u; i < 64u; i++) result[start + i] = table[own + i];
+    // Most noise is read at height 0 only, where the first two of three lookups are always the same ones.
+    uint height = uint(offset.y);
+    for (uint i = 0u; i < 256u; i += 2u) {{
+        uint pairs = 0u;
+        for (uint side = 0u; side < 4u; side++) {{
+            uint cell = i + (side >> 1);
+            uint below = (table[own + (cell >> 2)] >> ((cell & 3u) << 3) & 255u) + height + (side & 1u) & 255u;
+            pairs |= (table[own + (below >> 2)] >> ((below & 3u) << 3) & 255u) << (side << 3);
+        }}
+        result[start + 64u + (i >> 1)] = pairs;
+    }}
 }}
 ", names.len());
     (code, names.concat())
@@ -173,16 +215,17 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    fn noise(&self, index: usize, place: &str) -> String {
-        format!("noise({}, {}, {place})", self.program.spaces[index], self.program.noises[index].len())
-    }
+    /// Code that reads a noise. The numbers get the frequency, the weight and the table of every octave.
+    fn noise(&self, index: usize, mask: u32, scale: f64, flat: bool, place: &str, numbers: &mut Vec<[f32; 4]>) -> String {
+        let (first, start, half) = (numbers.len(), self.program.spaces[index], self.program.noises[index].len() / 2);
 
-    /// The frequency and the weight of every octave.
-    fn layers(&self) -> Vec<[f32; 4]> {
-        self.program.noises.iter().flat_map(|noise| {
-            let first = noise.layers().map(|(frequency, _, weight)| [frequency, weight, 0.0, 0.0]);
-            first.chain(noise.layers().map(|(_, stretched, weight)| [stretched, weight, 0.0, 0.0]))
-        }).collect()
+        for (i, (frequency, stretched, weight)) in self.program.noises[index].layers().enumerate().filter(|(i, _)| mask >> i & 1 == 1) {
+            numbers.push([(f64::from(frequency) * scale) as f32, weight, (start + i) as f32, 0.0]);
+            numbers.push([(f64::from(stretched) * scale) as f32, weight, (start + half + i) as f32, 0.0]);
+        }
+
+        let count = numbers.len() - first;
+        if count == 0 { "0.0".into() } else { format!("{}({first}, {count}, {place})", if flat { "flat_noise" } else { "noise" }) }
     }
 
     fn place(&self, spot: Spot) -> &'static str {
@@ -218,7 +261,7 @@ impl Writer<'_> {
         code
     }
 
-    fn step(&self, step: &Step) -> Result<String, String> {
+    fn step(&self, step: &Step, numbers: &mut Vec<[f32; 4]>) -> Result<String, String> {
         let v = |id: Id| format!("v{id}");
         Ok(match *step {
             Step::Constant(value) => float(value),
@@ -245,16 +288,27 @@ impl Writer<'_> {
                 let t = ((f64::from(self.sea_level) - from_y) / (to_y - from_y)).clamp(0.0, 1.0);
                 float((from + t * (to - from)) as f32)
             }
-            Step::Noise { noise, scale_xz, scale_y, shift, spot } => {
+            // The frequencies already have the scale in them.
+            Step::Noise { noise, scale_xz, scale_y: 0.0, shift: [None, None, None], spot, mask } => {
+                self.noise(noise, mask, scale_xz, true, &format!("{}.xz", self.place(spot)), numbers)
+            }
+            Step::Noise { noise, scale_xz, scale_y, shift, spot, mask } => {
                 let [x, y, z] = shift.map(|id| id.map_or("0.0".into(), v));
-                let (xz, y_scale) = (float(scale_xz as f32), float(scale_y as f32));
-                self.noise(noise, &format!("{} * vec3({xz}, {y_scale}, {xz}) + vec3({x}, {y}, {z})", self.place(spot)))
+                let xz = float(scale_xz as f32);
+
+                if scale_y == 0.0 && shift[1].is_none() {
+                    self.noise(noise, mask, 1.0, true, &format!("{}.xz * {xz} + vec2({x}, {z})", self.place(spot)), numbers)
+                } else {
+                    self.noise(noise, mask, 1.0, false, &format!("{} * vec3({xz}, {}, {xz}) + vec3({x}, {y}, {z})", self.place(spot), float(scale_y as f32)), numbers)
+                }
             }
             Step::Shift { noise, order, spot } => {
                 let axes = order.map(|axis| axis.map_or("0.0".into(), |axis| format!("{}.{} * 0.25", self.place(spot), ["x", "y", "z"][axis as usize])));
-                format!("{} * 4.0", self.noise(noise, &format!("vec3({})", axes.join(", "))))
+                format!("{} * 4.0", self.noise(noise, u32::MAX, 1.0, false, &format!("vec3({})", axes.join(", ")), numbers))
             }
-            Step::Rarity { noise, input, wide, spot } => format!("rarity(v{input}, {wide}) * abs({})", self.noise(noise, &format!("{} / rarity(v{input}, {wide})", self.place(spot)))),
+            Step::Rarity { noise, input, wide, spot } => {
+                format!("rarity(v{input}, {wide}) * abs({})", self.noise(noise, u32::MAX, 1.0, false, &format!("{} / rarity(v{input}, {wide})", self.place(spot)), numbers))
+            }
             Step::Range { input, low, high, inside, outside } => format!("v{input} >= {} && v{input} < {} ? v{inside} : v{outside}", float(low), float(high)),
             Step::Spline { spline } => format!("spline_{spline}()"),
             Step::Blended { .. } => return Err("the oldest noise is only for the processor".into()),
@@ -266,8 +320,8 @@ fn look(generator: &Generator, cells: usize) -> Result<(String, Vec<f32>), Strin
     let program = &generator.glimpse;
     let writer = Writer { program, sea_level: generator.sea_level };
     let mut code = String::new();
-    // The octaves come first, so their own number is where they are.
-    let mut numbers = writer.layers();
+    let mut numbers = Vec::new();
+    let needed = program.needed(generator.depth);
 
     // Splines read their coordinates from here.
     let _ = writeln!(code, "vec3 here, column;\nfloat {};", (0..program.nodes.len()).map(|id| format!("v{id}")).collect::<Vec<_>>().join(", "));
@@ -278,8 +332,8 @@ fn look(generator: &Generator, cells: usize) -> Result<(String, Vec<f32>), Strin
 
     let _ = writeln!(code, "float depth(ivec2 place) {{\n    here = vec3(place.x, {}, place.y);\n    column = vec3(place.x & ~3, 0, place.y & ~3);", generator.sea_level);
 
-    for (id, node) in program.nodes.iter().enumerate() {
-        let _ = writeln!(code, "    v{id} = {};", writer.step(&node.step)?);
+    for (id, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id]) {
+        let _ = writeln!(code, "    v{id} = {};", writer.step(&node.step, &mut numbers)?);
     }
 
     let _ = writeln!(code, "    return v{};\n}}", generator.depth);
@@ -293,21 +347,21 @@ fn look(generator: &Generator, cells: usize) -> Result<(String, Vec<f32>), Strin
     let remembered = if cells <= MOST_CELLS { cells } else { 1 };
     let used = moves as usize * 16 + 8 + remembered * 4;
     // Where the shuffled tables are read from while looking. Terrain with many octaves reads them from slower memory.
-    let (memory, load) = if octaves * (256 + 16) + used <= FAST_MEMORY {
-        (format!("shared uint tables[{octaves} * 64];
+    let (memory, load) = if octaves * (256 + 512 + 16) + used <= FAST_MEMORY {
+        (format!("shared uint tables[{octaves} * 192];
 shared vec3 offsets[{octaves}];
-uint four(int octave, int index) {{ return tables[octave * 64 + index]; }}
+uint four(int octave, int index) {{ return tables[octave * 192 + index]; }}
 vec3 offset(int octave) {{ return offsets[octave]; }}
-"), format!("    for (uint i = thread; i < {octaves}u * 64u; i += {THREADS}u) tables[i] = shuffled[start + (i >> 6) * {OCTAVE_SIZE}u + (i & 63u)];
+"), format!("    for (uint i = thread; i < {octaves}u * 192u; i += {THREADS}u) tables[i] = shuffled[start + i / 192u * {OCTAVE_SIZE}u + i % 192u];
     for (uint i = thread; i < {octaves}u; i += {THREADS}u) {{
-        uint at = start + i * {OCTAVE_SIZE}u + 64u;
+        uint at = start + i * {OCTAVE_SIZE}u + 192u;
         offsets[i] = vec3(uintBitsToFloat(shuffled[at]), uintBitsToFloat(shuffled[at + 1u]), uintBitsToFloat(shuffled[at + 2u]));
     }}
 "))
     } else {
         (format!("uint four(int octave, int index) {{ return shuffled[start + uint(octave * {OCTAVE_SIZE} + index)]; }}
 vec3 offset(int octave) {{
-    uint at = start + uint(octave * {OCTAVE_SIZE} + 64);
+    uint at = start + uint(octave * {OCTAVE_SIZE} + 192);
     return vec3(uintBitsToFloat(shuffled[at]), uintBitsToFloat(shuffled[at + 1u]), uintBitsToFloat(shuffled[at + 2u]));
 }}
 "), String::new())
@@ -341,6 +395,7 @@ uint start;
     index &= 255;
     return int(four(octave, index >> 2) >> ((index & 3) << 3) & 255u);
 }}
+int pairs(int octave, int index) {{ return int(four(octave, 64 + (index >> 1)) >> ((index & 1) << 4) & 65535u); }}
 {NOISE}
 {code}
 int estimate(ivec2 place) {{

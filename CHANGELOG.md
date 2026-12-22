@@ -12,4 +12,5 @@
 - A graph with the height along the line, and what the found world has there
 - Search for a seed that is like the drawing, until it is as good as you want
 - The search uses all threads of the processor and the graphics card
+- Heights above flooded caves at the coast are right more often
 - Preview worlds that were left behind by a crash are deleted when the game starts

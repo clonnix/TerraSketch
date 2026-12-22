@@ -40,7 +40,8 @@ pub enum Step {
     Ceiling(Id),
     Coordinate { axis: u8, spot: Spot },
     Gradient { from_y: f64, to_y: f64, from: f64, to: f64 },
-    Noise { noise: usize, scale_xz: f64, scale_y: f64, shift: [Option<Id>; 3], spot: Spot },
+    /// Only the octaves of the mask count, one bit for each.
+    Noise { noise: usize, scale_xz: f64, scale_y: f64, shift: [Option<Id>; 3], spot: Spot, mask: u32 },
     /// The noise that places are shifted by. It is always read flat, and once with its directions switched.
     Shift { noise: usize, order: [Option<u8>; 3], spot: Spot },
     /// Noise that is wider in some places, for caves.
@@ -76,7 +77,7 @@ pub struct Node {
     pub work: u32,
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Program {
     pub nodes: Vec<Node>,
     pub splines: Vec<Spline>,
@@ -88,6 +89,105 @@ pub struct Program {
 }
 
 impl Program {
+    /// The octaves that are read for one place, two for every bit of a mask because of the two halves.
+    pub fn octaves_per_place(&self) -> usize {
+        self.nodes.iter().map(|node| match node.step {
+            Step::Noise { noise, mask, .. } => (mask & self.noises[noise].mask()).count_ones() as usize * 2,
+            Step::Shift { noise, .. } | Step::Rarity { noise, .. } => self.noises[noise].len(),
+            _ => 0,
+        }).sum()
+    }
+
+    /// Everything that a formula needs.
+    pub fn needed(&self, root: Id) -> Vec<bool> {
+        let mut needed = vec![false; self.nodes.len()];
+        needed[root as usize] = true;
+
+        // Steps only use the ones before them.
+        for id in (0..self.nodes.len()).rev() {
+            if needed[id] {
+                self.uses(&self.nodes[id].step, &mut |other| needed[other as usize] = true);
+            }
+        }
+
+        needed
+    }
+
+    fn uses(&self, step: &Step, found: &mut impl FnMut(Id)) {
+        match *step {
+            Step::Add(a, b) | Step::Multiply(a, b) | Step::Least(a, b) | Step::Most(a, b) => [a, b].into_iter().for_each(found),
+            Step::Linear(a, ..) | Step::Absolute(a) | Step::Square(a) | Step::Cube(a) | Step::ShrinkNegative(a, _) | Step::Squeeze(a) | Step::Clamp(a, ..)
+            | Step::Root(a) | Step::Inverse(a) | Step::Sine(a) | Step::Cosine(a) | Step::Floor(a) | Step::Ceiling(a) => found(a),
+            Step::Mix(a, b, c) => [a, b, c].into_iter().for_each(found),
+            Step::Noise { shift, mask, .. } if mask != 0 => shift.into_iter().flatten().for_each(found),
+            Step::Rarity { input, .. } => found(input),
+            Step::Range { input, inside, outside, .. } => [input, inside, outside].into_iter().for_each(found),
+            Step::Spline { spline } => self.spline_uses(spline, found),
+            Step::Constant(_) | Step::Coordinate { .. } | Step::Gradient { .. } | Step::Noise { .. } | Step::Shift { .. } | Step::Blended { .. } => {}
+        }
+    }
+
+    fn spline_uses(&self, index: usize, found: &mut dyn FnMut(Id)) {
+        let spline = &self.splines[index];
+        found(spline.coordinate);
+
+        for value in &spline.values {
+            if let SplineValue::Spline(inner) = *value {
+                self.spline_uses(inner, found);
+            }
+        }
+    }
+
+    /// The same formulas without some octaves. Those that nothing reads anymore do not have to be shuffled either.
+    pub fn trimmed(&self, root: Id, masks: &[u32]) -> Self {
+        let mut program = self.clone();
+
+        for (node, &mask) in program.nodes.iter_mut().zip(masks) {
+            if let Step::Noise { mask: own, .. } = &mut node.step {
+                *own &= mask;
+            }
+        }
+
+        let needed = program.needed(root);
+        let mut read = vec![0u32; program.noises.len()];
+
+        for (node, needed) in program.nodes.iter_mut().zip(needed) {
+            if !needed {
+                node.step = Step::Constant(0.0);
+            }
+
+            match node.step {
+                Step::Noise { noise, mask, .. } => read[noise] |= mask,
+                Step::Shift { noise, .. } | Step::Rarity { noise, .. } => read[noise] = u32::MAX,
+                _ => {}
+            }
+        }
+
+        for node in &mut program.nodes {
+            if let Step::Noise { noise, mask, .. } = &mut node.step {
+                // The bits move together with the octaves that are left.
+                let kept = (0..32).filter(|bit| read[*noise] >> bit & 1 == 1);
+                *mask = kept.enumerate().filter(|(_, bit)| *mask >> bit & 1 == 1).fold(0, |all, (place, _)| all | 1 << place);
+            }
+        }
+
+        let mut start = 0;
+
+        for (index, noise) in program.noises.iter_mut().enumerate() {
+            noise.keep(read[index]);
+            program.spaces[index] = start;
+            start += noise.len();
+        }
+
+        for index in program.noises.len()..program.spaces.len() {
+            program.spaces[index] = start;
+            start += BlendedShape::LEN;
+        }
+
+        program.octaves = start;
+        program
+    }
+
     pub fn blended_space(&self, index: usize) -> usize {
         self.spaces[self.noises.len() + index]
     }
@@ -371,7 +471,7 @@ impl<'a> Compiler<'a> {
                 scale_xz: or_number(object, "xz_scale", 1.0),
                 scale_y: or_number(object, "y_scale", 1.0),
                 shift: [None; 3],
-                spot,
+                spot, mask: u32::MAX,
             },
             "shifted_noise" => {
                 let mut shift = [None; 3];
@@ -381,7 +481,7 @@ impl<'a> Compiler<'a> {
                     *shift = Some(id).filter(|&id| self.constant_of(id) != Some(0.0));
                 }
 
-                Step::Noise { noise: self.noise(object, "noise")?, scale_xz: number(object, "xz_scale")?, scale_y: number(object, "y_scale")?, shift, spot }
+                Step::Noise { noise: self.noise(object, "noise")?, scale_xz: number(object, "xz_scale")?, scale_y: number(object, "y_scale")?, shift, spot, mask: u32::MAX }
             }
             "shift_a" => Step::Shift { noise: self.noise(object, "argument")?, order: [Some(0), None, Some(2)], spot },
             "shift_b" => Step::Shift { noise: self.noise(object, "argument")?, order: [Some(2), Some(0), None], spot },
