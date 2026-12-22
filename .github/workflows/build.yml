@@ -117,7 +117,7 @@ jobs:
         run: for i in 1 2 3 4; do ./gradlew :neoforge:smokeTestClasses && break || sleep 60; done
 
       - name: Play through the mod
-        timeout-minutes: 40
+        timeout-minutes: 25
         env:
           SMOKE_TEST_DRAWING: ${{ matrix.drawing || false }}
           SMOKE_TEST_CUSTOM_SETTINGS: ${{ matrix.custom || false }}

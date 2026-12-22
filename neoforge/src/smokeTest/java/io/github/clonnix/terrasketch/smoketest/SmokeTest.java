@@ -265,7 +265,8 @@ public final class SmokeTest {
                 this.next(5);
             }
             case DRAW + 7 -> {
-                if (isFinished(screen)) {
+                // The real chunks are only drawn in the 3D view, so there is no use in waiting for those here.
+                if ((boolean) call(read(screen, "preview"), "isSettled")) {
                     "minecraft:forest".chars().forEach(letter -> screen.charTyped((char) letter, 0));
                     this.next(5);
                 }
