@@ -1,8 +1,6 @@
 package io.github.clonnix.terrasketch.preview;
 
-import io.github.clonnix.terrasketch.core.sketch.Sketch;
 import io.github.clonnix.terrasketch.platform.PlatformHooks;
-import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
 import net.minecraft.SystemReport;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.Services;
@@ -29,14 +27,11 @@ public final class PreviewServer extends MinecraftServer {
     private static final Services NO_SERVICES = new Services(null, ServicesKeySet.EMPTY, null, null);
 
     private final SampleLogger tickTimes = new LocalSampleLogger(4);
-    private final Sketch sketch;
     private volatile boolean started;
 
-    PreviewServer(Thread thread, LevelStorageSource.LevelStorageAccess storage, PackRepository packs, WorldStem stem,
-                  Sketch sketch) {
+    PreviewServer(Thread thread, LevelStorageSource.LevelStorageAccess storage, PackRepository packs, WorldStem stem) {
         super(thread, storage, packs, stem, Proxy.NO_PROXY, DataFixers.getDataFixer(), NO_SERVICES,
                 LoggerChunkProgressListener::createFromGameruleRadius);
-        this.sketch = sketch;
     }
 
     @Override
@@ -45,7 +40,6 @@ public final class PreviewServer extends MinecraftServer {
         });
         PlatformHooks.INSTANCE.onServerAboutToStart(this);
         this.loadLevel();
-        GeneratorTerrain.bend(this.overworld(), this.sketch);
         PlatformHooks.INSTANCE.onServerStarting(this);
         this.started = true;
         return true;

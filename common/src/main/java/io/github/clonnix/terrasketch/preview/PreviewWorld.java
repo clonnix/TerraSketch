@@ -1,7 +1,6 @@
 package io.github.clonnix.terrasketch.preview;
 
 import io.github.clonnix.terrasketch.TerraSketch;
-import io.github.clonnix.terrasketch.core.sketch.Sketch;
 import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
 import net.minecraft.Util;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
@@ -61,7 +60,7 @@ public final class PreviewWorld implements AutoCloseable {
     private volatile boolean gone;
 
     /** @param onRemoved called for chunks that are too far away to be drawn any longer */
-    public PreviewWorld(CreateWorldScreen screen, long seed, Sketch sketch, Consumer<ChunkPos> onRemoved) {
+    public PreviewWorld(CreateWorldScreen screen, long seed, Consumer<ChunkPos> onRemoved) {
         this.onRemoved = onRemoved;
 
         try {
@@ -73,7 +72,7 @@ public final class PreviewWorld implements AutoCloseable {
         CompletableFuture<PreviewServer> loading;
 
         try {
-            loading = PreviewLoader.start(screen, seed, sketch, this.folder);
+            loading = PreviewLoader.start(screen, seed, this.folder);
         } catch (RuntimeException error) {
             loading = CompletableFuture.failedFuture(error);
         }
@@ -112,7 +111,7 @@ public final class PreviewWorld implements AutoCloseable {
         return this.failed;
     }
 
-    /** The natural terrain of the running world, including everything other mods changed while it started. */
+    /** The terrain of the running world, including everything other mods changed while it started. */
     public GeneratorTerrain terrain() {
         return GeneratorTerrain.of(this.level);
     }

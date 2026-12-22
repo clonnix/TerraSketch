@@ -26,7 +26,7 @@ public final class StrokeLine {
             Stroke.Point after = points.get(Math.min(count - 1, index + 2));
             this.x[i] = curve(before.x(), from.x(), to.x(), after.x(), t);
             this.z[i] = curve(before.z(), from.z(), to.z(), after.z(), t);
-            this.factor[i] = Noise.lerp(from.widthFactor(), to.widthFactor(), t * t * (3.0 - 2.0 * t));
+            this.factor[i] = lerp(from.widthFactor(), to.widthFactor(), t * t * (3.0 - 2.0 * t));
         }
     }
 
@@ -54,43 +54,11 @@ public final class StrokeLine {
     }
 
     /**
-     * Finds the closest part of the line, with the width worked in, so the result never jumps between two parts of the
-     * same line.
+     * Blocks from the edge of the stroke, negative inside of it.
      *
      * @param radius half of the normal width
-     * @return blocks from the edge of the stroke, negative inside of it
      */
-    double edgeDistance(double x, double z, double radius, double[] factorOut) {
-        double best = Double.MAX_VALUE;
-
-        for (int i = this.x.length == 1 ? 0 : 1; i < this.x.length; i++) {
-            int previous = Math.max(0, i - 1);
-            double dx = this.x[i] - this.x[previous];
-            double dz = this.z[i] - this.z[previous];
-            double length = dx * dx + dz * dz;
-            double t = length == 0.0 ? 0.0
-                    : Math.clamp(((x - this.x[previous]) * dx + (z - this.z[previous]) * dz) / length, 0.0, 1.0);
-            double offsetX = x - this.x[previous] - dx * t;
-            double offsetZ = z - this.z[previous] - dz * t;
-            double factor = Noise.lerp(this.factor[previous], this.factor[i], t);
-            double distance = Math.sqrt(offsetX * offsetX + offsetZ * offsetZ) - radius * factor;
-
-            if (distance < best) {
-                best = distance;
-                factorOut[0] = factor;
-            }
-        }
-
-        return best;
-    }
-
-    /** Blocks from the edge of a stroke with this width, negative inside of it. */
     public double edgeDistance(double x, double z, double radius) {
-        return this.edgeDistance(x, z, radius, new double[1]);
-    }
-
-    /** The distance to the middle of the line where the normal width would reach the same edge. */
-    double scaledDistance(double x, double z) {
         double best = Double.MAX_VALUE;
 
         for (int i = this.x.length == 1 ? 0 : 1; i < this.x.length; i++) {
@@ -100,21 +68,14 @@ public final class StrokeLine {
             double length = dx * dx + dz * dz;
             double t = length == 0.0 ? 0.0
                     : Math.clamp(((x - this.x[previous]) * dx + (z - this.z[previous]) * dz) / length, 0.0, 1.0);
-            double offsetX = x - this.x[previous] - dx * t;
-            double offsetZ = z - this.z[previous] - dz * t;
-            best = Math.min(best, Math.sqrt(offsetX * offsetX + offsetZ * offsetZ) / Noise.lerp(this.factor[previous], this.factor[i], t));
+            double distance = Math.hypot(x - this.x[previous] - dx * t, z - this.z[previous] - dz * t);
+            best = Math.min(best, distance - radius * lerp(this.factor[previous], this.factor[i], t));
         }
 
         return best;
     }
 
-    double widestFactor() {
-        double widest = 0.0;
-
-        for (double value : this.factor) {
-            widest = Math.max(widest, value);
-        }
-
-        return widest;
+    private static double lerp(double from, double to, double amount) {
+        return from + (to - from) * amount;
     }
 }

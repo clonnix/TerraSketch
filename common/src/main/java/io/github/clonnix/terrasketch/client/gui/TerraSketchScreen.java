@@ -3,15 +3,16 @@ package io.github.clonnix.terrasketch.client.gui;
 import com.mojang.blaze3d.platform.InputConstants;
 import io.github.clonnix.terrasketch.TerraSketch;
 import io.github.clonnix.terrasketch.client.ScreenButtons;
+import io.github.clonnix.terrasketch.client.Settings;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import io.github.clonnix.terrasketch.core.sketch.Sketch;
+import io.github.clonnix.terrasketch.core.sketch.StrokeKind;
 import io.github.clonnix.terrasketch.core.tile.TileStore;
 import io.github.clonnix.terrasketch.core.view.Camera;
 import io.github.clonnix.terrasketch.core.view.Frame;
 import io.github.clonnix.terrasketch.core.view.FrameLoop;
 import io.github.clonnix.terrasketch.core.view.MapRenderer;
 import io.github.clonnix.terrasketch.core.view.MapView;
-import io.github.clonnix.terrasketch.sketch.SketchedWorlds;
 import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
@@ -30,6 +31,8 @@ import org.lwjgl.glfw.GLFW;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /** Shows the world that is about to be created: a map on the left, a view to fly through on the right. */
 public final class TerraSketchScreen extends Screen {
@@ -47,8 +50,9 @@ public final class TerraSketchScreen extends Screen {
     /** Single blocks cannot be seen from higher than this, so fewer real chunks are made there. */
     private static final double HIGH = 350.0;
     private static final long MAP_INTERVAL = 500L;
-    private static final long SEARCH_TIME = 60_000L;
-    private static final double GOOD_MATCH = 0.97;
+
+    /** Drawings survive going back to the create world screen. */
+    private static final Map<CreateWorldScreen, Sketch> DRAFTS = new WeakHashMap<>();
 
     private final CreateWorldScreen parent;
     private final FrameTexture mapTexture = new FrameTexture("map");
@@ -60,10 +64,10 @@ public final class TerraSketchScreen extends Screen {
     private final SketchEditor editor;
     private SketchPanel panel;
     private boolean drawing;
-    /** What the terrain was last changed to, which waits until the mouse is let go. */
+    /** The drawing that the last search belongs to. */
     private Sketch shownSketch;
     private SeedSearch search;
-    private long searchUntil;
+    private boolean searchWanted;
     private Component searchResult;
     private Layout layout = Layout.BOTH;
     private boolean leaving;
@@ -90,9 +94,9 @@ public final class TerraSketchScreen extends Screen {
         this.parent = parent;
         this.preview = new WorldPreview(parent);
         this.seed = parent.getUiState().getSettings().options().seed();
-        this.editor = new SketchEditor(SketchedWorlds.draft(parent));
+        this.editor = new SketchEditor(DRAFTS.getOrDefault(parent, Sketch.EMPTY));
         this.shownSketch = this.editor.sketch();
-        this.preview.open(this.seed, this.shownSketch);
+        this.preview.open(this.seed);
         this.shownSettings = parent.getUiState().getSettings();
     }
 
@@ -102,17 +106,17 @@ public final class TerraSketchScreen extends Screen {
             return;
         }
 
-        GeneratorTerrain natural = this.preview.natural();
-        this.drawing &= natural != null && natural.canBeSketched();
+        GeneratorTerrain terrain = this.preview.terrain();
+        this.drawing &= terrain != null && terrain.canBeSearched();
         this.placePanels();
         this.addTopButtons();
         this.panel = null;
 
         if (this.drawing) {
-            this.editor.startWith(natural::typicalLandHeight);
-            this.panel = new SketchPanel(this.editor, MARGIN, TOP, natural.minY() + 8, natural.maxHeight(),
-                    this::addRenderableWidget, this::chooseBiome, this::toggleSearch);
-            this.panel.showSearching(this.search != null);
+            this.editor.startWith(terrain::typicalLandHeight);
+            this.panel = new SketchPanel(this.editor, MARGIN, TOP, terrain.minY() + 8, terrain.maxHeight(),
+                    this::addRenderableWidget, this::chooseId, this::toggleSearch);
+            this.panel.showSearching(this.search != null || this.searchWanted);
         }
 
         int y = this.height - BOTTOM + 6;
@@ -195,12 +199,19 @@ public final class TerraSketchScreen extends Screen {
 
                     this.rebuildWidgets();
                 }).bounds(x, 5, small, 20).build());
-        draw.active = this.preview.natural() != null && this.preview.natural().canBeSketched();
+        draw.active = this.preview.terrain() != null && this.preview.terrain().canBeSearched();
     }
 
-    private void chooseBiome() {
-        this.minecraft.setScreen(new BiomeScreen(this, this.preview.natural().biomes(), biome -> {
-            this.editor.changeShape(shape -> shape.withBiome(biome));
+    /** Mods add biomes and structures while a world starts, so the list is only complete after that. */
+    private void chooseId() {
+        if (!this.preview.isSettled()) {
+            return;
+        }
+
+        StrokeKind kind = this.editor.kind();
+        GeneratorTerrain terrain = this.preview.terrain();
+        this.minecraft.setScreen(new ChoiceScreen(this, kind, kind == StrokeKind.STRUCTURE ? terrain.structures() : terrain.biomes(), id -> {
+            this.editor.changeShape(shape -> shape.withId(id));
             this.editor.endShapeChange();
         }));
     }
@@ -208,26 +219,29 @@ public final class TerraSketchScreen extends Screen {
     private void toggleSearch() {
         if (this.search != null) {
             this.finishSearch();
-            return;
+        } else if (this.searchWanted) {
+            this.stopSearch();
+        } else {
+            this.searchResult = null;
+            this.searchWanted = true;
+            this.panel.showSearching(true);
         }
+    }
 
-        GeneratorTerrain natural = this.preview.natural();
-        Sketch sketch = this.editor.sketch();
-        boolean biomes = sketch.strokes().stream().anyMatch(stroke -> stroke.shape().biome() != null);
-        this.searchResult = null;
-        this.searchUntil = Util.getMillis() + SEARCH_TIME;
-        this.search = new SeedSearch(sketch, natural.seaLevel(), natural.searchWorlds(biomes),
-                Math.max(1, Runtime.getRuntime().availableProcessors() - 2), TerraSketchScreen::logError);
-        this.panel.showSearching(true);
+    private void startSearch() {
+        this.searchWanted = false;
+        GeneratorTerrain terrain = this.preview.terrain();
+        // Learning what heights look like takes a moment, so the first worker does it instead of the game.
+        this.search = new SeedSearch(this.editor.sketch(), terrain.seaLevel(), Settings.cutoff() / 100.0,
+                seed -> terrain.searchWorlds().open(seed),
+                Math.max(1, Runtime.getRuntime().availableProcessors() - 1), TerraSketchScreen::logError);
     }
 
     private void updateSearch() {
-        if (this.search != null) {
-            SeedSearch.Match best = this.search.best();
-
-            if (Util.getMillis() > this.searchUntil || best != null && best.score() >= GOOD_MATCH) {
-                this.finishSearch();
-            }
+        if (this.searchWanted && this.preview.isSettled()) {
+            this.startSearch();
+        } else if (this.search != null && this.search.isDone()) {
+            this.finishSearch();
         }
     }
 
@@ -245,7 +259,12 @@ public final class TerraSketchScreen extends Screen {
         this.view = new MapView(this.view.centerX() + best.moveX(), this.view.centerZ() + best.moveZ(), this.view.blocksPerPixel());
         this.camera = this.camera.withPosition(this.camera.x() + best.moveX(), this.heightAbove(this.editor.sketch()), this.camera.z() + best.moveZ());
         this.showSeed(best.seed());
-        this.searchResult = Component.translatable("terrasketch.search.result", Math.round(best.score() * 100.0), seeds);
+        this.searchResult = Component.translatable("terrasketch.search.result", percent(best), seeds);
+    }
+
+    /** Rounded down, so only a perfect match is called 100%. */
+    private static int percent(SeedSearch.Match match) {
+        return match == null ? 0 : (int) (match.score() * 100.0 + 1.0e-6);
     }
 
     /** High enough to see everything that was drawn. */
@@ -254,6 +273,8 @@ public final class TerraSketchScreen extends Screen {
     }
 
     private void stopSearch() {
+        this.searchWanted = false;
+
         if (this.search != null) {
             this.search.close();
             this.search = null;
@@ -264,14 +285,12 @@ public final class TerraSketchScreen extends Screen {
         }
     }
 
-    /** Changes the terrain as soon as the player is done with a line or a slider. */
+    /** A search for the old drawing is worth nothing once the drawing changed. */
     private void followSketch() {
         if (!this.isDragging() && this.dragged == null && !this.editor.sketch().equals(this.shownSketch)) {
             this.stopSearch();
             this.searchResult = null;
             this.shownSketch = this.editor.sketch();
-            this.preview.changeSketch(this.shownSketch);
-            this.mapChanged = true;
         }
     }
 
@@ -342,7 +361,6 @@ public final class TerraSketchScreen extends Screen {
 
     private void useSeed() {
         this.parent.getUiState().setSeed(Long.toString(this.seed));
-        SketchedWorlds.useForNextWorld(this.seed, this.editor.sketch());
         this.onClose();
     }
 
@@ -350,7 +368,7 @@ public final class TerraSketchScreen extends Screen {
         this.shownSettings = this.parent.getUiState().getSettings();
         this.stopSearch();
         this.shownSketch = this.editor.sketch();
-        this.preview.open(this.seed, this.shownSketch);
+        this.preview.open(this.seed);
         this.mapChanged = true;
     }
 
@@ -387,6 +405,13 @@ public final class TerraSketchScreen extends Screen {
         }
 
         this.fly();
+        this.preview.update(this.camera, this.chunkRadius(this.camera.y() - this.groundBelow(this.camera)));
+        store = this.preview.store();
+
+        if (store == null) {
+            return;
+        }
+
         this.drawMap(store, graphics);
         this.drawWorld(graphics);
         this.drawLabels(graphics, mouseX, mouseY);
@@ -431,7 +456,7 @@ public final class TerraSketchScreen extends Screen {
 
         double scale = this.minecraft.getWindow().getGuiScale();
         int ground = this.groundBelow(this.camera);
-        this.preview.render(this.camera, ground, this.chunkRadius(this.camera.y() - ground),
+        this.preview.render(this.camera, ground,
                 (int) (this.worldArea.width() * scale), (int) (this.worldArea.height() * scale));
         this.preview.renderer().blit(graphics, this.worldArea.x(), this.worldArea.y(), this.worldArea.width(), this.worldArea.height());
     }
@@ -532,7 +557,9 @@ public final class TerraSketchScreen extends Screen {
         if (this.search != null) {
             SeedSearch.Match best = this.search.best();
             this.drawLabel(graphics, Component.translatable("terrasketch.search.running", this.search.triedSeeds(),
-                    best == null ? 0 : Math.round(best.score() * 100.0)), this.mapArea, true);
+                    percent(best), Settings.cutoff()), this.mapArea, true);
+        } else if (this.searchWanted) {
+            this.drawLabel(graphics, Component.translatable("terrasketch.search.waiting"), this.mapArea, true);
         } else if (this.searchResult != null) {
             this.drawLabel(graphics, this.searchResult, this.mapArea, true);
         }
@@ -692,7 +719,8 @@ public final class TerraSketchScreen extends Screen {
         if (!this.leaving) {
             this.leaving = true;
             this.stopSearch();
-            SketchedWorlds.keepDraft(this.parent, this.editor.sketch());
+            DRAFTS.put(this.parent, this.editor.sketch());
+            Settings.save();
             this.clearWidgets();
             this.preview.close();
             this.mapLoop.close();

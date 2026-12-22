@@ -2,8 +2,6 @@ package io.github.clonnix.terrasketch.worldgen;
 
 import io.github.clonnix.terrasketch.TerraSketch;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
-import io.github.clonnix.terrasketch.core.sketch.Sketch;
-import io.github.clonnix.terrasketch.core.sketch.SketchField;
 import io.github.clonnix.terrasketch.core.terrain.HeightSampler;
 import io.github.clonnix.terrasketch.core.terrain.Terrain;
 import io.github.clonnix.terrasketch.core.terrain.TerrainSampler;
@@ -25,10 +23,9 @@ import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 
 import java.util.List;
-import java.util.Queue;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.stream.IntStream;
 
 /**
@@ -41,6 +38,9 @@ public final class GeneratorTerrain implements Terrain {
     private final ChunkGenerator generator;
     private final RegistryAccess registries;
     private final RandomState random;
+    private StructureTemplateManager templates;
+    private StructurePlaces structures;
+    private SearchWorlds searchWorlds;
     private final LevelHeightAccessor bounds;
     private final NoiseGeneratorSettings settings;
     private final long seed;
@@ -82,96 +82,55 @@ public final class GeneratorTerrain implements Terrain {
         return new GeneratorTerrain(stem.generator(), boundsOf(stem.type().value()), context.worldgenLoadContext(), seed);
     }
 
-    /** The natural terrain of a running world, even if that world has a drawing in it. */
+    /** The terrain of a running world, including everything that other mods changed while it started. */
     public static GeneratorTerrain of(ServerLevel level) {
-        return new GeneratorTerrain(level.getChunkSource().getGenerator(), boundsOf(level.dimensionType()), level.registryAccess(),
-                level.getSeed());
+        GeneratorTerrain terrain = new GeneratorTerrain(level.getChunkSource().getGenerator(), boundsOf(level.dimensionType()),
+                level.registryAccess(), level.getSeed());
+        terrain.templates = level.getServer().getStructureManager();
+        return terrain;
     }
 
     private static LevelHeightAccessor boundsOf(DimensionType type) {
         return LevelHeightAccessor.create(type.minY(), type.height());
     }
 
-    /** Whether drawings can change this terrain. Superflat worlds, for example, have no formulas to change. */
-    public boolean canBeSketched() {
+    /** Whether seeds of this terrain can be searched. Superflat worlds, for example, look the same for every seed. */
+    public boolean canBeSearched() {
         return this.noiseBased && !this.settings.useLegacyRandomSource();
-    }
-
-    /** The same terrain with a drawing in it. */
-    public GeneratorTerrain withSketch(Sketch sketch) {
-        if (sketch.isEmpty() || !this.canBeSketched()) {
-            return this;
-        }
-
-        GeneratorTerrain bent = new GeneratorTerrain(this.generator, this.bounds, this.registries, this.seed);
-        this.bend(bent.random, sketch);
-        return bent;
-    }
-
-    /** Puts a drawing into a world. Has to happen before any chunk of it is made. */
-    public static void bend(ServerLevel level, Sketch sketch) {
-        GeneratorTerrain natural = of(level);
-
-        if (!sketch.isEmpty() && natural.canBeSketched()) {
-            natural.bend(level.getChunkSource().randomState(), sketch);
-        }
-    }
-
-    /** How a drawing changes this terrain. */
-    public SketchField fieldOf(Sketch sketch) {
-        return new SketchField(sketch, this.seed, this.seaLevel(), this.maxY - 16, this.heights());
-    }
-
-    private void bend(RandomState target, Sketch sketch) {
-        SketchField field = this.fieldOf(sketch);
-        TerrainBending.apply(target, this.originalRouter(), this.settings, this.generator.getBiomeSource(), field);
-    }
-
-    private SketchField.Heights heights() {
-        Queue<TerrainSampler> samplers = new ConcurrentLinkedQueue<>();
-
-        return new SketchField.Heights() {
-            @Override
-            public int at(int x, int z) {
-                TerrainSampler sampler = this.take();
-                int height = new HeightSampler(GeneratorTerrain.this, sampler).approximate(x, z, GeneratorTerrain.this.cellHeight);
-                samplers.add(sampler);
-                return height;
-            }
-
-            @Override
-            public boolean isSolid(int x, int y, int z) {
-                TerrainSampler sampler = this.take();
-                boolean solid = sampler.density(x, y, z) > 0.0;
-                samplers.add(sampler);
-                return solid;
-            }
-
-            /** Samplers belong to one thread at a time, so threads borrow them. */
-            private TerrainSampler take() {
-                TerrainSampler sampler = samplers.poll();
-                return sampler == null ? GeneratorTerrain.this.openSampler() : sampler;
-            }
-        };
     }
 
     private NoiseRouter originalRouter() {
         return NoiseWiring.router(this.settings, this.registries.lookupOrThrow(Registries.NOISE), this.seed);
     }
 
-    /** Opens other seeds of the same generator, only as precisely as needed to compare them with a drawing. */
-    public SeedSearch.Worlds searchWorlds(boolean withBiomes) {
-        return seed -> {
-            NoiseRouter router = NoiseWiring.router(this.settings, this.registries.lookupOrThrow(Registries.NOISE), seed);
-            return new SearchTerrain(router, TerrainBending.sampler(router, this.settings),
-                    withBiomes ? this.generator.getBiomeSource() : null, this.minY, this.maxY);
-        };
+    /** Opens other seeds of the same generator. Takes a moment the first time. */
+    public synchronized SeedSearch.Worlds searchWorlds() {
+        if (this.searchWorlds == null) {
+            this.searchWorlds = new SearchWorlds(this.settings, this.registries.lookupOrThrow(Registries.NOISE),
+                    SeededBiomes.create(this.generator.getBiomeSource(), this.registries), this.structurePlaces(), this.minY, this.maxY);
+        }
+
+        return this.searchWorlds;
+    }
+
+    private synchronized StructurePlaces structurePlaces() {
+        if (this.structures == null) {
+            this.structures = new StructurePlaces(this.generator, this.registries, this.bounds, this.templates);
+        }
+
+        return this.structures;
+    }
+
+    /** The ids of all structures that can be searched for. Empty until a world with this terrain runs. */
+    public List<String> structures() {
+        return this.structurePlaces().ids();
     }
 
     /** About how high the land is, for drawings to start with heights that fit. */
     public int typicalLandHeight() {
-        SeedSearch.World world = this.searchWorlds(false).open(this.seed);
-        int[] land = IntStream.range(0, 100).map(i -> world.height((i % 10 - 5) * 700, (i / 10 - 5) * 700))
+        HeightSampler sampler = new HeightSampler(this, this.openSampler());
+        int[] land = IntStream.range(0, 100)
+                .map(i -> sampler.approximate((i % 10 - 5) * 700, (i / 10 - 5) * 700, this.cellHeight * 2))
                 .filter(height -> height >= this.seaLevel()).sorted().toArray();
         return land.length == 0 ? this.seaLevel() + 12 : land[land.length / 2];
     }
@@ -182,7 +141,7 @@ public final class GeneratorTerrain implements Terrain {
                 .flatMap(biome -> biome.unwrapKey().stream()).map(key -> key.location().toString()).sorted().toList();
     }
 
-    /** The highest place that a drawing can reach. */
+    /** The highest place that a drawing can ask for. */
     public int maxHeight() {
         return this.maxY - 16;
     }

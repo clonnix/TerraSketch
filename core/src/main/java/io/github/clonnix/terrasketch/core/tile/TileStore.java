@@ -16,7 +16,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 
 /**
  * Builds tiles in the background and keeps the ones used most recently. Views ask for what they need whenever they draw;
@@ -53,19 +52,6 @@ public final class TileStore implements AutoCloseable {
             thread.setPriority(Thread.MIN_PRIORITY);
             return thread;
         });
-    }
-
-    /** Takes over finished tiles from another store, for terrain that is the same in most places. */
-    public void takeFrom(TileStore other, Predicate<TileKey> unchanged) {
-        other.entries.forEach((key, entry) -> {
-            if (entry.tile != null && unchanged.test(key)) {
-                Entry copy = new Entry(key);
-                copy.tile = entry.tile;
-                copy.started = true;
-                this.entries.put(key, copy);
-            }
-        });
-        this.finished.incrementAndGet();
     }
 
     public Terrain terrain() {

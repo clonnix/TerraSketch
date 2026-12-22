@@ -2,7 +2,6 @@ package io.github.clonnix.terrasketch.preview;
 
 import com.google.gson.JsonElement;
 import com.mojang.serialization.JsonOps;
-import io.github.clonnix.terrasketch.core.sketch.Sketch;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
@@ -42,7 +41,7 @@ final class PreviewLoader {
     }
 
     /** Must be called on the render thread. The result fails if the packs or settings cannot be loaded. */
-    static CompletableFuture<PreviewServer> start(CreateWorldScreen screen, long seed, Sketch sketch, Path folder) {
+    static CompletableFuture<PreviewServer> start(CreateWorldScreen screen, long seed, Path folder) {
         WorldCreationContext context = screen.getUiState().getSettings();
         WorldOptions options = context.options().withSeed(OptionalLong.of(seed)).withBonusChest(false);
         JsonElement settings = WorldGenSettings.encode(context.worldgenLoadContext().createSerializationContext(JsonOps.INSTANCE),
@@ -58,7 +57,7 @@ final class PreviewLoader {
                                 Util.backgroundExecutor(), Minecraft.getInstance()),
                         Util.backgroundExecutor())
                 .thenCompose(stem -> stem)
-                .thenApply(stem -> spin(stem, packs, sketch, folder));
+                .thenApply(stem -> spin(stem, packs, folder));
     }
 
     private static PackRepository packs(CreateWorldScreen screen, WorldCreationContext context) {
@@ -89,11 +88,11 @@ final class PreviewLoader {
         return new WorldLoader.DataLoadOutput<>(data, dimensions.dimensionsRegistryAccess());
     }
 
-    private static PreviewServer spin(WorldStem stem, PackRepository packs, Sketch sketch, Path folder) {
+    private static PreviewServer spin(WorldStem stem, PackRepository packs, Path folder) {
         try {
             Files.createDirectories(folder);
             LevelStorageSource.LevelStorageAccess storage = LevelStorageSource.createDefault(folder).createAccess("preview");
-            return MinecraftServer.spin(thread -> new PreviewServer(thread, storage, packs, stem, sketch));
+            return MinecraftServer.spin(thread -> new PreviewServer(thread, storage, packs, stem));
         } catch (IOException error) {
             stem.close();
             throw new UncheckedIOException(error);

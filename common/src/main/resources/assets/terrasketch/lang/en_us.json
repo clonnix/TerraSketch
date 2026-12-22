@@ -19,10 +19,10 @@
   "terrasketch.button.draw": "Draw",
   "terrasketch.button.done": "Done",
   "terrasketch.button.undo": "Undo",
-  "terrasketch.button.delete": "Delete this",
-  "terrasketch.button.clear": "Clear all",
+  "terrasketch.button.delete": "Delete",
+  "terrasketch.button.clear": "Clear",
   "terrasketch.button.search": "Find a seed",
-  "terrasketch.button.stop": "Stop and use best",
+  "terrasketch.button.stop": "Stop, use best",
   "terrasketch.tool.mountains": "Mountain",
   "terrasketch.tool.hills": "Hills",
   "terrasketch.tool.land": "Land",
@@ -38,6 +38,10 @@
   "terrasketch.biome.any": "Any biome",
   "terrasketch.biome.search": "Search",
   "terrasketch.map.draw": "Drag to draw",
-  "terrasketch.search.running": "%s seeds, best %s%%",
-  "terrasketch.search.result": "%s%% alike, %s seeds"
+  "terrasketch.search.running": "%s seeds, best %s%% of %s%%",
+  "terrasketch.search.result": "%s%% alike, %s seeds",
+  "terrasketch.tool.structure": "Structure",
+  "terrasketch.slider.cutoff": "Stop at: %s%%",
+  "terrasketch.structure.title": "Choose a structure",
+  "terrasketch.search.waiting": "Waiting for the world..."
 }

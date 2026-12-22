@@ -25,17 +25,17 @@ final class NoiseWiring implements DensityFunction.Visitor {
     private final PositionalRandomFactory positions;
     private final Map<ResourceKey<NormalNoise.NoiseParameters>, NormalNoise> noises = new HashMap<>();
 
-    private NoiseWiring(NoiseGeneratorSettings settings, HolderGetter<NormalNoise.NoiseParameters> parameters, long seed) {
+    NoiseWiring(NoiseGeneratorSettings settings, HolderGetter<NormalNoise.NoiseParameters> parameters, long seed) {
+        if (settings.useLegacyRandomSource()) {
+            throw new UnsupportedOperationException("Legacy random source");
+        }
+
         this.parameters = parameters;
         this.positions = settings.getRandomSource().newInstance(seed).forkPositional();
     }
 
     /** Only for generators that use the modern random source, which is every one except for old-style dimensions. */
     static NoiseRouter router(NoiseGeneratorSettings settings, HolderGetter<NormalNoise.NoiseParameters> parameters, long seed) {
-        if (settings.useLegacyRandomSource()) {
-            throw new UnsupportedOperationException("Legacy random source");
-        }
-
         return settings.noiseRouter().mapAll(new NoiseWiring(settings, parameters, seed));
     }
 

@@ -1,7 +1,6 @@
 package io.github.clonnix.terrasketch.client;
 
 import io.github.clonnix.terrasketch.client.gui.TerraSketchScreen;
-import io.github.clonnix.terrasketch.sketch.SketchedWorlds;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
@@ -26,7 +25,6 @@ public final class ScreenButtons {
 
     public static void onScreenOpened(Screen screen, Consumer<AbstractWidget> widgets) {
         if (screen instanceof TitleScreen title) {
-            SketchedWorlds.forget();
             widgets.accept(button(screen.width - WIDTH - 4, 4, () -> openFromTitle(title)));
         } else if (screen instanceof CreateWorldScreen createWorld) {
             createWorldButton = button(0, 0, () -> open(createWorld));

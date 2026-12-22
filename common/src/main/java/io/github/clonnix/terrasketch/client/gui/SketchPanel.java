@@ -1,5 +1,6 @@
 package io.github.clonnix.terrasketch.client.gui;
 
+import io.github.clonnix.terrasketch.client.Settings;
 import io.github.clonnix.terrasketch.core.sketch.Stroke;
 import io.github.clonnix.terrasketch.core.sketch.StrokeKind;
 import net.minecraft.client.gui.components.AbstractWidget;
@@ -13,12 +14,12 @@ import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
-/** The tools and sliders next to the map. */
+/** The tools and sliders next to the map. A small window at the largest scale has room for twelve rows. */
 final class SketchPanel {
     static final int WIDTH = 100;
 
-    private static final int ROW = 15;
-    private static final int HEIGHT = 14;
+    private static final int ROW = 14;
+    private static final int HEIGHT = 13;
     private static final int GAP = 2;
     private static final int WIDEST = 8000;
 
@@ -29,18 +30,19 @@ final class SketchPanel {
     private final NumberSlider low;
     private final NumberSlider high;
     private final Button biome;
+    private final NumberSlider cutoff;
     private final Button undo;
     private final Button delete;
     private final Button search;
 
-    SketchPanel(SketchEditor editor, int x, int y, int lowest, int highest, Consumer<AbstractWidget> widgets, Runnable onBiome, Runnable onSearch) {
+    SketchPanel(SketchEditor editor, int x, int y, int lowest, int highest, Consumer<AbstractWidget> widgets, Runnable onChoice, Runnable onSearch) {
         this.editor = editor;
         int half = (WIDTH - GAP) / 2;
         int row = y;
         int column = 0;
 
         for (StrokeKind kind : new StrokeKind[]{StrokeKind.MOUNTAINS, StrokeKind.HILLS, StrokeKind.LAND, StrokeKind.SEA,
-                StrokeKind.RIVER, StrokeKind.CANYON, StrokeKind.BIOME}) {
+                StrokeKind.RIVER, StrokeKind.CANYON, StrokeKind.BIOME, StrokeKind.STRUCTURE}) {
             Button button = Button.builder(Component.translatable("terrasketch.tool." + kind.name().toLowerCase(Locale.ROOT)), pressed -> {
                 editor.choose(kind);
                 this.refresh();
@@ -55,12 +57,7 @@ final class SketchPanel {
             }
         }
 
-        this.undo = Button.builder(Component.translatable("terrasketch.button.undo"), pressed -> {
-            editor.undo();
-            this.refresh();
-        }).bounds(x + half + GAP, row, half, HEIGHT).build();
-        widgets.accept(this.undo);
-        row += ROW + 3;
+        row += 2;
 
         this.width = new NumberSlider(x, row, WIDTH, HEIGHT, "terrasketch.slider.width", 4, WIDEST, true,
                 value -> editor.changeShape(shape -> shape.withWidth(value)));
@@ -76,9 +73,15 @@ final class SketchPanel {
         widgets.accept(this.high);
         row += ROW * 4;
 
-        this.biome = Button.builder(CommonComponents.EMPTY, pressed -> onBiome.run()).bounds(x, row, WIDTH, HEIGHT).build();
+        this.biome = Button.builder(CommonComponents.EMPTY, pressed -> onChoice.run()).bounds(x, row, WIDTH, HEIGHT).build();
         widgets.accept(this.biome);
         row += ROW;
+
+        this.undo = Button.builder(Component.translatable("terrasketch.button.undo"), pressed -> {
+            editor.undo();
+            this.refresh();
+        }).bounds(x, row, half, HEIGHT).build();
+        widgets.accept(this.undo);
 
         this.delete = Button.builder(CommonComponents.EMPTY, pressed -> {
             if (editor.hasSelection()) {
@@ -88,9 +91,14 @@ final class SketchPanel {
             }
 
             this.refresh();
-        }).bounds(x, row, WIDTH, HEIGHT).build();
+        }).bounds(x + half + GAP, row, half, HEIGHT).build();
         widgets.accept(this.delete);
-        row += ROW + 3;
+        row += ROW + 2;
+
+        this.cutoff = new NumberSlider(x, row, WIDTH, HEIGHT, "terrasketch.slider.cutoff", 50, 100, false, Settings::setCutoff);
+        this.cutoff.show(Settings.cutoff());
+        widgets.accept(this.cutoff);
+        row += ROW;
 
         this.search = Button.builder(Component.translatable("terrasketch.button.search"), pressed -> onSearch.run())
                 .bounds(x, row, WIDTH, HEIGHT).build();
@@ -121,7 +129,7 @@ final class SketchPanel {
         this.low.active = kind.hasHeights();
         this.high.show(shape.high());
         this.high.active = kind.hasHeights();
-        this.biome.setMessage(BiomeScreen.name(shape.biome()));
+        this.biome.setMessage(ChoiceScreen.name(kind, shape.id()));
         this.undo.active = this.editor.canUndo();
         this.delete.active = !this.editor.sketch().isEmpty();
         this.delete.setMessage(Component.translatable(this.editor.hasSelection() ? "terrasketch.button.delete" : "terrasketch.button.clear"));

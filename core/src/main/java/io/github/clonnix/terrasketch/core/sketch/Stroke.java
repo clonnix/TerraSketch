@@ -55,34 +55,34 @@ public record Stroke(StrokeKind kind, Shape shape, List<Point> points) {
 
     /**
      * @param width how wide it is in blocks, for a river the water and for a canyon the floor
-     * @param edge  how many blocks it takes to blend in: the banks of a river, or the walls of a canyon
+     * @param edge  how wide the banks of a river or the walls of a canyon are
      * @param low   the lowest height: of peaks, of the floor of a canyon, or of the bottom of water
      * @param high  the highest height, or the rim of a canyon
-     * @param biome the id of a biome, or null to let the world decide
+     * @param id    the id of a biome, or of a structure for {@link StrokeKind#STRUCTURE}, or null if it does not matter
      */
-    public record Shape(double width, double edge, int low, int high, String biome) {
+    public record Shape(double width, double edge, int low, int high, String id) {
         public Shape withWidth(double width) {
-            return new Shape(width, this.edge, this.low, this.high, this.biome);
+            return new Shape(width, this.edge, this.low, this.high, this.id);
         }
 
         public Shape withEdge(double edge) {
-            return new Shape(this.width, edge, this.low, this.high, this.biome);
+            return new Shape(this.width, edge, this.low, this.high, this.id);
         }
 
         public Shape withLow(int low) {
-            return new Shape(this.width, this.edge, low, Math.max(low, this.high), this.biome);
+            return new Shape(this.width, this.edge, low, Math.max(low, this.high), this.id);
         }
 
         public Shape withHigh(int high) {
-            return new Shape(this.width, this.edge, Math.min(this.low, high), high, this.biome);
+            return new Shape(this.width, this.edge, Math.min(this.low, high), high, this.id);
         }
 
         public Shape raised(int blocks) {
-            return new Shape(this.width, this.edge, this.low + blocks, this.high + blocks, this.biome);
+            return new Shape(this.width, this.edge, this.low + blocks, this.high + blocks, this.id);
         }
 
-        public Shape withBiome(String biome) {
-            return new Shape(this.width, this.edge, this.low, this.high, biome);
+        public Shape withId(String id) {
+            return new Shape(this.width, this.edge, this.low, this.high, id);
         }
     }
 }

@@ -19,8 +19,8 @@
   "terrasketch.button.draw": "Tekenen",
   "terrasketch.button.done": "Klaar",
   "terrasketch.button.undo": "Ongedaan",
-  "terrasketch.button.delete": "Dit verwijderen",
-  "terrasketch.button.clear": "Alles wissen",
+  "terrasketch.button.delete": "Verwijder",
+  "terrasketch.button.clear": "Wis alles",
   "terrasketch.button.search": "Zoek een seed",
   "terrasketch.button.stop": "Stop, gebruik beste",
   "terrasketch.tool.mountains": "Berg",
@@ -38,6 +38,10 @@
   "terrasketch.biome.any": "Elk biome",
   "terrasketch.biome.search": "Zoeken",
   "terrasketch.map.draw": "Sleep om te tekenen",
-  "terrasketch.search.running": "%s seeds, beste %s%%",
-  "terrasketch.search.result": "%s%% gelijk, %s seeds"
+  "terrasketch.search.running": "%s seeds, beste %s%% van %s%%",
+  "terrasketch.search.result": "%s%% gelijk, %s seeds",
+  "terrasketch.tool.structure": "Gebouw",
+  "terrasketch.slider.cutoff": "Stop bij: %s%%",
+  "terrasketch.structure.title": "Kies een gebouw",
+  "terrasketch.search.waiting": "Wachten op de wereld..."
 }

@@ -2,8 +2,10 @@ package io.github.clonnix.terrasketch.smoketest;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.logging.LogUtils;
+import io.github.clonnix.terrasketch.client.Settings;
 import io.github.clonnix.terrasketch.client.gui.TerraSketchScreen;
 import io.github.clonnix.terrasketch.client.render.WorldRenderer;
+import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import io.github.clonnix.terrasketch.core.sketch.Sketch;
 import io.github.clonnix.terrasketch.core.sketch.Stroke;
 import io.github.clonnix.terrasketch.core.terrain.HeightSampler;
@@ -21,13 +23,13 @@ import net.minecraft.client.gui.screens.packs.PackSelectionScreen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
 import net.minecraft.client.resources.language.I18n;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.common.Mod;
@@ -62,10 +64,10 @@ public final class SmokeTest {
     private final Minecraft minecraft = Minecraft.getInstance();
     private WorldCreationContext context;
     private CompletableFuture<Match> comparison;
-    private boolean reopened;
     private Screen lastScreen;
     private Sketch sketch = Sketch.EMPTY;
     private long seed = SEED;
+    private GeneratorTerrain searched;
     private int step;
     private int wait;
 
@@ -206,15 +208,22 @@ public final class SmokeTest {
                 drag(screen, x - 55, y + 30, x, y + 22, x + 55, y + 38);
                 press(screen, "terrasketch.tool.canyon");
                 drag(screen, x - 45, y + 52, x + 5, y + 58, x + 50, y + 50);
+                press(screen, "terrasketch.tool.structure");
+                drag(screen, x + 60, y, x + 60, y);
+                press(screen, "terrasketch.tool.biome");
+                drag(screen, x - 60, y, x - 60, y);
                 this.next(60);
             }
             case DRAW + 1 -> {
                 if (isFinished(screen)) {
                     this.save("4-drawing");
-                    this.checkNeedles(screen);
                     this.checkRealChunks(screen);
+                    // Kept from before the search, to make sure that other seeds are read correctly.
+                    this.searched = (GeneratorTerrain) call(read(screen, "preview"), "terrain");
+                    LOGGER.info("SMOKE TEST: {} biomes, {} structures", this.searched.biomes().size(), this.searched.structures().size());
+                    Settings.setCutoff(100);
                     press(screen, "terrasketch.button.search");
-                    this.next(20 * 20);
+                    this.next(20 * 30);
                 }
             }
             case DRAW + 2 -> {
@@ -282,23 +291,6 @@ public final class SmokeTest {
                         throw new IllegalStateException("The map does not match the world: " + match);
                     }
 
-                    if (DRAWING && !this.reopened) {
-                        // New chunks still need the drawing after the world was closed.
-                        this.reopened = true;
-                        String folder = this.minecraft.getSingleplayerServer().getWorldPath(LevelResource.ROOT).toAbsolutePath()
-                                .normalize().getFileName().toString();
-                        this.minecraft.level.disconnect();
-                        this.minecraft.disconnect();
-                        this.minecraft.setScreen(new TitleScreen());
-                        LOGGER.info("SMOKE TEST: opening {} again", folder);
-                        this.minecraft.createWorldOpenFlows().openWorld(folder, () -> {
-                            throw new IllegalStateException("The world could not be opened again");
-                        });
-                        this.step = LEAVE + 2;
-                        this.wait = 20;
-                        return;
-                    }
-
                     LOGGER.info("SMOKE TEST PASSED");
                     Runtime.getRuntime().halt(0);
                 }
@@ -312,10 +304,13 @@ public final class SmokeTest {
      * the sea and flooded caves, and the map leaves those out because they cost a lot of time and cannot be seen.
      */
     private Match compare(ServerLevel level) {
-        GeneratorTerrain terrain = GeneratorTerrain.open(this.context, LevelStem.OVERWORLD, this.seed).withSketch(this.sketch);
+        GeneratorTerrain terrain = GeneratorTerrain.open(this.context, LevelStem.OVERWORLD, this.seed);
         int middleX = this.sketch.isEmpty() ? FAR_CHUNK : (int) this.sketch.strokes().getFirst().points().getFirst().x() >> 4;
         int middleZ = this.sketch.isEmpty() ? -FAR_CHUNK : (int) this.sketch.strokes().getFirst().points().getFirst().z() >> 4;
-        LOGGER.info("SMOKE TEST: spawn is at {}", level.getSharedSpawnPos());
+        if (this.searched != null) {
+            this.compareSearch(level);
+        }
+
         HeightSampler sampler = new HeightSampler(terrain, terrain.openSampler());
         int same = 0;
         int total = 0;
@@ -327,7 +322,7 @@ public final class SmokeTest {
 
         for (int i = 0; i < CHUNKS * CHUNKS; i++) {
             // Spread out, and stopped before trees and caves are added.
-            int chunkX = middleX + (this.reopened ? 7 : 0) + (i % CHUNKS) * (this.sketch.isEmpty() ? 37 : 16);
+            int chunkX = middleX + (i % CHUNKS) * (this.sketch.isEmpty() ? 37 : 16);
             int chunkZ = middleZ + (i / CHUNKS) * (this.sketch.isEmpty() ? 41 : 15);
             ChunkAccess chunk = level.getChunk(chunkX, chunkZ, ChunkStatus.NOISE);
             boolean structures = isChangedByStructures(chunk);
@@ -356,6 +351,69 @@ public final class SmokeTest {
         LOGGER.info("SMOKE TEST: {} of {} columns are exactly right, on land {} of {}. The largest difference is {} blocks, the world is higher in {} columns. Structures changed the ground in {} chunks, which do not count as land",
                 same, total, sameLand, land, largest, higher, changed);
         return new Match((double) same / total, land == 0 ? 1.0 : (double) sameLand / land);
+    }
+
+    /** What the search says about a seed has to be true in the world that is created from it. */
+    private void compareSearch(ServerLevel level) {
+        SeedSearch.World world = this.searched.searchWorlds().open(this.seed);
+        int biomes = 0;
+        int modded = 0;
+        int close = 0;
+
+        for (int i = 0; i < 900; i++) {
+            int x = (i % 30 - 15) * 211;
+            int z = (i / 30 - 15) * 223;
+            String expected = level.getChunkSource().getGenerator().getBiomeSource()
+                    .getNoiseBiome(x >> 2, 100 >> 2, z >> 2, level.getChunkSource().randomState().sampler())
+                    .unwrapKey().orElseThrow().location().toString();
+            biomes += expected.equals(world.biome(x, 100, z)) ? 1 : 0;
+            modded += expected.startsWith("minecraft:") ? 0 : 1;
+            close += Math.abs(world.roughHeight(x, z) - world.height(x, z)) <= 20 ? 1 : 0;
+        }
+
+        LOGGER.info("SMOKE TEST: {} of 900 biomes are right, {} are from mods. {} estimated heights are close", biomes, modded, close);
+
+        if (biomes < 890) {
+            throw new IllegalStateException("The search is wrong about biomes");
+        }
+
+        int right = 0;
+        int claimed = 0;
+
+        for (String id : this.searched.structures()) {
+            if (claimed >= 12) {
+                break;
+            }
+
+            // Closes in on one structure, because the search only tells how far away it is.
+            double distance = world.structureDistance(id, 0, 0, 1500.0, true);
+
+            if (distance >= 1500.0) {
+                continue;
+            }
+
+            claimed++;
+            boolean found = false;
+            int reach = (int) distance / 16 + 1;
+
+            for (int i = 0; i < (reach * 2 + 1) * (reach * 2 + 1) && !found; i++) {
+                int chunkX = i % (reach * 2 + 1) - reach;
+                int chunkZ = i / (reach * 2 + 1) - reach;
+
+                if (Math.abs(Math.hypot(chunkX * 16 + 8, chunkZ * 16 + 8) - distance) < 1.0) {
+                    found = level.getChunk(chunkX, chunkZ, ChunkStatus.STRUCTURE_STARTS).getAllStarts().entrySet().stream()
+                            .anyMatch(entry -> entry.getValue().isValid() && level.registryAccess().registryOrThrow(Registries.STRUCTURE)
+                                    .getKey(entry.getKey()).toString().equals(id));
+                }
+            }
+
+            LOGGER.info("SMOKE TEST: {} at {} blocks: {}", id, (int) distance, found);
+            right += found ? 1 : 0;
+        }
+
+        if (right < claimed - 1) {
+            throw new IllegalStateException("Only " + right + " of " + claimed + " structures are there");
+        }
     }
 
     private static boolean isChangedByStructures(ChunkAccess chunk) {
@@ -389,41 +447,6 @@ public final class SmokeTest {
 
         if (chunks < 40) {
             throw new IllegalStateException("There are only " + chunks + " real chunks");
-        }
-    }
-
-    /** Looks for thin towers that are in the drawn terrain but not in the natural one. */
-    private void checkNeedles(Screen screen) throws ReflectiveOperationException {
-        WorldCreationContext settings = ((CreateWorldScreen) read(screen, "parent")).getUiState().getSettings();
-        GeneratorTerrain natural = GeneratorTerrain.open(settings, LevelStem.OVERWORLD, SEED);
-        Sketch drawn = (Sketch) call(read(screen, "editor"), "sketch");
-        GeneratorTerrain bent = natural.withSketch(drawn);
-        HeightSampler before = new HeightSampler(natural, natural.openSampler());
-        HeightSampler after = new HeightSampler(bent, bent.openSampler());
-        var field = natural.fieldOf(drawn);
-        Stroke.Point start = drawn.strokes().getFirst().points().getFirst();
-        int needles = 0;
-
-        for (int i = 0; i < 300 * 200; i++) {
-            int x = (int) start.x() / 4 * 4 + i % 300 * 4;
-            int z = (int) start.z() / 4 * 4 - 400 + i / 300 * 4;
-            int height = after.exact(x, z);
-
-            if (height > after.exact(x - 12, z) + 25 && height > after.exact(x + 12, z) + 25 && height > after.exact(x, z - 12) + 25
-                    && height > after.exact(x, z + 12) + 25 && ++needles <= 12) {
-                LOGGER.info("SMOKE TEST: needle at {} {}: {} was {}, around it {} {} {} {}, was {} {} {} {}", x, z, height, before.exact(x, z),
-                        after.exact(x - 4, z), after.exact(x + 4, z), after.exact(x, z - 4), after.exact(x, z + 4),
-                        before.exact(x - 4, z), before.exact(x + 4, z), before.exact(x, z - 4), before.exact(x, z + 4));
-                LOGGER.info("SMOKE TEST: the drawing says {}, natural rough {}, next to it {} {}", field.at(x, z),
-                        before.approximate(x, z, natural.cellHeight()), field.at(x + 4, z), field.at(x - 4, z));
-            }
-        }
-
-        LOGGER.info("SMOKE TEST: {} needles", needles);
-
-        // The edge of a river or a sea stack can look like one, but more than a few are a mistake.
-        if (needles > 4) {
-            throw new IllegalStateException("The drawing made " + needles + " needles");
         }
     }
 

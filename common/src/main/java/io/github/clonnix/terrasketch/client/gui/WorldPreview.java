@@ -2,10 +2,6 @@ package io.github.clonnix.terrasketch.client.gui;
 
 import io.github.clonnix.terrasketch.TerraSketch;
 import io.github.clonnix.terrasketch.client.render.WorldRenderer;
-import io.github.clonnix.terrasketch.core.sketch.Bounds;
-import io.github.clonnix.terrasketch.core.sketch.Sketch;
-import io.github.clonnix.terrasketch.core.sketch.Stroke;
-import io.github.clonnix.terrasketch.core.tile.TerrainTile;
 import io.github.clonnix.terrasketch.core.tile.TileStore;
 import io.github.clonnix.terrasketch.core.view.Camera;
 import io.github.clonnix.terrasketch.preview.PreviewWorld;
@@ -17,12 +13,6 @@ import net.minecraft.client.renderer.ItemBlockRenderTypes;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.dimension.LevelStem;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Objects;
-import java.util.Optional;
-import java.util.stream.Stream;
-
 /**
  * The world that the screen shows. The map appears right away, from the generator that was chosen. A hidden world
  * starts a moment later for the real chunks, and only one can run at a time.
@@ -30,15 +20,12 @@ import java.util.stream.Stream;
 final class WorldPreview implements AutoCloseable {
     /** Waits until the player is done typing a seed, because starting a world is a lot of work. */
     private static final long SETTLE_TIME = 600L;
-    /** Most drawings have more than one line, so this waits a bit longer. */
-    private static final long DRAWING_TIME = 2000L;
 
     private final CreateWorldScreen parent;
     private final WorldRenderer renderer = new WorldRenderer();
 
     private TileStore store;
-    private GeneratorTerrain natural;
-    private Sketch sketch = Sketch.EMPTY;
+    private GeneratorTerrain terrain;
     private volatile boolean failed;
     private long seed;
     private PreviewWorld world;
@@ -51,69 +38,20 @@ final class WorldPreview implements AutoCloseable {
     }
 
     /** Shows another world, with the current settings of the create world screen. */
-    void open(long seed, Sketch sketch) {
+    void open(long seed) {
         this.stop();
         this.seed = seed;
-        this.sketch = sketch;
         this.failed = false;
         this.compared = false;
-        this.natural = null;
+        this.terrain = null;
         this.startAt = Util.getMillis() + SETTLE_TIME;
 
         try {
-            this.natural = GeneratorTerrain.open(this.parent.getUiState().getSettings(), LevelStem.OVERWORLD, seed);
-            this.show(this.natural.withSketch(sketch));
+            this.terrain = GeneratorTerrain.open(this.parent.getUiState().getSettings(), LevelStem.OVERWORLD, seed);
+            this.show(this.terrain);
         } catch (RuntimeException error) {
             this.onError(error);
         }
-    }
-
-    /** Changes the drawing. The terrain that it does not touch stays as it is. */
-    void changeSketch(Sketch sketch) {
-        if (this.natural == null || this.store == null || sketch.equals(this.sketch)) {
-            return;
-        }
-
-        List<Bounds> changed = changes(this.sketch, sketch);
-        this.sketch = sketch;
-
-        try {
-            TileStore old = this.store;
-            this.store = null;
-            this.show(this.natural.withSketch(sketch));
-            this.store.takeFrom(old, key -> {
-                // Tiles know the heights right next to them as well.
-                double border = key.cell();
-                double size = TerrainTile.SIZE * key.cell() + border;
-                return changed.stream().noneMatch(bounds -> bounds.touches(key.startX() - border, key.startZ() - border,
-                        key.startX() + size, key.startZ() + size));
-            });
-            old.close();
-        } catch (RuntimeException error) {
-            this.onError(error);
-        }
-
-        this.stopWorld();
-        this.compared = false;
-        this.startAt = Util.getMillis() + DRAWING_TIME;
-    }
-
-    private static List<Bounds> changes(Sketch before, Sketch after) {
-        List<Bounds> changed = new ArrayList<>();
-        int count = Math.max(before.strokes().size(), after.strokes().size());
-
-        // The place in the list decides over the random details of a stroke, so it matters too.
-        for (int i = 0; i < count; i++) {
-            Stroke old = i < before.strokes().size() ? before.strokes().get(i) : null;
-            Stroke next = i < after.strokes().size() ? after.strokes().get(i) : null;
-
-            if (!Objects.equals(old, next)) {
-                Stream.of(Optional.ofNullable(old), Optional.ofNullable(next))
-                        .flatMap(Optional::stream).map(Bounds::of).forEach(changed::add);
-            }
-        }
-
-        return changed;
     }
 
     private void show(GeneratorTerrain terrain) {
@@ -124,9 +62,9 @@ final class WorldPreview implements AutoCloseable {
         this.store = new TileStore(terrain, Math.max(1, Runtime.getRuntime().availableProcessors() - 2), this::onError);
     }
 
-    /** The world without the drawing, or null when it cannot be shown. */
-    GeneratorTerrain natural() {
-        return this.natural;
+    /** The terrain, or null when it cannot be shown. */
+    GeneratorTerrain terrain() {
+        return this.terrain;
     }
 
     /** Null when the world cannot be shown at all. */
@@ -151,7 +89,13 @@ final class WorldPreview implements AutoCloseable {
         return this.renderer;
     }
 
-    void render(Camera camera, double groundHeight, int radius, int width, int height) {
+    /** Whether everything is known about the terrain, including what mods add while a world starts. */
+    boolean isSettled() {
+        return this.world != null && (this.compared || this.world.hasFailed());
+    }
+
+    /** Keeps the hidden world going. Has to be called every frame, also while the 3D view is not shown. */
+    void update(Camera camera, int radius) {
         this.startWorld();
 
         if (this.world != null) {
@@ -162,7 +106,9 @@ final class WorldPreview implements AutoCloseable {
                 this.compareWithWorld();
             }
         }
+    }
 
+    void render(Camera camera, double groundHeight, int width, int height) {
         this.renderer.render(this.store, this.world, camera, groundHeight, width, height);
     }
 
@@ -174,7 +120,7 @@ final class WorldPreview implements AutoCloseable {
         if (this.world == null && this.closing == null && Util.getMillis() >= this.startAt) {
             // The game only does this once a world is opened. Without it, leaves have no holes.
             ItemBlockRenderTypes.setFancy(Minecraft.useFancyGraphics());
-            this.world = new PreviewWorld(this.parent, this.seed, this.sketch, this.renderer::removeChunk);
+            this.world = new PreviewWorld(this.parent, this.seed, this.renderer::removeChunk);
         }
     }
 
@@ -185,10 +131,12 @@ final class WorldPreview implements AutoCloseable {
         try {
             GeneratorTerrain real = this.world.terrain();
 
-            if (this.natural != null && !real.looksLike(this.natural)) {
+            GeneratorTerrain first = this.terrain;
+            this.terrain = real;
+
+            if (first != null && !real.looksLike(first)) {
                 TerraSketch.LOGGER.info("Other mods changed the terrain while the world started, drawing the map again");
-                this.natural = real;
-                this.show(real.withSketch(this.sketch));
+                this.show(real);
             }
         } catch (RuntimeException error) {
             TerraSketch.LOGGER.warn("Could not compare the map with the world", error);

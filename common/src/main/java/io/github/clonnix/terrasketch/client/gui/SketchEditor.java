@@ -19,6 +19,7 @@ import java.util.function.UnaryOperator;
 /** The drawing on the map: what is in it, what is selected, and the line that is being drawn right now. */
 final class SketchEditor {
     private static final int NONE = -1;
+    private static final String USUAL_STRUCTURE = "minecraft:village_plains";
     /** The height of most land in a vanilla world, which the standard shapes are made for. */
     private static final int USUAL_LAND = 75;
     private static final int MAX_UNDO = 100;
@@ -43,6 +44,7 @@ final class SketchEditor {
             this.shapes.put(value, value.standard());
         }
 
+        this.shapes.computeIfPresent(StrokeKind.STRUCTURE, (kind, shape) -> shape.withId(USUAL_STRUCTURE));
         this.show(sketch);
     }
 
@@ -255,11 +257,9 @@ final class SketchEditor {
             int color = color(stroke.kind());
             drawLine(graphics, view, area, this.lines.get(i), 0.0, active ? 0xFFFFFFFF : 0xFF000000 | color);
 
-            if (active) {
-                double radius = stroke.shape().width() / 2.0;
-                drawLine(graphics, view, area, this.lines.get(i), radius, 0xFF000000 | color);
-                drawLine(graphics, view, area, this.lines.get(i), -radius, 0xFF000000 | color);
-            }
+            double radius = stroke.shape().width() / 2.0;
+            drawLine(graphics, view, area, this.lines.get(i), radius, active ? 0xFFFFFFFF : 0xFF000000 | color);
+            drawLine(graphics, view, area, this.lines.get(i), -radius, active ? 0xFFFFFFFF : 0xFF000000 | color);
         }
 
         if (!this.drawing.isEmpty()) {
@@ -324,6 +324,7 @@ final class SketchEditor {
             case MOUNTAINS -> 0xFF8040;
             case CANYON -> 0xE04030;
             case RIVER -> 0x40E0FF;
+            case STRUCTURE -> 0xFFE060;
         };
     }
 }
