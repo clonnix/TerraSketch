@@ -17,6 +17,8 @@ import java.util.Comparator;
 /** Opens other seeds of the same generator, and only calculates what is asked for. */
 final class SearchWorlds implements SeedSearch.Worlds {
     private static final int STEP = 16;
+    /** How far above solid ground there can be a roof of a cave. */
+    private static final int ROOF = 80;
     private static final long[] EXAMPLES = {11L, 222L, 3333L, 44444L};
     private static final int SAMPLES_PER_EXAMPLE = 256;
     private static final int GROUPS = 64;
@@ -135,26 +137,38 @@ final class SearchWorlds implements SeedSearch.Worlds {
 
         @Override
         public int height(int x, int z) {
-            for (int y = SearchWorlds.this.maxY - STEP; y > SearchWorlds.this.minY; y -= STEP) {
+            int solid = SearchWorlds.this.maxY - STEP;
+
+            while (solid > SearchWorlds.this.minY && !this.isSolid(x, solid, z)) {
+                solid -= STEP;
+            }
+
+            if (solid <= SearchWorlds.this.minY) {
+                return SearchWorlds.this.minY;
+            }
+
+            int air = solid + STEP;
+
+            // Large steps can go straight through a thin roof of a cave, and that roof is the ground to stand on.
+            for (int y = Math.min(solid + ROOF, SearchWorlds.this.maxY - STEP) + STEP / 2; y > solid; y -= STEP) {
                 if (this.isSolid(x, y, z)) {
-                    int solid = y;
-                    int air = y + STEP;
-
-                    while (air - solid > 1) {
-                        int middle = (air + solid) / 2;
-
-                        if (this.isSolid(x, middle, z)) {
-                            solid = middle;
-                        } else {
-                            air = middle;
-                        }
-                    }
-
-                    return solid;
+                    solid = y;
+                    air = y + STEP / 2;
+                    break;
                 }
             }
 
-            return SearchWorlds.this.minY;
+            while (air - solid > 1) {
+                int middle = (air + solid) / 2;
+
+                if (this.isSolid(x, middle, z)) {
+                    solid = middle;
+                } else {
+                    air = middle;
+                }
+            }
+
+            return solid;
         }
 
         private boolean isSolid(int x, int y, int z) {
