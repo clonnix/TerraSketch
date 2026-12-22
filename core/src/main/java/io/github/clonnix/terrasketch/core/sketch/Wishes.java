@@ -37,9 +37,12 @@ final class Wishes {
 
         // Strict points go first, because one that is missing ends the check.
         this.dots.sort(Comparator.comparing((Dot dot) -> !dot.point.strictness().isRequired())
-                .thenComparing(dot -> dot.stroke.kind() == StrokeKind.STRUCTURE));
+                .thenComparing(dot -> dot.stroke.kind() == StrokeKind.STRUCTURE)
+                // Biomes take longer than heights.
+                .thenComparing(dot -> dot.stroke.shape().id() != null));
         // Every stroke gets a turn early on, so worlds that are bad at one of them are dropped quickly.
-        this.sections.sort(Comparator.comparingInt(section -> section.number * 5 % SECTIONS));
+        this.sections.sort(Comparator.comparing((Section section) -> section.stroke.shape().id() != null)
+                .thenComparingInt(section -> section.number * 5 % SECTIONS));
     }
 
     private static double[][] around() {

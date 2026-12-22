@@ -75,6 +75,10 @@ public final class FastGenerator {
         public static final int ACROSS = RANGE + 1;
     }
 
+    public boolean hasClimate() {
+        return Native.hasClimate(this.pointer);
+    }
+
     public World openWorld() {
         return new World(this);
     }
@@ -108,6 +112,16 @@ public final class FastGenerator {
         public int estimate(long seed, int x, int z) {
             this.open(seed);
             return Native.estimate(this.pointer, x, z);
+        }
+
+        /**
+         * The numbers that biomes follow from. Only for generators that have a climate.
+         *
+         * @param values gets the temperature, vegetation, continents, erosion, depth and ridges
+         */
+        public void climate(long seed, int x, int y, int z, float[] values) {
+            this.open(seed);
+            Native.climate(this.pointer, x, y, z, values);
         }
 
         private void open(long seed) {

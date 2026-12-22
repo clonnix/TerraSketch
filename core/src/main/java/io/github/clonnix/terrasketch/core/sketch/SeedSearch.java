@@ -60,6 +60,11 @@ public final class SeedSearch implements AutoCloseable {
             thread.start();
         }
 
+        if (this.roughLook.needsMoreThanHeights()) {
+            // Nearly every seed would look promising.
+            return;
+        }
+
         Thread thread = new Thread(this::runBulk, "TerraSketch Graphics Search");
         thread.setDaemon(true);
         thread.start();
@@ -153,12 +158,12 @@ public final class SeedSearch implements AutoCloseable {
     private void compare(Match found, double needed, boolean lenient) {
         World world = this.worlds.open(found.seed);
 
-        if (!this.roughLook.hasMoreThanHeights()) {
+        if (!this.roughLook.needsMoreThanHeights()) {
             this.lookPrecisely(world, found, SETTLED);
             return;
         }
 
-        // Scouts do not know about biomes and structures.
+        // Scouts do not know about biomes and structures, so they only sort out seeds that miss a strict point.
         Match rough = this.roughLook.look(found.seed, world, needed, lenient);
 
         if (rough != null) {

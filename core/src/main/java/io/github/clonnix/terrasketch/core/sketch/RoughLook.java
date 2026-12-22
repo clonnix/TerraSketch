@@ -120,9 +120,14 @@ final class RoughLook {
         return new RoughLayout(new int[]{this.originX, this.originZ, this.columns, this.rows, this.step}, wholes, parts);
     }
 
-    /** Whether the native search only sees a part of the drawing. */
-    boolean hasMoreThanHeights() {
-        return Arrays.stream(this.probes).anyMatch(probe -> probe.id != null);
+    /**
+     * Whether heights alone say so little about this drawing that biomes and structures have to choose the place as well.
+     * Otherwise it is faster to look for the right ones at the places that have the right heights.
+     */
+    boolean needsMoreThanHeights() {
+        double heights = Arrays.stream(this.probes).filter(probe -> probe.kind != StrokeKind.BIOME && probe.kind != StrokeKind.STRUCTURE)
+                .mapToDouble(probe -> probe.weight).sum();
+        return heights < 0.25;
     }
 
     int step() {

@@ -31,6 +31,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
     private static final int GROUPS = 64;
     /** How many places the native generator is compared with. */
     private static final int COMPARED = 256;
+    private static final int COMPARED_BIOMES = 32;
     /** The estimate has to be this good, or the real heights are used. */
     private static final int LARGEST_ERROR = 20;
 
@@ -44,6 +45,8 @@ final class SearchWorlds implements SeedSearch.Worlds {
     /** Null when the formulas are too special for it. */
     private final FastGenerator fast;
     private final ThreadLocal<FastGenerator.World> fastWorlds;
+    /** Whether the native generator also gets the right biomes. */
+    private boolean hasFastClimate;
     private double[] groupStarts;
     private int[] groupHeights;
 
@@ -59,6 +62,8 @@ final class SearchWorlds implements SeedSearch.Worlds {
         this.fast = this.openFast(formulas);
         FastGenerator generator = this.fast;
         this.fastWorlds = generator == null ? null : ThreadLocal.withInitial(generator::openWorld);
+
+        this.hasFastClimate = generator != null && generator.hasClimate() && this.checkClimate();
 
         if (this.fast == null || this.fast.estimateError() < 0) {
             this.learnHeights();
@@ -93,6 +98,25 @@ final class SearchWorlds implements SeedSearch.Worlds {
             TerraSketch.LOGGER.debug("The reason", error);
             return null;
         }
+    }
+
+    /** Whether biomes are the same with the climate of the native generator. A few places are right on a border. */
+    private boolean checkClimate() {
+        int wrong = 0;
+
+        for (long seed : EXAMPLES) {
+            World world = this.open(seed);
+
+            for (int i = 0; i < COMPARED_BIOMES; i++) {
+                int x = (i % 8 - 4) * 2017;
+                int z = (i / 8 - 4) * 1213;
+                int y = world.height(x, z);
+                wrong += world.biome(x, y, z, world.slowClimate()).equals(world.biome(x, y, z, world.fastClimate())) ? 0 : 1;
+            }
+        }
+
+        TerraSketch.LOGGER.info("The native search has {} of {} biomes wrong", wrong, EXAMPLES.length * COMPARED_BIOMES);
+        return wrong <= EXAMPLES.length * COMPARED_BIOMES / 50;
     }
 
     FastGenerator fast() {
@@ -296,10 +320,24 @@ final class SearchWorlds implements SeedSearch.Worlds {
         @Override
         public String biome(int x, int y, int z) {
             if (this.climate == null) {
-                this.climate = PointReading.climate(this.wiring.wire(SearchWorlds.this.router), SearchWorlds.this.settings);
+                this.climate = SearchWorlds.this.hasFastClimate ? this.fastClimate() : this.slowClimate();
             }
 
-            return this.biomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, this.climate)
+            return this.biome(x, y, z, this.climate);
+        }
+
+        private Climate.Sampler slowClimate() {
+            return PointReading.climate(this.wiring.wire(SearchWorlds.this.router), SearchWorlds.this.settings);
+        }
+
+        private Climate.Sampler fastClimate() {
+            FastClimate values = new FastClimate(SearchWorlds.this.fastWorlds.get(), this.seed);
+            return new Climate.Sampler(values.new Value(0), values.new Value(1), values.new Value(2), values.new Value(3), values.new Value(4), values.new Value(5),
+                    SearchWorlds.this.settings.spawnTarget());
+        }
+
+        private String biome(int x, int y, int z, Climate.Sampler climate) {
+            return this.biomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, climate)
                     .unwrapKey().map(key -> key.location().toString()).orElse("");
         }
 

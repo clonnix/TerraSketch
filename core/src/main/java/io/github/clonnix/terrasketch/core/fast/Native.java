@@ -74,6 +74,10 @@ final class Native {
 
     static native int estimate(long world, int x, int z);
 
+    static native boolean hasClimate(long generator);
+
+    static native void climate(long world, int x, int y, int z, float[] values);
+
     static native void closeWorld(long world);
 
     static native long openScout(long generator, int[] layout, int[] wholes, float[] parts);

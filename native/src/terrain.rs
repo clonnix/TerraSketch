@@ -19,6 +19,9 @@ const LARGEST_ERROR: i32 = 20;
 /// Octaves that are smaller than this part of the largest one hardly change an estimate.
 const DETAIL: f32 = 0.1;
 
+/// The order that the game has them in.
+const CLIMATE: [&str; 6] = ["temperature", "vegetation", "continents", "erosion", "depth", "ridges"];
+
 /// Everything about a generator that is the same for every seed.
 pub struct Generator {
     pub program: Program,
@@ -26,6 +29,10 @@ pub struct Generator {
     /// Roughly how high the ground is, with a formula that only looks at a column once. It has a program of its own.
     pub glimpse: Program,
     pub depth: Id,
+    /// What biomes follow from: temperature, vegetation, continents, erosion, depth and ridges. Empty when it has a
+    /// formula that is not supported.
+    pub climate: Program,
+    pub climate_roots: Vec<Id>,
     /// Which height a depth usually means, from the lowest to the highest depth.
     pub steps: Vec<(f32, f32)>,
     /// How many blocks estimates are off, for three quarters of all places.
@@ -41,9 +48,15 @@ impl Generator {
         let whole = |name: &str| export[name].as_i64().map(|value| value as i32).ok_or_else(|| format!("there is no {name}"));
         let mut compiler = Compiler::new(&export)?;
         let density = compiler.compile(&export["roots"]["final_density"], Spot::Here)?;
+        let program = compiler.finish();
+        let mut compiler = Compiler::new(&export)?;
+        let roots: Result<Vec<Id>, String> = CLIMATE.iter().map(|name| compiler.compile(&export["roots"][name], Spot::Here)).collect();
+        let (climate, climate_roots) = roots.map_or_else(|_| (Program::default(), Vec::new()), |roots| (compiler.finish(), roots));
         let mut generator = Self {
-            program: compiler.finish(),
+            program,
             density,
+            climate,
+            climate_roots,
             glimpse: Program::default(),
             depth: 0,
             steps: Vec::new(),
