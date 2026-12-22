@@ -219,6 +219,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
         private DensityFunction density;
         private DensityFunction depth;
         private Climate.Sampler climate;
+        private Climate.Sampler structureClimate;
         private BiomeSource biomeSource;
         private StructurePlaces.OfSeed places;
 
@@ -336,6 +337,25 @@ final class SearchWorlds implements SeedSearch.Worlds {
             return this.climate;
         }
 
+        /**
+         * Structures ask for biomes at their real height. Chunks do not: everything that is the same for a whole column is
+         * read at height 0 there. Some mods have formulas where that makes a difference.
+         */
+        private Climate.Sampler structureClimate() {
+            if (!Lithostitched.isInstalled()) {
+                return this.climate();
+            }
+
+            if (this.structureClimate == null) {
+                NoiseRouter router = this.wiring.wire(SearchWorlds.this.router);
+                this.structureClimate = new Climate.Sampler(PointReading.withoutMarks(router.temperature()), PointReading.withoutMarks(router.vegetation()),
+                        PointReading.withoutMarks(router.continents()), PointReading.withoutMarks(router.erosion()), PointReading.withoutMarks(router.depth()),
+                        PointReading.withoutMarks(router.ridges()), SearchWorlds.this.settings.spawnTarget());
+            }
+
+            return this.structureClimate;
+        }
+
         private Climate.Sampler slowClimate() {
             return PointReading.climate(this.wiring.wire(SearchWorlds.this.router), SearchWorlds.this.settings);
         }
@@ -357,7 +377,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
             if (Lithostitched.isInstalled()) {
                 // Some of its formulas still belong to the seed of the world that runs.
                 state.router = this.wiring.wire(SearchWorlds.this.router);
-                state.sampler = this.climate();
+                state.sampler = this.structureClimate();
             }
 
             return state;
@@ -372,7 +392,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
             if (this.places == null) {
                 this.places = SearchWorlds.this.structures.new OfSeed(this.seed, this.biomeSource(),
                         this::randomState,
-                        (blockX, blockZ) -> this.biomeHolder(blockX, this.roughHeight(blockX, blockZ), blockZ, this.climate()));
+                        (blockX, blockZ) -> this.biomeHolder(blockX, this.roughHeight(blockX, blockZ), blockZ, this.structureClimate()));
             }
 
             return this.places.distance(id, x, z, largest, confirmed);

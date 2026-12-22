@@ -50,8 +50,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.zip.GZIPOutputStream;
 
@@ -546,51 +544,12 @@ public final class SmokeTest {
 
             LOGGER.info("SMOKE TEST: {} at {} blocks: {}", id, (int) distance, found);
 
-            if (!found && this.isUndecided(level, world, id, distance, reach)) {
-                claimed--;
-            }
-
             right += found ? 1 : 0;
         }
 
         if (right < claimed - 1) {
             throw new IllegalStateException("Only " + right + " of " + claimed + " structures are there");
         }
-    }
-
-    /**
-     * Whether the game gives different biomes for one of the places where a structure should have been. Its search starts
-     * at the last biome that was found, so where the climates of two biomes overlap, both are right (MC-241546). Whether a
-     * structure is there then depends on which chunks were made before.
-     */
-    private boolean isUndecided(ServerLevel level, SeedSearch.World world, String id, double distance, int reach) {
-        var generator = level.getChunkSource().getGenerator();
-        var random = level.getChunkSource().randomState();
-        boolean undecided = false;
-
-        for (int i = 0; i < (reach * 2 + 1) * (reach * 2 + 1); i++) {
-            int chunkX = i % (reach * 2 + 1) - reach;
-            int chunkZ = i / (reach * 2 + 1) - reach;
-
-            if (Math.abs(Math.hypot(chunkX * 16 + 8, chunkZ * 16 + 8) - distance) >= 1.0) {
-                continue;
-            }
-
-            int x = chunkX * 16 + 8;
-            int z = chunkZ * 16 + 8;
-            int y = generator.getBaseHeight(x, z, Heightmap.Types.WORLD_SURFACE_WG, level, random);
-            Set<String> answers = new TreeSet<>();
-
-            for (int other = 0; other < 400; other++) {
-                generator.getBiomeSource().getNoiseBiome((x + (other % 20 - 10) * 150) >> 2, y >> 2, (z + (other / 20 - 10) * 150) >> 2, random.sampler());
-                answers.add(generator.getBiomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, random.sampler()).unwrapKey().orElseThrow().location().toString());
-            }
-
-            LOGGER.info("SMOKE TEST: {} should be in chunk {} {}, where the game says {} and the search {}", id, chunkX, chunkZ, answers, world.biome(x, y, z));
-            undecided |= answers.size() > 1;
-        }
-
-        return undecided;
     }
 
     private static boolean isChangedByStructures(ChunkAccess chunk) {
