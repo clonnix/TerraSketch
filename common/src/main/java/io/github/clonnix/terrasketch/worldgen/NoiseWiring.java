@@ -13,6 +13,7 @@ import net.minecraft.world.level.levelgen.synth.BlendedNoise;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
 
 /**
@@ -24,6 +25,8 @@ final class NoiseWiring implements DensityFunction.Visitor {
 
     private final HolderGetter<NormalNoise.NoiseParameters> parameters;
     private final PositionalRandomFactory positions;
+    private final long seed;
+    private final Map<Object, Object> seeded = new IdentityHashMap<>();
     private final Map<ResourceKey<NormalNoise.NoiseParameters>, NormalNoise> noises = new HashMap<>();
 
     NoiseWiring(NoiseGeneratorSettings settings, HolderGetter<NormalNoise.NoiseParameters> parameters, long seed) {
@@ -31,13 +34,26 @@ final class NoiseWiring implements DensityFunction.Visitor {
             throw new UnsupportedOperationException("Legacy random source");
         }
 
+        this.seed = seed;
         this.parameters = parameters;
         this.positions = settings.getRandomSource().newInstance(seed).forkPositional();
     }
 
     /** Only for generators that use the modern random source, which is every one except for old-style dimensions. */
     static NoiseRouter router(NoiseRouter router, NoiseGeneratorSettings settings, HolderGetter<NormalNoise.NoiseParameters> parameters, long seed) {
-        return router.mapAll(new NoiseWiring(settings, parameters, seed));
+        return new NoiseWiring(settings, parameters, seed).wire(router);
+    }
+
+    NoiseRouter wire(NoiseRouter router) {
+        return OriginalFormulas.map(router, this::wire);
+    }
+
+    DensityFunction wire(DensityFunction function) {
+        return this.withSeed(function.mapAll(this));
+    }
+
+    private DensityFunction withSeed(DensityFunction function) {
+        return Lithostitched.isInstalled() ? Lithostitched.withSeed(function, this.seed, this.seeded) : function;
     }
 
     @Override
@@ -55,6 +71,6 @@ final class NoiseWiring implements DensityFunction.Visitor {
             return noise.withNewRandom(source);
         }
 
-        return function;
+        return this.withSeed(function);
     }
 }

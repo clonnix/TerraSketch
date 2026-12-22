@@ -112,7 +112,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
         }
 
         private DensityFunction prepare(DensityFunction function) {
-            return PointReading.prepareRough(function.mapAll(this.wiring));
+            return PointReading.prepareRough(this.wiring.wire(function));
         }
 
         private double depth(int x, int z) {
@@ -176,7 +176,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
         @Override
         public String biome(int x, int y, int z) {
             if (this.climate == null) {
-                this.climate = PointReading.climate(SearchWorlds.this.router.mapAll(this.wiring), SearchWorlds.this.settings);
+                this.climate = PointReading.climate(this.wiring.wire(SearchWorlds.this.router), SearchWorlds.this.settings);
             }
 
             return this.biomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, this.climate)

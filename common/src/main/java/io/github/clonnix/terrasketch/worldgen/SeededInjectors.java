@@ -70,7 +70,7 @@ final class SeededInjectors implements SeededBiomes {
     }
 
     private void copyRules() throws ReflectiveOperationException {
-        Field field = field(this.original.getClass(), "injectorsByType");
+        Field field = Lithostitched.field(this.original.getClass(), "injectorsByType");
         Map<Object, List<Object>> rules = new HashMap<>();
 
         for (Map.Entry<?, ?> entry : ((Map<?, ?>) field.get(this.original)).entrySet()) {
@@ -109,32 +109,26 @@ final class SeededInjectors implements SeededBiomes {
     @SuppressWarnings("unchecked")
     private Object copyParameters(Object parameters) throws ReflectiveOperationException {
         Map<Object, Object> copies = new HashMap<>();
-        ((Map<Either<Object, DensityFunction>, Object>) field(parameters.getClass(), "parameters").get(parameters))
+        ((Map<Either<Object, DensityFunction>, Object>) Lithostitched.field(parameters.getClass(), "parameters").get(parameters))
                 .forEach((key, range) -> copies.put(key.mapRight(this::follow), range));
         return parameters.getClass().getConstructor(Map.class, Optional.class)
-                .newInstance(copies, field(parameters.getClass(), "region").get(parameters));
+                .newInstance(copies, Lithostitched.field(parameters.getClass(), "region").get(parameters));
     }
 
     @SuppressWarnings("unchecked")
     private void copyRegions() throws ReflectiveOperationException {
-        Field field = field(this.original.getClass(), "regionManager");
+        Field field = Lithostitched.field(this.original.getClass(), "regionManager");
         Object regions = field.get(this.original);
 
         if (regions == null) {
             return;
         }
 
-        Optional<DensityFunction> function = (Optional<DensityFunction>) field(regions.getClass(), "regionFunction").get(regions);
+        Optional<DensityFunction> function = (Optional<DensityFunction>) Lithostitched.field(regions.getClass(), "regionFunction").get(regions);
         Object copied = regions.getClass().getConstructors()[0].newInstance(function.map(this::follow), Map.of(), null, List.of());
-        Field byBiome = field(regions.getClass(), "regionsByBiome");
+        Field byBiome = Lithostitched.field(regions.getClass(), "regionsByBiome");
         byBiome.set(copied, byBiome.get(regions));
         field.set(this.copy, copied);
-    }
-
-    private static Field field(Class<?> type, String name) throws NoSuchFieldException {
-        Field field = type.getDeclaredField(name);
-        field.setAccessible(true);
-        return field;
     }
 
     /** Equal formulas share one, because the library only calculates those once. */
@@ -185,7 +179,7 @@ final class SeededInjectors implements SeededBiomes {
         public double compute(FunctionContext context) {
             Source source = SeededInjectors.this.current.get();
             return source.wired.computeIfAbsent(this,
-                    key -> PointReading.withoutMarks(this.original.mapAll(source.wiring))).compute(context);
+                    key -> PointReading.withoutMarks(source.wiring.wire(this.original))).compute(context);
         }
 
         @Override

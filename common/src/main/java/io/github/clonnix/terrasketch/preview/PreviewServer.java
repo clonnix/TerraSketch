@@ -1,6 +1,7 @@
 package io.github.clonnix.terrasketch.preview;
 
 import io.github.clonnix.terrasketch.platform.PlatformHooks;
+import io.github.clonnix.terrasketch.worldgen.Lithostitched;
 import net.minecraft.SystemReport;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.Services;
@@ -39,6 +40,7 @@ public final class PreviewServer extends MinecraftServer {
         this.setPlayerList(new PlayerList(this, this.registries(), this.playerDataStorage, 1) {
         });
         PlatformHooks.INSTANCE.onServerAboutToStart(this);
+        Lithostitched.onServerAboutToStart(this);
         this.loadLevel();
         PlatformHooks.INSTANCE.onServerStarting(this);
         this.started = true;

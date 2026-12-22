@@ -5,6 +5,7 @@ import net.minecraft.world.level.levelgen.NoiseRouter;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.function.UnaryOperator;
 
 /**
  * Takes the formulas out of a running world. Mods such as Tectonic change them while a world starts, so these can be
@@ -18,23 +19,26 @@ final class OriginalFormulas {
 
     /** @return null if they were compiled and the original ones are gone */
     static NoiseRouter of(NoiseRouter router) {
-        DensityFunction[] parts = {router.barrierNoise(), router.fluidLevelFloodednessNoise(), router.fluidLevelSpreadNoise(),
-                router.lavaNoise(), router.temperature(), router.vegetation(), router.continents(), router.erosion(), router.depth(),
-                router.ridges(), router.initialDensityWithoutJaggedness(), router.finalDensity(), router.veinToggle(),
-                router.veinRidged(), router.veinGap()};
-
-        for (int i = 0; i < parts.length; i++) {
-            if (parts[i].getClass().getName().startsWith(C2ME)) {
-                parts[i] = decompiled(parts[i]);
-
-                if (parts[i] == null) {
-                    return null;
-                }
+        boolean[] lost = new boolean[1];
+        NoiseRouter original = map(router, function -> {
+            if (!function.getClass().getName().startsWith(C2ME)) {
+                return function;
             }
-        }
 
-        return new NoiseRouter(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7], parts[8], parts[9],
-                parts[10], parts[11], parts[12], parts[13], parts[14]);
+            DensityFunction found = decompiled(function);
+            lost[0] |= found == null;
+            return found;
+        });
+        return lost[0] ? null : original;
+    }
+
+    static NoiseRouter map(NoiseRouter router, UnaryOperator<DensityFunction> change) {
+        return new NoiseRouter(change.apply(router.barrierNoise()), change.apply(router.fluidLevelFloodednessNoise()),
+                change.apply(router.fluidLevelSpreadNoise()), change.apply(router.lavaNoise()), change.apply(router.temperature()),
+                change.apply(router.vegetation()), change.apply(router.continents()), change.apply(router.erosion()),
+                change.apply(router.depth()), change.apply(router.ridges()), change.apply(router.initialDensityWithoutJaggedness()),
+                change.apply(router.finalDensity()), change.apply(router.veinToggle()), change.apply(router.veinRidged()),
+                change.apply(router.veinGap()));
     }
 
     private static DensityFunction decompiled(DensityFunction compiled) {
