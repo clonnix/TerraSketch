@@ -48,6 +48,9 @@ public final class GraphicsCard {
         if (window == 0L) {
             TerraSketch.LOGGER.info("The graphics card cannot help with searching, so only the processor does");
             usable = false;
+        } else {
+            // Leaving the game during a search is not a crash. This does not run when a driver ends the game.
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> Settings.setSearching(false), "TerraSketch Shutdown"));
         }
     }
 
