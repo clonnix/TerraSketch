@@ -16,6 +16,9 @@ pub struct World<'a> {
     values: Vec<Lanes>,
     /// For which places a value was calculated.
     known: Vec<u32>,
+    /// Between which numbers a value has to be, for places where only that was needed.
+    ranges: Vec<(Lanes, Lanes)>,
+    ranges_known: Vec<u32>,
     column: u32,
     batch: u32,
     stamp: u32,
@@ -28,6 +31,16 @@ pub struct World<'a> {
 
 const FLAT: Places = [0.0; LANES];
 
+/// One bit for every place.
+pub type Mask = u8;
+pub const NONE: Mask = 0;
+pub const ALL: Mask = u8::MAX;
+
+#[inline(always)]
+fn mask(test: impl Fn(usize) -> bool) -> Mask {
+    (0..LANES).fold(0, |mask, lane| mask | Mask::from(test(lane)) << lane)
+}
+
 impl<'a> World<'a> {
     pub fn new(program: &'a Program) -> Self {
         Self {
@@ -38,6 +51,8 @@ impl<'a> World<'a> {
             turn: 0,
             values: vec![[0.0; LANES]; program.nodes.len()],
             known: vec![0; program.nodes.len()],
+            ranges: vec![([0.0; LANES], [0.0; LANES]); program.nodes.len()],
+            ranges_known: vec![0; program.nodes.len()],
             column: 0,
             batch: 0,
             stamp: 0,
@@ -62,6 +77,7 @@ impl<'a> World<'a> {
     fn next_stamp(&mut self) -> u32 {
         if self.stamp == u32::MAX {
             self.known.fill(0);
+            self.ranges_known.fill(0);
             self.stamp = 0;
         }
 
@@ -101,6 +117,191 @@ impl<'a> World<'a> {
         result
     }
 
+    /// Between which numbers the result is, without calculating any noise that is different for every height. That is
+    /// already enough to tell that high places are air.
+    pub fn range(&mut self, id: Id) -> (Lanes, Lanes) {
+        let program = self.program;
+        let node = &program.nodes[id as usize];
+        let stamp = if node.flat { self.column } else { self.batch };
+
+        if node.flat || self.known[id as usize] == stamp {
+            let value = self.get(id);
+            return (value, value);
+        }
+
+        if self.ranges_known[id as usize] == stamp {
+            return self.ranges[id as usize];
+        }
+
+        let result = self.estimate_range(&node.step).unwrap_or(([node.low; LANES], [node.high; LANES]));
+        self.ranges[id as usize] = result;
+        self.ranges_known[id as usize] = stamp;
+        result
+    }
+
+    fn estimate_range(&mut self, step: &Step) -> Option<(Lanes, Lanes)> {
+        let each = |(low, high): (Lanes, Lanes), change: &dyn Fn(f32) -> f32| (low.map(change), high.map(change));
+        let both = |a: (Lanes, Lanes), b: (Lanes, Lanes), combine: fn(f32, f32) -> f32| {
+            (std::array::from_fn(|lane| combine(a.0[lane], b.0[lane])), std::array::from_fn(|lane| combine(a.1[lane], b.1[lane])))
+        };
+        Some(match *step {
+            Step::Gradient { .. } | Step::Coordinate { .. } => {
+                let value = self.calculate(step);
+                (value, value)
+            }
+            Step::Add(a, b) => both(self.range(a), self.range(b), |a, b| a + b),
+            Step::Least(a, b) => both(self.range(a), self.range(b), f32::min),
+            Step::Most(a, b) => both(self.range(a), self.range(b), f32::max),
+            Step::Linear(a, factor, extra) => {
+                let (low, high) = each(self.range(a), &|value| value * factor + extra);
+                if factor < 0.0 { (high, low) } else { (low, high) }
+            }
+            Step::Multiply(a, b) => {
+                let (a, b) = (self.range(a), self.range(b));
+                let mut result = ([0.0; LANES], [0.0; LANES]);
+
+                for lane in 0..LANES {
+                    let ends = [a.0[lane] * b.0[lane], a.0[lane] * b.1[lane], a.1[lane] * b.0[lane], a.1[lane] * b.1[lane]];
+
+                    // Nothing times infinity is not a number.
+                    if ends.iter().any(|end| end.is_nan()) {
+                        (result.0[lane], result.1[lane]) = (f32::NEG_INFINITY, f32::INFINITY);
+                    } else {
+                        result.0[lane] = ends.iter().copied().fold(f32::INFINITY, f32::min);
+                        result.1[lane] = ends.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    }
+                }
+
+                result
+            }
+            Step::ShrinkNegative(a, factor) => each(self.range(a), &|value| if value > 0.0 { value } else { value * factor }),
+            Step::Squeeze(a) => each(self.range(a), &|value| {
+                let value = value.clamp(-1.0, 1.0);
+                value / 2.0 - value * value * value / 24.0
+            }),
+            Step::Cube(a) => each(self.range(a), &|value| value * value * value),
+            Step::Clamp(a, least, most) => each(self.range(a), &|value| value.max(least).min(most)),
+            Step::Absolute(a) => {
+                let (low, high) = self.range(a);
+                (std::array::from_fn(|lane| if low[lane] <= 0.0 && high[lane] >= 0.0 { 0.0 } else { low[lane].abs().min(high[lane].abs()) }),
+                 std::array::from_fn(|lane| low[lane].abs().max(high[lane].abs())))
+            }
+            Step::Range { input, low, high, inside, outside } => {
+                let input = self.range(input);
+                let surely = mask(|lane| input.0[lane] >= low && input.1[lane] < high);
+                let never = mask(|lane| input.1[lane] < low || input.0[lane] >= high);
+                let inside = if never == ALL { None } else { Some(self.range(inside)) };
+                let outside = if surely == ALL { None } else { Some(self.range(outside)) };
+                match (inside, outside) {
+                    (Some(inside), Some(outside)) => (
+                        std::array::from_fn(|lane| match (surely >> lane & 1, never >> lane & 1) {
+                            (1, _) => inside.0[lane],
+                            (_, 1) => outside.0[lane],
+                            _ => inside.0[lane].min(outside.0[lane]),
+                        }),
+                        std::array::from_fn(|lane| match (surely >> lane & 1, never >> lane & 1) {
+                            (1, _) => inside.1[lane],
+                            (_, 1) => outside.1[lane],
+                            _ => inside.1[lane].max(outside.1[lane]),
+                        }),
+                    ),
+                    (Some(only), None) | (None, Some(only)) => only,
+                    (None, None) => return None,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// Whether a formula is above zero, with as little work as possible.
+    pub fn is_positive(&mut self, id: Id) -> Mask {
+        let (low, high) = self.range(id);
+        let sure = mask(|lane| low[lane] > 0.0);
+        let maybe = mask(|lane| high[lane] > 0.0) & !sure;
+        if maybe == NONE { sure } else { sure | self.is_above(id, &[0.0; LANES], maybe) }
+    }
+
+    /// Whether the result of a formula is above a limit, for the chosen places. This is a lot less work than
+    /// calculating it, because the game's formulas combine many things that often do not matter: far above the ground,
+    /// it is air no matter where the caves are.
+    pub fn is_above(&mut self, id: Id, limit: &Lanes, chosen: Mask) -> Mask {
+        let program = self.program;
+        let node = &program.nodes[id as usize];
+        let sure = mask(|lane| node.low > limit[lane]) & chosen;
+        let maybe = mask(|lane| node.high > limit[lane]) & chosen & !sure;
+
+        if maybe == NONE {
+            return sure;
+        }
+
+        let stamp = if node.flat { self.column } else { self.batch };
+
+        // The places could have been narrowed down since the start.
+        if !node.flat && self.ranges_known[id as usize] == stamp {
+            let (low, high) = self.ranges[id as usize];
+            let certain = mask(|lane| low[lane] > limit[lane]) & maybe;
+            let open = mask(|lane| high[lane] > limit[lane]) & maybe & !certain;
+
+            if open != maybe {
+                return sure | certain | if open == NONE { NONE } else { self.is_above(id, limit, open) };
+            }
+        }
+
+        if self.known[id as usize] != stamp {
+            match node.step {
+                Step::Least(a, b) => {
+                    let (easy, hard) = self.easy_first(a, b);
+                    let left = self.is_above(easy, limit, maybe);
+                    return sure | self.is_above(hard, limit, left);
+                }
+                Step::Most(a, b) => {
+                    let (easy, hard) = self.easy_first(a, b);
+                    let found = self.is_above(easy, limit, maybe);
+                    return sure | found | self.is_above(hard, limit, maybe & !found);
+                }
+                Step::Linear(a, factor, extra) if factor > 0.0 => return sure | self.is_above(a, &limit.map(|limit| (limit - extra) / factor), maybe),
+                Step::Squeeze(a) if *limit == [0.0; LANES] => return sure | self.is_above(a, limit, maybe),
+                Step::ShrinkNegative(a, factor) => return sure | self.is_above(a, &limit.map(|limit| if limit < 0.0 { limit / factor } else { limit }), maybe),
+                Step::Cube(a) => return sure | self.is_above(a, &limit.map(f32::cbrt), maybe),
+                Step::Clamp(a, ..) => return sure | self.is_above(a, limit, maybe),
+                Step::Add(a, b) => {
+                    let (easy, hard) = self.easy_first(a, b);
+                    let first = self.get(easy);
+                    return sure | self.is_above(hard, &std::array::from_fn(|lane| limit[lane] - first[lane]), maybe);
+                }
+                Step::Multiply(a, b) => {
+                    let (easy, hard) = self.easy_first(a, b);
+                    let first = self.get(easy);
+                    let zero = mask(|lane| first[lane] == 0.0);
+                    let positive = mask(|lane| first[lane] > 0.0);
+
+                    if maybe & !(zero | positive) == NONE {
+                        let still = sure | maybe & zero & mask(|lane| limit[lane] < 0.0);
+                        return still | self.is_above(hard, &std::array::from_fn(|lane| limit[lane] / first[lane]), maybe & positive);
+                    }
+                }
+                Step::Range { input, low, high, inside, outside } => {
+                    // Exactly at an end this can be wrong, which never happens with noise.
+                    let mut fits = maybe & !self.is_above(input, &[high; LANES], maybe);
+
+                    if low > program.nodes[input as usize].low {
+                        fits = self.is_above(input, &[low; LANES], fits);
+                    }
+
+                    return sure | self.is_above(inside, limit, fits) | self.is_above(outside, limit, maybe & !fits);
+                }
+                _ => {}
+            }
+        }
+
+        let values = self.get(id);
+        sure | mask(|lane| values[lane] > limit[lane]) & maybe
+    }
+
+    fn easy_first(&self, a: Id, b: Id) -> (Id, Id) {
+        if self.program.nodes[a as usize].work <= self.program.nodes[b as usize].work { (a, b) } else { (b, a) }
+    }
+
     fn calculate(&mut self, step: &Step) -> Lanes {
         match *step {
             Step::Constant(value) => [value; LANES],
@@ -119,11 +320,16 @@ impl<'a> World<'a> {
             }),
             Step::Clamp(a, low, high) => self.get(a).map(|a| a.max(low).min(high)),
             Step::Root(a) => self.get(a).map(|a| a.abs().sqrt().copysign(a)),
+            Step::Inverse(a) => self.get(a).map(f32::recip),
+            Step::Mix(input, from, to) => {
+                let (t, from, to) = (self.get(input), self.get(from), self.get(to));
+                std::array::from_fn(|lane| lerp(t[lane].clamp(0.0, 1.0), from[lane], to[lane]))
+            }
             Step::Sine(a) => self.get(a).map(f32::sin),
             Step::Cosine(a) => self.get(a).map(f32::cos),
             Step::Floor(a) => self.get(a).map(f32::floor),
             Step::Ceiling(a) => self.get(a).map(f32::ceil),
-            Step::Coordinate(axis) => [self.x, self.y, self.z][axis as usize].map(|value| value as f32),
+            Step::Coordinate { axis, spot } => self.place(spot)[axis as usize].map(|value| value as f32),
             Step::Gradient { from_y, to_y, from, to } => self.y.map(|y| (from + ((y - from_y) / (to_y - from_y)).clamp(0.0, 1.0) * (to - from)) as f32),
             Step::Noise { noise, scale_xz, scale_y, shift, spot } => {
                 let shifts = shift.map(|id| id.map(|id| self.get(id)));

@@ -117,7 +117,7 @@ public final class GeneratorTerrain implements Terrain {
     public synchronized SeedSearch.Worlds searchWorlds() {
         if (this.searchWorlds == null) {
             this.searchWorlds = new SearchWorlds(this.router == null ? this.settings.noiseRouter() : this.router, this.settings, this.registries.lookupOrThrow(Registries.NOISE),
-                    SeededBiomes.create(this.generator.getBiomeSource(), this.registries), this.structurePlaces(), this.minY, this.maxY);
+                    SeededBiomes.create(this.generator.getBiomeSource(), this.registries), this.structurePlaces(), this.minY, this.maxY, this::formulas);
         }
 
         return this.searchWorlds;
@@ -125,11 +125,16 @@ public final class GeneratorTerrain implements Terrain {
 
     /** The formulas of this terrain, and with them some numbers that the game itself calculates, to compare with. */
     public JsonObject exportFormulas() {
+        JsonObject json = this.formulas();
+        json.add("examples", ((SearchWorlds) this.searchWorlds()).examples());
+        return json;
+    }
+
+    private JsonObject formulas() {
         JsonObject json = FormulaExport.export(this.router == null ? this.settings.noiseRouter() : this.router, this.settings, this.registries);
         json.addProperty("min_y", this.minY);
         json.addProperty("max_y", this.maxY);
         json.addProperty("sea_level", this.settings.seaLevel());
-        json.add("examples", ((SearchWorlds) this.searchWorlds()).examples());
         return json;
     }
 

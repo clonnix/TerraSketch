@@ -197,6 +197,18 @@ impl NoiseShape {
         Self { name: Name::new(seed_name), octaves }
     }
 
+    /// Without octaves that are smaller than a part of the largest one.
+    pub fn simplified(mut self, smallest: f32) -> Self {
+        let largest = self.octaves.iter().map(|octave| octave.2.abs()).fold(0.0, f32::max);
+        self.octaves.retain(|octave| octave.2.abs() >= largest * smallest);
+        self
+    }
+
+    /// The result is never larger than this.
+    pub fn largest(&self) -> f32 {
+        self.octaves.iter().map(|octave| octave.2.abs()).sum::<f32>() * 2.1
+    }
+
     /// How many octaves of space it needs.
     pub fn len(&self) -> usize {
         self.octaves.len() * 2
@@ -240,7 +252,7 @@ impl NoiseShape {
 }
 
 /// The oldest noise of the game, which makes the ground uneven and full of overhangs.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BlendedShape {
     pub xz_scale: f64,
     pub y_scale: f64,

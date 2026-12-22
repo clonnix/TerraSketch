@@ -1,7 +1,10 @@
 package io.github.clonnix.terrasketch.worldgen;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import io.github.clonnix.terrasketch.TerraSketch;
+import io.github.clonnix.terrasketch.core.fast.FastGenerator;
+import io.github.clonnix.terrasketch.core.sketch.RoughLayout;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.world.level.biome.BiomeSource;
@@ -15,6 +18,7 @@ import net.minecraft.world.level.levelgen.synth.NormalNoise;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /** Opens other seeds of the same generator, and only calculates what is asked for. */
@@ -25,6 +29,8 @@ final class SearchWorlds implements SeedSearch.Worlds {
     private static final long[] EXAMPLES = {11L, 222L, 3333L, 44444L};
     private static final int SAMPLES_PER_EXAMPLE = 256;
     private static final int GROUPS = 64;
+    /** How many places the native generator is compared with. */
+    private static final int COMPARED = 256;
     /** The estimate has to be this good, or the real heights are used. */
     private static final int LARGEST_ERROR = 20;
 
@@ -35,11 +41,14 @@ final class SearchWorlds implements SeedSearch.Worlds {
     private final StructurePlaces structures;
     private final int minY;
     private final int maxY;
+    /** Null when the formulas are too special for it. */
+    private final FastGenerator fast;
+    private final ThreadLocal<FastGenerator.World> fastWorlds = ThreadLocal.withInitial(() -> this.fast.openWorld());
     private double[] groupStarts;
     private int[] groupHeights;
 
     SearchWorlds(NoiseRouter router, NoiseGeneratorSettings settings, HolderGetter<NormalNoise.NoiseParameters> noises, SeededBiomes biomes,
-                 StructurePlaces structures, int minY, int maxY) {
+                 StructurePlaces structures, int minY, int maxY, Supplier<JsonObject> formulas) {
         this.router = router;
         this.settings = settings;
         this.noises = noises;
@@ -47,7 +56,46 @@ final class SearchWorlds implements SeedSearch.Worlds {
         this.structures = structures;
         this.minY = minY;
         this.maxY = maxY;
-        this.learnHeights();
+        this.fast = this.openFast(formulas);
+
+        if (this.fast == null || this.fast.estimateError() < 0) {
+            this.learnHeights();
+        }
+    }
+
+    /** Only uses the native generator when it gives the same ground as the game does. */
+    private FastGenerator openFast(Supplier<JsonObject> formulas) {
+        try {
+            long start = System.nanoTime();
+            FastGenerator opened = FastGenerator.open(formulas.get().toString());
+            FastGenerator.World world = opened.openWorld();
+            int wrong = 0;
+
+            for (int i = 0; i < COMPARED; i++) {
+                long seed = EXAMPLES[i % EXAMPLES.length];
+                int x = (i % 16 - 8) * 1531;
+                int z = (i / 16 - 8) * 1789;
+                wrong += Math.abs(world.height(seed, x, z) - this.open(seed).height(x, z)) > 2 ? 1 : 0;
+            }
+
+            if (wrong > COMPARED / 50) {
+                TerraSketch.LOGGER.warn("The native search is wrong about {} of {} places, so it is not used", wrong, COMPARED);
+                return null;
+            }
+
+            TerraSketch.LOGGER.info("The native search is ready after {} ms, {} of {} places are different, estimates are {} blocks off",
+                    (System.nanoTime() - start) / 1_000_000L, wrong, COMPARED, opened.estimateError());
+            return opened;
+        } catch (RuntimeException error) {
+            TerraSketch.LOGGER.info("The native search cannot be used: {}", error.getMessage());
+            TerraSketch.LOGGER.debug("The reason", error);
+            return null;
+        }
+    }
+
+    @Override
+    public SeedSearch.Scout openScout(RoughLayout layout) {
+        return this.fast == null ? null : this.fast.openScout(layout);
     }
 
     /**
@@ -160,6 +208,10 @@ final class SearchWorlds implements SeedSearch.Worlds {
 
         @Override
         public int roughHeight(int x, int z) {
+            if (SearchWorlds.this.fast != null && SearchWorlds.this.fast.estimateError() >= 0) {
+                return SearchWorlds.this.fastWorlds.get().estimate(this.seed, x, z);
+            }
+
             if (SearchWorlds.this.groupStarts == null) {
                 return this.height(x, z);
             }
@@ -170,6 +222,10 @@ final class SearchWorlds implements SeedSearch.Worlds {
 
         @Override
         public int height(int x, int z) {
+            if (SearchWorlds.this.fast != null) {
+                return SearchWorlds.this.fastWorlds.get().height(this.seed, x, z);
+            }
+
             int solid = SearchWorlds.this.maxY - STEP;
 
             while (solid > SearchWorlds.this.minY && !this.isSolid(x, solid, z)) {

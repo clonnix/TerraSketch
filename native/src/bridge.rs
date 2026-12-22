@@ -1,0 +1,184 @@
+//! What the Java side calls. Every handle is a pointer that Java gives back once it is done with it.
+
+use crate::noise::LANES;
+use crate::search::{Kind, Probe, Scout, Sketch};
+use crate::terrain::Generator;
+use crate::world::World;
+use jni::JNIEnv;
+use jni::objects::{JClass, JFloatArray, JIntArray, JLongArray, JString};
+use jni::sys::{jboolean, jfloat, jint, jlong};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+
+/// Both keep what they refer to alive. The order matters: the first field is dropped first.
+struct OpenWorld {
+    world: World<'static>,
+    glimpse: World<'static>,
+    generator: Arc<Generator>,
+}
+
+struct OpenScout {
+    scout: Scout<'static>,
+    _sketch: Arc<Sketch>,
+    _generator: Arc<Generator>,
+}
+
+/// Turns errors and bugs into Java exceptions, because the game must never crash.
+fn guard<T: Default>(env: &mut JNIEnv, action: impl FnOnce(&mut JNIEnv) -> Result<T, String>) -> T {
+    let result = catch_unwind(AssertUnwindSafe(|| action(env))).unwrap_or_else(|_| Err("a bug in the native search".into()));
+    result.unwrap_or_else(|message| {
+        if !env.exception_check().unwrap_or(true) {
+            let _ = env.throw_new("java/lang/IllegalStateException", message);
+        }
+
+        T::default()
+    })
+}
+
+fn text(error: jni::errors::Error) -> String {
+    error.to_string()
+}
+
+fn give<T>(value: T) -> jlong {
+    Box::into_raw(Box::new(value)) as jlong
+}
+
+/// # Safety
+/// The handle has to be of the right kind, and nothing else may use it at the same time.
+unsafe fn borrow<'a, T>(handle: jlong) -> &'a mut T {
+    unsafe { &mut *(handle as *mut T) }
+}
+
+/// Makes a reference that lives as long as the `Arc` next to it.
+fn extend<T>(owner: &Arc<T>) -> &'static T {
+    unsafe { &*Arc::as_ptr(owner) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_openGenerator(mut env: JNIEnv, _: JClass, json: JString) -> jlong {
+    guard(&mut env, |env| {
+        let json: String = env.get_string(&json).map_err(text)?.into();
+        Generator::new(&json).map(|generator| give(Arc::new(generator)))
+    })
+}
+
+/// How many blocks estimates are off, or -1 when there are none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_estimateError(_: JNIEnv, _: JClass, generator: jlong) -> jint {
+    let generator: &mut Arc<Generator> = unsafe { borrow(generator) };
+    if generator.can_estimate() { generator.error } else { -1 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_closeGenerator(_: JNIEnv, _: JClass, generator: jlong) {
+    drop(unsafe { Box::from_raw(generator as *mut Arc<Generator>) });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_openWorld(mut env: JNIEnv, _: JClass, generator: jlong) -> jlong {
+    guard(&mut env, |_| {
+        let generator: Arc<Generator> = unsafe { borrow::<Arc<Generator>>(generator) }.clone();
+        Ok(give(OpenWorld { world: World::new(&extend(&generator).program), glimpse: World::new(&extend(&generator).glimpse), generator }))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_setSeed(_: JNIEnv, _: JClass, world: jlong, seed: jlong) {
+    let open: &mut OpenWorld = unsafe { borrow(world) };
+    open.world.open(seed);
+    open.glimpse.open(seed);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_height(mut env: JNIEnv, _: JClass, world: jlong, x: jint, z: jint) -> jint {
+    guard(&mut env, |_| {
+        let open: &mut OpenWorld = unsafe { borrow(world) };
+        Ok(open.generator.height(&mut open.world, x, z))
+    })
+}
+
+/// Only for generators that have estimates.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_estimate(mut env: JNIEnv, _: JClass, world: jlong, x: jint, z: jint) -> jint {
+    guard(&mut env, |_| {
+        let open: &mut OpenWorld = unsafe { borrow(world) };
+        Ok(open.generator.estimates(&mut open.glimpse, &[x; LANES], &[z; LANES])[0])
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_closeWorld(_: JNIEnv, _: JClass, world: jlong) {
+    drop(unsafe { Box::from_raw(world as *mut OpenWorld) });
+}
+
+const WHOLES: usize = 13;
+const PARTS: usize = 2;
+
+/// `layout` is the origin, the columns, the rows and the step. Every probe has thirteen whole numbers and two others.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_openScout(mut env: JNIEnv, _: JClass, generator: jlong, layout: JIntArray, wholes: JIntArray, parts: JFloatArray) -> jlong {
+    guard(&mut env, |env| {
+        let ints = |env: &mut JNIEnv, array: &JIntArray| {
+            let mut values = vec![0; env.get_array_length(array).map_err(text)? as usize];
+            env.get_int_array_region(array, 0, &mut values).map_err(text)?;
+            Ok::<_, String>(values)
+        };
+        let layout = ints(env, &layout)?;
+        let wholes = ints(env, &wholes)?;
+        let mut numbers = vec![0.0; env.get_array_length(&parts).map_err(text)? as usize];
+        env.get_float_array_region(&parts, 0, &mut numbers).map_err(text)?;
+        let &[origin_x, origin_z, columns, rows, step] = layout.as_slice() else { return Err("the layout is wrong".into()) };
+        let probes = wholes.chunks_exact(WHOLES).zip(numbers.chunks_exact(PARTS)).map(|(whole, part)| Probe {
+            kind: match whole[0] {
+                0 => Kind::Land,
+                1 => Kind::Sea,
+                2 => Kind::Mountains,
+                3 => Kind::Canyon,
+                4 => Kind::River,
+                _ => Kind::Other,
+            },
+            middle: whole[1],
+            left: whole[2],
+            right: whole[3],
+            height: whole[4],
+            height_off: whole[5],
+            required: whole[6] != 0,
+            places: [(whole[7], whole[8]), (whole[9], whole[10]), (whole[11], whole[12])],
+            depth: part[0],
+            weight: part[1],
+        }).collect();
+        let sketch = Sketch { origin_x, origin_z, columns, rows, step, probes };
+
+        if !sketch.is_valid() {
+            return Err("the drawing does not fit on its grid".into());
+        }
+
+        let sketch = Arc::new(sketch);
+        let generator: Arc<Generator> = unsafe { borrow::<Arc<Generator>>(generator) }.clone();
+        Ok(give(OpenScout { scout: Scout::new(extend(&generator), extend(&sketch)), _sketch: sketch, _generator: generator }))
+    })
+}
+
+/// Looks at `count` seeds and writes down three numbers for every promising one: the seed, the move, and the score.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_look(mut env: JNIEnv, _: JClass, scout: jlong, start: jlong, count: jint, needed: jfloat, lenient: jboolean, found: JLongArray) -> jint {
+    guard(&mut env, |env| {
+        let open: &mut OpenScout = unsafe { borrow(scout) };
+        let mut results = Vec::new();
+
+        for i in 0..count {
+            if let Some(best) = open.scout.look(crate::random::nth_seed(start, i), needed, lenient != 0) {
+                results.extend([best.seed, i64::from(best.move_x) << 32 | i64::from(best.move_z as u32), i64::from(best.score.to_bits())]);
+            }
+        }
+
+        env.set_long_array_region(&found, 0, &results).map_err(text)?;
+        Ok(results.len() as jint / 3)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_closeScout(_: JNIEnv, _: JClass, scout: jlong) {
+    drop(unsafe { Box::from_raw(scout as *mut OpenScout) });
+}

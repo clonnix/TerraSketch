@@ -31,11 +31,14 @@ pub enum Step {
     Squeeze(Id),
     Clamp(Id, f32, f32),
     Root(Id),
+    Inverse(Id),
+    /// Goes from the second formula to the third one while the first goes from 0 to 1.
+    Mix(Id, Id, Id),
     Sine(Id),
     Cosine(Id),
     Floor(Id),
     Ceiling(Id),
-    Coordinate(u8),
+    Coordinate { axis: u8, spot: Spot },
     Gradient { from_y: f64, to_y: f64, from: f64, to: f64 },
     Noise { noise: usize, scale_xz: f64, scale_y: f64, shift: [Option<Id>; 3], spot: Spot },
     /// The noise that places are shifted by. It is always read flat, and once with its directions switched.
@@ -66,6 +69,11 @@ pub enum SplineValue {
 pub struct Node {
     pub step: Step,
     pub flat: bool,
+    /// Between which numbers the result always is.
+    pub low: f32,
+    pub high: f32,
+    /// About how much work it is, together with everything that it needs.
+    pub work: u32,
 }
 
 #[derive(Default, Debug)]
@@ -94,6 +102,8 @@ pub struct Compiler<'a> {
     same: HashMap<String, Id>,
     noise_ids: HashMap<String, usize>,
     spline_ids: HashMap<(String, Spot), usize>,
+    /// Leaves out details: noise that only shifts places a little, and octaves smaller than this part of the largest.
+    simplify: Option<f32>,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -117,7 +127,13 @@ impl<'a> Compiler<'a> {
             same: HashMap::new(),
             noise_ids: HashMap::new(),
             spline_ids: HashMap::new(),
+            simplify: None,
         })
+    }
+
+    pub fn simplified(mut self, smallest: f32) -> Self {
+        self.simplify = Some(smallest);
+        self
     }
 
     pub fn finish(mut self) -> Program {
@@ -160,6 +176,8 @@ impl<'a> Compiler<'a> {
         };
         let step = match step {
             Step::Linear(input, 1.0, 0.0) => return input,
+            Step::Inverse(input) => self.constant_of(input).map_or(step, |value| Step::Constant(1.0 / value)),
+            Step::Clamp(input, low, high) => self.constant_of(input).map_or(step, |value| Step::Constant(value.max(low).min(high))),
             Step::Linear(input, factor, extra) => match *self.step(input) {
                 Step::Linear(inner, inner_factor, inner_extra) => Step::Linear(inner, inner_factor * factor, inner_extra * factor + extra),
                 Step::Constant(value) => Step::Constant(value * factor + extra),
@@ -174,10 +192,75 @@ impl<'a> Compiler<'a> {
         }
 
         let flat = self.is_flat(&step);
+        let (low, high) = self.range_of(&step);
+        let work = self.work_of(&step);
         let id = self.program.nodes.len() as Id;
-        self.program.nodes.push(Node { step, flat });
+        self.program.nodes.push(Node { step, flat, low, high, work });
         self.same.insert(text, id);
         id
+    }
+
+    /// Not exact for everything, but never too narrow.
+    fn range_of(&self, step: &Step) -> (f32, f32) {
+        let of = |id: Id| (self.program.nodes[id as usize].low, self.program.nodes[id as usize].high);
+        let both = |a: (f32, f32), b: (f32, f32)| (a.0.min(b.0), a.1.max(b.1));
+        const ANY: (f32, f32) = (f32::NEG_INFINITY, f32::INFINITY);
+        match *step {
+            Step::Constant(value) => (value, value),
+            Step::Add(a, b) => (of(a).0 + of(b).0, of(a).1 + of(b).1),
+            Step::Multiply(a, b) => {
+                let (a, b) = (of(a), of(b));
+                let all = [a.0 * b.0, a.0 * b.1, a.1 * b.0, a.1 * b.1];
+
+                if all.iter().any(|value| value.is_nan()) { ANY } else { all.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |range, &value| both(range, (value, value))) }
+            }
+            Step::Least(a, b) => (of(a).0.min(of(b).0), of(a).1.min(of(b).1)),
+            Step::Most(a, b) => (of(a).0.max(of(b).0), of(a).1.max(of(b).1)),
+            Step::Linear(a, factor, extra) => {
+                let ends = (of(a).0 * factor + extra, of(a).1 * factor + extra);
+                (ends.0.min(ends.1), ends.0.max(ends.1))
+            }
+            Step::Absolute(a) => (0.0, of(a).0.abs().max(of(a).1.abs())),
+            Step::ShrinkNegative(a, _) => (of(a).0.min(0.0), of(a).1),
+            Step::Squeeze(_) => (-0.5, 0.5),
+            Step::Clamp(_, low, high) => (low, high),
+            Step::Sine(_) | Step::Cosine(_) => (-1.0, 1.0),
+            Step::Mix(_, a, b) => both(of(a), of(b)),
+            Step::Gradient { from, to, .. } => (from.min(to) as f32, from.max(to) as f32),
+            Step::Noise { noise, .. } => {
+                let most = self.program.noises[noise].largest();
+                (-most, most)
+            }
+            Step::Shift { noise, .. } => {
+                let most = self.program.noises[noise].largest() * 4.0;
+                (-most, most)
+            }
+            // Sixteen octaves that double, divided by about their sum.
+            Step::Blended { .. } => (-1.1, 1.1),
+            Step::Range { inside, outside, .. } => both(of(inside), of(outside)),
+            _ => ANY,
+        }
+    }
+
+    fn work_of(&self, step: &Step) -> u32 {
+        let of = |id: &Id| self.program.nodes[*id as usize].work;
+        let own = match step {
+            Step::Noise { noise, .. } | Step::Shift { noise, .. } | Step::Rarity { noise, .. } => self.program.noises[*noise].len() as u32 * 20,
+            Step::Blended { .. } => BlendedShape::LEN as u32 * 20,
+            Step::Spline { .. } => 200,
+            _ => 1,
+        };
+        let parts = match step {
+            Step::Add(a, b) | Step::Multiply(a, b) | Step::Least(a, b) | Step::Most(a, b) => of(a).saturating_add(of(b)),
+            Step::Linear(a, ..) | Step::Absolute(a) | Step::Square(a) | Step::Cube(a) | Step::ShrinkNegative(a, _) | Step::Squeeze(a) | Step::Inverse(a)
+            | Step::Clamp(a, ..) | Step::Root(a) | Step::Sine(a) | Step::Cosine(a) | Step::Floor(a) | Step::Ceiling(a) | Step::Rarity { input: a, .. } => of(a),
+            Step::Mix(a, b, c) | Step::Range { input: a, inside: b, outside: c, .. } => of(a).saturating_add(of(b)).saturating_add(of(c)),
+            Step::Noise { shift, .. } => shift.iter().flatten().map(of).fold(0, u32::saturating_add),
+            Step::Spline { spline } => of(&self.program.splines[*spline].coordinate),
+            _ => 0,
+        };
+        // What is the same for a whole column is usually known already.
+        if self.is_flat(step) { 1 } else { own.saturating_add(parts) }
     }
 
     fn is_flat(&self, step: &Step) -> bool {
@@ -186,8 +269,9 @@ impl<'a> Compiler<'a> {
             Step::Constant(_) => true,
             Step::Add(a, b) | Step::Multiply(a, b) | Step::Least(a, b) | Step::Most(a, b) => flat(a) && flat(b),
             Step::Linear(a, ..) | Step::Absolute(a) | Step::Square(a) | Step::Cube(a) | Step::ShrinkNegative(a, _) | Step::Squeeze(a)
-            | Step::Clamp(a, ..) | Step::Root(a) | Step::Sine(a) | Step::Cosine(a) | Step::Floor(a) | Step::Ceiling(a) => flat(a),
-            Step::Coordinate(axis) => *axis != 1,
+            | Step::Clamp(a, ..) | Step::Root(a) | Step::Inverse(a) | Step::Sine(a) | Step::Cosine(a) | Step::Floor(a) | Step::Ceiling(a) => flat(a),
+            Step::Mix(a, b, c) => flat(a) && flat(b) && flat(c),
+            Step::Coordinate { axis, spot } => *axis != 1 || *spot == Spot::Column,
             Step::Gradient { .. } => false,
             Step::Noise { scale_y, shift, spot, .. } => (*spot == Spot::Column || *scale_y == 0.0) && shift.iter().flatten().all(flat),
             Step::Shift { order, spot, .. } => *spot == Spot::Column || !order.contains(&Some(1)),
@@ -233,6 +317,11 @@ impl<'a> Compiler<'a> {
 
     fn object(&mut self, kind: &str, object: &Map<String, Value>, spot: Spot) -> Result<Id> {
         let short = kind.strip_prefix("minecraft:").unwrap_or(kind);
+
+        if self.simplify.is_some() && short.starts_with("shift_") {
+            return Ok(self.push(Step::Constant(0.0)));
+        }
+
         let step = match short {
             "constant" => Step::Constant(number(object, "argument")? as f32),
             "add" | "mul" | "min" | "max" => {
@@ -252,6 +341,8 @@ impl<'a> Compiler<'a> {
             "quarter_negative" => Step::ShrinkNegative(self.part(object, "argument", spot)?, 0.25),
             "squeeze" => Step::Squeeze(self.part(object, "argument", spot)?),
             "lithostitched:sqrt" => Step::Root(self.part(object, "argument", spot)?),
+            "tectonic:invert" => Step::Inverse(self.part(object, "argument", spot)?),
+            "lithostitched:mix" => Step::Mix(self.part(object, "input", spot)?, self.part(object, "argument1", spot)?, self.part(object, "argument2", spot)?),
             "lithostitched:sin" => Step::Sine(self.part(object, "argument", spot)?),
             "lithostitched:cos" => Step::Cosine(self.part(object, "argument", spot)?),
             "lithostitched:floor" => Step::Floor(self.part(object, "argument", spot)?),
@@ -263,12 +354,7 @@ impl<'a> Compiler<'a> {
             "blend_offset" | "beardifier" => Step::Constant(0.0),
             "lithostitched:axis" => {
                 let axis = object.get("axis").and_then(Value::as_str).and_then(|axis| "xyz".find(axis)).ok_or("unknown axis")?;
-
-                if spot == Spot::Column {
-                    return Err("coordinates of columns are not supported".into());
-                }
-
-                Step::Coordinate(axis as u8)
+                Step::Coordinate { axis: axis as u8, spot }
             }
             "y_clamped_gradient" => {
                 let (from_y, to_y) = (number(object, "from_y")?, number(object, "to_y")?);
@@ -307,14 +393,18 @@ impl<'a> Compiler<'a> {
                 spot,
             },
             "old_blended_noise" => {
-                self.program.blended.push(BlendedShape {
+                let shape = BlendedShape {
                     xz_scale: number(object, "xz_scale")?,
                     y_scale: number(object, "y_scale")?,
                     xz_factor: number(object, "xz_factor")?,
                     y_factor: number(object, "y_factor")?,
                     smear: number(object, "smear_scale_multiplier")?,
+                };
+                let known = self.program.blended.iter().position(|other| *other == shape).unwrap_or_else(|| {
+                    self.program.blended.push(shape);
+                    self.program.blended.len() - 1
                 });
-                Step::Blended { shape: self.program.blended.len() - 1, spot }
+                Step::Blended { shape: known, spot }
             }
             "range_choice" => Step::Range {
                 input: self.part(object, "input", spot)?,
@@ -372,7 +462,11 @@ impl<'a> Compiler<'a> {
         let noise = self.noises.get(id).and_then(Value::as_object).ok_or_else(|| format!("there is no noise called {id}"))?;
         let amplitudes: Vec<f64> = noise.get("amplitudes").and_then(Value::as_array).ok_or("a noise has no amplitudes")?.iter().filter_map(Value::as_f64).collect();
         let seed_name = noise.get("seed_name").and_then(Value::as_str).ok_or("a noise has no seed")?;
-        self.program.noises.push(NoiseShape::new(seed_name, number(noise, "first_octave")? as i32, &amplitudes));
+        let shape = NoiseShape::new(seed_name, number(noise, "first_octave")? as i32, &amplitudes);
+        self.program.noises.push(match self.simplify {
+            Some(smallest) => shape.simplified(smallest),
+            None => shape,
+        });
         self.noise_ids.insert(id.to_owned(), self.program.noises.len() - 1);
         Ok(self.program.noises.len() - 1)
     }

@@ -1,0 +1,202 @@
+//! The ground of a world, as high as the search needs to know it.
+
+use crate::noise::{LANES, lerp};
+use crate::program::{Compiler, Id, Program, Spot};
+use crate::world::World;
+
+const STEP: i32 = 16;
+
+/// Seeds and places that teach what a depth usually means. Every depth is only calculated for a part of them.
+const EXAMPLE_SEEDS: i64 = 64;
+const EXAMPLES_PER_SEED: i32 = 512;
+/// How many of those get their real height calculated: spread over all depths, and at both ends, because the highest
+/// peaks are so rare that they would be missed.
+const SPREAD: usize = 1024;
+const ENDS: usize = 256;
+const GROUP: usize = 16;
+/// Estimates have to be this good for most places, or real heights are used.
+const LARGEST_ERROR: i32 = 20;
+/// Octaves that are smaller than this part of the largest one hardly change an estimate.
+const DETAIL: f32 = 0.1;
+
+/// Everything about a generator that is the same for every seed.
+pub struct Generator {
+    pub program: Program,
+    pub density: Id,
+    /// Roughly how high the ground is, with a formula that only looks at a column once. It has a program of its own.
+    pub glimpse: Program,
+    pub depth: Id,
+    /// Which height a depth usually means, from the lowest to the highest depth.
+    pub steps: Vec<(f32, f32)>,
+    /// How many blocks estimates are off, for three quarters of all places.
+    pub error: i32,
+    pub min_y: i32,
+    pub max_y: i32,
+    pub sea_level: i32,
+}
+
+impl Generator {
+    pub fn new(json: &str) -> Result<Self, String> {
+        let export: serde_json::Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
+        let whole = |name: &str| export[name].as_i64().map(|value| value as i32).ok_or_else(|| format!("there is no {name}"));
+        let mut compiler = Compiler::new(&export)?;
+        let density = compiler.compile(&export["roots"]["final_density"], Spot::Here)?;
+        let mut generator = Self {
+            program: compiler.finish(),
+            density,
+            glimpse: Program::default(),
+            depth: 0,
+            steps: Vec::new(),
+            error: i32::MAX,
+            min_y: whole("min_y")?,
+            max_y: whole("max_y")?,
+            sea_level: whole("sea_level")?,
+        };
+        // Some mods hide important things in the details, so those need all of them.
+        for simplify in [Some(DETAIL), None] {
+            let mut compiler = Compiler::new(&export)?;
+
+            if let Some(smallest) = simplify {
+                compiler = compiler.simplified(smallest);
+            }
+
+            // Formulas that are too special for an estimate can still be fine for real heights.
+            let Ok(depth) = compiler.compile(&export["roots"]["depth"], Spot::Here) else { break };
+            generator.depth = depth;
+            generator.glimpse = compiler.finish();
+            generator.learn();
+
+            if generator.error <= LARGEST_ERROR {
+                return Ok(generator);
+            }
+        }
+
+        generator.steps.clear();
+        Ok(generator)
+    }
+
+    /// Generators first decide roughly how high the ground is. What that number means is different for each of them, so
+    /// this learns it from places where the real height is known as well.
+    fn learn(&mut self) {
+        let mut world = World::new(&self.glimpse);
+        let mut depths = Vec::new();
+
+        for seed in 0..EXAMPLE_SEEDS {
+            world.open(seed);
+
+            for i in (0..EXAMPLES_PER_SEED).step_by(LANES) {
+                let x = std::array::from_fn(|lane| (i + lane as i32) * 709);
+                let z = std::array::from_fn(|lane| ((i + lane as i32) * 263 % EXAMPLES_PER_SEED) * 811);
+                let found = self.depths(&mut world, &x, &z);
+                depths.extend((0..LANES).map(|lane| (found[lane], seed, x[lane], z[lane])));
+            }
+        }
+
+        drop(world);
+        depths.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let last = depths.len() - 1;
+        let mut chosen: Vec<usize> = (0..SPREAD).map(|i| i * last / (SPREAD - 1)).collect();
+        // Every next step away from the end is a bit larger, until they are as far apart as the others.
+        chosen.extend((0..ENDS).flat_map(|i| [i * i / (ENDS / 8), last - i * i / (ENDS / 8)]));
+        chosen.sort_unstable();
+        chosen.dedup();
+        // One seed at a time, because opening one is the most work.
+        let mut real: Vec<(f32, i32)> = vec![(0.0, 0); chosen.len()];
+        let mut order: Vec<usize> = (0..chosen.len()).collect();
+        order.sort_by_key(|&i| depths[chosen[i]].1);
+        let mut world = World::new(&self.program);
+        let mut opened = -1;
+
+        for i in order {
+            let (depth, seed, x, z) = depths[chosen[i]];
+
+            if seed != opened {
+                world.open(seed);
+                opened = seed;
+            }
+
+            real[i] = (depth, self.height(&mut world, x, z));
+        }
+
+        drop(world);
+        self.steps.clear();
+
+        for group in real.chunks(GROUP) {
+            let mut heights: Vec<i32> = group.iter().map(|sample| sample.1).collect();
+            heights.sort_unstable();
+            self.steps.push((group.iter().map(|sample| sample.0).sum::<f32>() / group.len() as f32, heights[heights.len() / 2] as f32));
+        }
+
+        let mut errors: Vec<i32> = (0..SPREAD).filter_map(|i| chosen.binary_search(&(i * last / (SPREAD - 1))).ok()).map(|i| (self.usual_height(real[i].0) - real[i].1).abs()).collect();
+        errors.sort_unstable();
+        self.error = errors[errors.len() * 3 / 4];
+    }
+
+    fn usual_height(&self, depth: f32) -> i32 {
+        let after = self.steps.partition_point(|step| step.0 <= depth);
+
+        if after == 0 || after == self.steps.len() {
+            return self.steps[after.saturating_sub(1)].1 as i32;
+        }
+
+        let (from, to) = (self.steps[after - 1], self.steps[after]);
+        lerp((depth - from.0) / (to.0 - from.0), from.1, to.1) as i32
+    }
+
+    /// Whether the ground can be estimated. Otherwise the real height is always used.
+    pub fn can_estimate(&self) -> bool {
+        !self.steps.is_empty()
+    }
+
+    /// The world has to belong to the `glimpse` program.
+    pub fn depths(&self, world: &mut World, x: &[i32; LANES], z: &[i32; LANES]) -> [f32; LANES] {
+        world.go_to(x, self.sea_level, z);
+        world.get(self.depth)
+    }
+
+    /// The world has to belong to the `glimpse` program, too.
+    pub fn estimates(&self, world: &mut World, x: &[i32; LANES], z: &[i32; LANES]) -> [i32; LANES] {
+        self.depths(world, x, z).map(|depth| self.usual_height(depth))
+    }
+
+    /// The highest solid block of a column.
+    pub fn height(&self, world: &mut World, x: i32, z: i32) -> i32 {
+        world.go_to(&[x; LANES], self.sea_level, &[z; LANES]);
+        let mut solid = |heights: &[i32; LANES]| {
+            world.climb_to(heights);
+            let above = world.is_positive(self.density);
+            std::array::from_fn::<bool, LANES, _>(|lane| above >> lane & 1 != 0)
+        };
+        let mut top = self.max_y - STEP;
+
+        let found = loop {
+            if top <= self.min_y {
+                return self.min_y;
+            }
+
+            let heights = std::array::from_fn(|lane| (top - lane as i32 * STEP).max(self.min_y));
+
+            if let Some(lane) = solid(&heights).iter().zip(heights).position(|(&solid, height)| solid && height > self.min_y) {
+                break heights[lane];
+            }
+
+            top -= STEP * LANES as i32;
+        };
+
+        // Large steps can go straight through a thin roof of a cave, and that roof is the ground to stand on. The lanes
+        // that are left already look closer at the ground that was found.
+        const NEAR: [i32; LANES] = [4, 8, 12, 24, 40, 56, 72, 88];
+        let near = NEAR.map(|above| found + above);
+        let is_solid = solid(&near);
+        let is_ground = |lane: usize| is_solid[lane] && near[lane] < self.max_y;
+        let ground = if let Some(lane) = (3..LANES).rev().find(|&lane| is_ground(lane)) {
+            near[lane]
+        } else if is_ground(1) {
+            found + if is_ground(2) { 12 } else { 8 }
+        } else {
+            found + if is_ground(0) { 4 } else { 0 }
+        };
+        let last: [i32; LANES] = std::array::from_fn(|lane| ground + lane as i32);
+        last[solid(&last)[1..].iter().position(|solid| !solid).unwrap_or(LANES - 1)]
+    }
+}

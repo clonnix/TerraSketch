@@ -83,7 +83,7 @@ final class RoughLook {
         Stroke.Point point = line.at(place);
         double[] side = line.side(place);
         double offset = stroke.shape().width() * point.widthFactor() / 2.0 + stroke.shape().edge() + this.step * 0.5;
-        return new Probe(stroke.kind(), stroke.shape().id(), point.x(), point.z(), this.cell(point.x(), point.z()),
+        return new Probe(stroke.kind(), stroke.shape().id(), point.x(), point.z(), side[0] * offset, side[1] * offset, this.cell(point.x(), point.z()),
                 this.cell(point.x() - side[0] * offset, point.z() - side[1] * offset),
                 this.cell(point.x() + side[0] * offset, point.z() + side[1] * offset),
                 point.height(), point.heightOff() + SLACK, stroke.shape().depth(), Math.max(16, point.placeOff()), required, weight);
@@ -93,6 +93,36 @@ final class RoughLook {
         int column = Math.clamp((int) Math.round((x - this.originX) / this.step), RANGE, this.columns - RANGE - 1);
         int row = Math.clamp((int) Math.round((z - this.originZ) / this.step), RANGE, this.rows - RANGE - 1);
         return row * this.columns + column;
+    }
+
+    /** The same look for the native search. Biomes and structures have to be looked at afterwards. */
+    RoughLayout layout() {
+        int[] wholes = new int[this.probes.length * 13];
+        float[] parts = new float[this.probes.length * 2];
+
+        for (int i = 0; i < this.probes.length; i++) {
+            Probe probe = this.probes[i];
+            int kind = switch (probe.kind) {
+                case LAND, HILLS -> 0;
+                case SEA -> 1;
+                case MOUNTAINS -> 2;
+                case CANYON -> 3;
+                case RIVER -> 4;
+                case BIOME, STRUCTURE -> 5;
+            };
+            int[] values = {kind, probe.middle, probe.left, probe.right, probe.height, probe.heightOff, probe.required ? 1 : 0,
+                    (int) probe.x, (int) probe.z, (int) (probe.x - probe.sideX), (int) (probe.z - probe.sideZ), (int) (probe.x + probe.sideX), (int) (probe.z + probe.sideZ)};
+            System.arraycopy(values, 0, wholes, i * 13, 13);
+            parts[i * 2] = probe.depth;
+            parts[i * 2 + 1] = (float) probe.weight;
+        }
+
+        return new RoughLayout(new int[]{this.originX, this.originZ, this.columns, this.rows, this.step}, wholes, parts);
+    }
+
+    /** Whether the native search only sees a part of the drawing. */
+    boolean hasMoreThanHeights() {
+        return Arrays.stream(this.probes).anyMatch(probe -> probe.id != null);
     }
 
     int step() {
@@ -249,7 +279,7 @@ final class RoughLook {
         return rating * (0.7 + 0.3 * biome);
     }
 
-    private record Probe(StrokeKind kind, String id, double x, double z, int middle, int left, int right, int height, int heightOff,
+    private record Probe(StrokeKind kind, String id, double x, double z, double sideX, double sideZ, int middle, int left, int right, int height, int heightOff,
                          int depth, int placeOff, boolean required, double weight) {
     }
 

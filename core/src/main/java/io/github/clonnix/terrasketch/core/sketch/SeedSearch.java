@@ -1,5 +1,7 @@
 package io.github.clonnix.terrasketch.core.sketch;
 
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.SplittableRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -18,6 +20,8 @@ public final class SeedSearch implements AutoCloseable {
     /** One in this many seeds is also looked at when it misses a strict point, as long as none has them all. */
     private static final int LENIENT = 8;
     private static final int SMALLEST_MOVE = 8;
+    /** Scouts already move the sketch to about the right place, so this is how far it can still be off. */
+    private static final int SETTLED = 16;
 
     private final Sketch sketch;
     private final Worlds worlds;
@@ -57,6 +61,13 @@ public final class SeedSearch implements AutoCloseable {
         SplittableRandom random = new SplittableRandom(System.nanoTime() ^ Thread.currentThread().threadId() * 0x9E3779B97F4A7C15L);
 
         try {
+            Scout scout = this.worlds.openScout(this.roughLook.layout());
+
+            if (scout != null) {
+                this.follow(scout, random);
+                return;
+            }
+
             while (!this.stopped.get()) {
                 Match known = this.best.get();
                 boolean lenient = this.roughLook.hasRequired() && (known == null || !known.complete) && random.nextInt(LENIENT) == 0;
@@ -69,13 +80,50 @@ public final class SeedSearch implements AutoCloseable {
         }
     }
 
+    /** Lets a scout look at the seeds, and only compares the ones that it finds. */
+    private void follow(Scout scout, SplittableRandom random) {
+        Match[] found = new Match[scout.seedsPerLook()];
+
+        while (!this.stopped.get()) {
+            Match known = this.best.get();
+            boolean lenient = this.roughLook.hasRequired() && (known == null || !known.complete) && random.nextInt(LENIENT) == 0;
+            RoughScores scores = lenient ? this.lenientScores : this.strictScores;
+            long before = System.nanoTime();
+            int count = scout.look(random.nextLong(), scores.needed(), lenient, found);
+            long between = System.nanoTime();
+
+            // The best ones first. When looking found too many, the others are not worth the time.
+            Arrays.sort(found, 0, count, Comparator.comparingDouble(match -> -match.score));
+
+            for (int i = 0; i < count && !this.stopped.get() && System.nanoTime() - between <= (between - before) * 2; i++) {
+                World world = this.worlds.open(found[i].seed);
+                Match rough = found[i];
+
+                int distance = SETTLED;
+
+                if (this.roughLook.hasMoreThanHeights()) {
+                    // The scout does not know about biomes and structures.
+                    rough = this.roughLook.look(rough.seed, world, scores.needed(), lenient);
+                    distance = this.roughLook.step() / 2;
+                }
+
+                if (rough != null) {
+                    this.lookPrecisely(world, rough, distance);
+                }
+            }
+
+            scores.balance(between - before, System.nanoTime() - between);
+            this.tried.add(found.length);
+        }
+    }
+
     private void trySeed(long seed, boolean lenient) {
         World world = this.worlds.open(seed);
         RoughScores scores = lenient ? this.lenientScores : this.strictScores;
         Match rough = this.roughLook.look(seed, world, scores.needed(), lenient);
 
         if (rough != null) {
-            this.lookPrecisely(world, rough, lenient);
+            this.lookPrecisely(world, rough, this.roughLook.step() / 2);
         }
 
         scores.add(rough != null);
@@ -83,29 +131,24 @@ public final class SeedSearch implements AutoCloseable {
     }
 
     /** Compares exactly, and moves the sketch around in ever smaller steps to where it fits best. */
-    private void lookPrecisely(World world, Match rough, boolean lenient) {
+    private void lookPrecisely(World world, Match rough, int distance) {
         Match known = this.best.get();
-
-        if (known != null && known.complete && lenient) {
-            return;
-        }
-
         // A world that has all strict points always beats one that does not.
-        double record = known == null || known.complete == lenient ? 0.0 : known.score;
+        double record = known == null || !known.complete ? 0.0 : known.score;
         int moveX = rough.moveX;
         int moveZ = rough.moveZ;
         // Moving it a little usually helps, so places that are nearly as good as the record get a chance.
-        double score = this.wishes.score(world, moveX, moveZ, record * 0.75, false, lenient);
+        double score = this.wishes.score(world, moveX, moveZ, record * 0.75, false, true);
 
-        if (score != Wishes.RULED_OUT && score < record * 0.75) {
+        if (score < record * 0.75) {
             return;
         }
 
-        for (int distance = this.roughLook.step() / 2; distance >= SMALLEST_MOVE && !this.stopped.get(); distance /= 2) {
+        for (int step = distance; step >= SMALLEST_MOVE && !this.stopped.get(); step /= 2) {
             for (int direction = 0; direction < 4; direction++) {
-                int nextX = moveX + (direction == 0 ? distance : direction == 1 ? -distance : 0);
-                int nextZ = moveZ + (direction == 2 ? distance : direction == 3 ? -distance : 0);
-                double next = this.wishes.score(world, nextX, nextZ, score, false, lenient);
+                int nextX = moveX + (direction == 0 ? step : direction == 1 ? -step : 0);
+                int nextZ = moveZ + (direction == 2 ? step : direction == 3 ? -step : 0);
+                double next = this.wishes.score(world, nextX, nextZ, score, false, true);
 
                 if (next > score) {
                     score = next;
@@ -116,16 +159,19 @@ public final class SeedSearch implements AutoCloseable {
         }
 
         if (score > record && this.needsStructures) {
-            score = this.wishes.score(world, moveX, moveZ, record, true, lenient);
+            score = this.wishes.score(world, moveX, moveZ, record, true, true);
         }
 
-        if (!this.stopped.get() && score > record) {
-            Match match = new Match(rough.seed, moveX, moveZ, score, !lenient);
-            Match winner = this.best.accumulateAndGet(match, (a, b) -> a == null || b.isBetterThan(a) ? b : a);
+        if (this.stopped.get() || score <= record) {
+            return;
+        }
 
-            if (winner.complete && winner.score >= this.cutoff - 1.0e-9) {
-                this.stopped.set(true);
-            }
+        boolean complete = this.wishes.score(world, moveX, moveZ, 0.0, this.needsStructures, false) != Wishes.RULED_OUT;
+        Match match = new Match(rough.seed, moveX, moveZ, score, complete);
+        Match winner = this.best.accumulateAndGet(match, (a, b) -> a == null || b.isBetterThan(a) ? b : a);
+
+        if (winner.complete && winner.score >= this.cutoff - 1.0e-9) {
+            this.stopped.set(true);
         }
     }
 
@@ -161,6 +207,25 @@ public final class SeedSearch implements AutoCloseable {
     @FunctionalInterface
     public interface Worlds {
         World open(long seed);
+
+        /** Something that finds promising seeds faster than opening one world after another, or null. */
+        default Scout openScout(RoughLayout layout) {
+            return null;
+        }
+    }
+
+    /** Takes a first look at many seeds. Used by one thread. */
+    public interface Scout {
+        int seedsPerLook();
+
+        /**
+         * @param random  which seeds to look at
+         * @param needed  only worlds with a rough score above this are interesting
+         * @param lenient also accepts worlds that miss a strict point
+         * @param found   gets the promising worlds
+         * @return how many there are
+         */
+        int look(long random, double needed, boolean lenient, Match[] found);
     }
 
     /** The terrain of one seed, used by one thread. */
@@ -222,6 +287,13 @@ public final class SeedSearch implements AutoCloseable {
 
         private double needed() {
             return this.needed;
+        }
+
+        /** Gets stricter while comparing takes more time than looking, and the other way around. */
+        private synchronized void balance(long looking, long comparing) {
+            double part = (double) comparing / Math.max(1L, looking + comparing);
+            double speed = Math.max(0.01, FIRST_SPEED / (1.0 + this.count++ * 0.2));
+            this.needed = Math.clamp(this.needed + (part - 0.5) * speed, -0.001, 1.0);
         }
 
         private synchronized void add(boolean reached) {

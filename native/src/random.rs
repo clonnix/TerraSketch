@@ -15,6 +15,11 @@ fn mix(mut value: u64) -> u64 {
     value ^ value >> 31
 }
 
+/// Spreads seeds out, so every start leads to different ones.
+pub fn nth_seed(start: i64, index: i32) -> i64 {
+    mix((start as u64).wrapping_add((index as u64).wrapping_mul(GOLDEN))) as i64
+}
+
 impl Xoroshiro {
     pub fn of_seed(seed: i64) -> Self {
         let low = seed as u64 ^ SILVER;

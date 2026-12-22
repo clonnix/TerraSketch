@@ -1,4 +1,10 @@
+//! The part of TerraSketch that has to be fast. It reads the terrain formulas of the game, calculates exactly the same
+//! terrain, and looks at a lot of seeds with that. Everything it finds is checked by the game's own code afterwards.
+
+mod bridge;
 pub mod noise;
 pub mod program;
 pub mod random;
+pub mod search;
+pub mod terrain;
 pub mod world;
