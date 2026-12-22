@@ -1,6 +1,7 @@
 package io.github.clonnix.terrasketch.core.sketch;
 
-import java.util.ArrayDeque;
+import java.util.Comparator;
+import java.util.TreeSet;
 
 /**
  * Decides how many seeds get through the sieve of a graphics card. A strict sieve saves a lot of time, but also loses good
@@ -18,16 +19,22 @@ public final class SieveShare {
     private static final double SMALLEST = 0.03;
     private static final double LARGEST = 0.7;
     private static final double STEP = 1.15;
+    /** The best one out of this many seeds counts as good. The search asks for a lot less in the beginning. */
+    private static final int SELECTION = 500;
     private static final int FEWEST_FINDS = 20;
-    private static final int MOST_FINDS = 200;
+    private static final int ENOUGH_FINDS = 100;
+    private static final int MOST_FINDS = 400;
     /** What older batches are still worth after a new one. */
     private static final double MEMORY = 0.98;
     /** One in this many batches goes through whole, and fewer as soon as enough is known. */
     private static final int OFTEN = 8;
-    private static final int RARELY = 64;
+    private static final int RARELY = 128;
 
     private final double[] counts = new double[GROUPS];
-    private final ArrayDeque<Integer> finds = new ArrayDeque<>();
+    /** The best seeds of all batches that went through whole. */
+    private final TreeSet<Find> finds = new TreeSet<>(Comparator.comparingDouble(Find::score).reversed().thenComparingInt(Find::number));
+    private long wholeSeeds;
+    private int findCount;
     private double siftedSeeds;
     private double siftedTime;
     private double lookedSeeds;
@@ -38,7 +45,7 @@ public final class SieveShare {
 
     /** Whether the next batch should go through whole, to learn from it. */
     public boolean isNextWhole() {
-        return this.siftedSeeds == 0.0 || this.turn++ % (this.finds.size() < MOST_FINDS / 2 ? OFTEN : RARELY) == 0;
+        return this.siftedSeeds == 0.0 || this.turn++ % (this.goodFinds() < ENOUGH_FINDS ? OFTEN : RARELY) == 0;
     }
 
     /**
@@ -62,24 +69,41 @@ public final class SieveShare {
         this.choose();
     }
 
-    /** A good seed of a batch that went through whole, with the score that the sieve gave it. */
-    public void addFind(int score) {
-        this.finds.addLast(score);
+    /** Has to be told about batches that went through whole, before their finds. */
+    public void addWhole(int seeds) {
+        this.wholeSeeds += seeds;
+    }
+
+    /**
+     * @param score how good the seed really is
+     * @param sieve the score that the sieve gave it
+     */
+    public void addFind(double score, int sieve) {
+        this.finds.add(new Find(score, sieve, this.findCount++));
 
         if (this.finds.size() > MOST_FINDS) {
-            this.finds.removeFirst();
+            this.finds.pollLast();
         }
     }
 
+    private record Find(double score, int sieve, int number) {
+    }
+
+    private int goodFinds() {
+        return (int) Math.min(this.finds.size(), this.wholeSeeds / SELECTION);
+    }
+
     private void choose() {
-        if (this.finds.size() < FEWEST_FINDS || this.lookedSeeds <= 0.0 || this.siftedSeeds <= 0.0) {
+        int good = this.goodFinds();
+
+        if (good < FEWEST_FINDS || this.lookedSeeds <= 0.0 || this.siftedSeeds <= 0.0) {
             return;
         }
 
         double sift = this.siftedTime / this.siftedSeeds;
         double look = this.lookedTime / this.lookedSeeds;
         // The part of all seeds that has to get through for each find to be one of them.
-        double[] ranks = this.finds.stream().mapToDouble(this::partAbove).sorted().toArray();
+        double[] ranks = this.finds.stream().limit(good).mapToDouble(find -> this.partAbove(find.sieve)).sorted().toArray();
         double best = 1.0 / Math.max(1.0e-12, look);
         this.share = 1.0;
         this.kept = 1.0;

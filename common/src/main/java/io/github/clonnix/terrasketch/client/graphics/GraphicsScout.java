@@ -416,8 +416,10 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         }
 
         if (batch.way == Way.WHOLE_SIEVE && !batch.lenient) {
+            this.share.addWhole(batch.seeds.length);
+
             for (int i = 0; i < results.length; i += 4) {
-                this.share.addFind(results[i + 3]);
+                this.share.addFind(results[i + 2], results[i + 3]);
             }
         }
 

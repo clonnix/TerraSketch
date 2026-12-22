@@ -30,9 +30,14 @@ class SieveShareTest {
                 through += score >= needed ? 1 : 0;
             }
 
-            for (int i = 0; whole && i < 4; i++) {
-                double rank = random.nextDouble() < skill ? random.nextDouble() * 0.04 : random.nextDouble();
-                share.addFind((int) ((0.8 - rank * 0.3) * SieveShare.SCORES) - 1);
+            if (whole) {
+                share.addWhole(2000);
+            }
+
+            // Most of what is found is not really good, and says nothing.
+            for (int i = 0; whole && i < 100; i++) {
+                double rank = i < 4 && random.nextDouble() < skill ? random.nextDouble() * 0.04 : random.nextDouble();
+                share.addFind(i < 4 ? 0.9 : random.nextDouble() * 0.8, (int) ((0.8 - rank * 0.3) * SieveShare.SCORES) - 1);
             }
 
             share.add(counts, 2000 * SIFTING, through, through * LOOKING);
