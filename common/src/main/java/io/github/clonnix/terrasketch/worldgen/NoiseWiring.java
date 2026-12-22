@@ -35,8 +35,8 @@ final class NoiseWiring implements DensityFunction.Visitor {
     }
 
     /** Only for generators that use the modern random source, which is every one except for old-style dimensions. */
-    static NoiseRouter router(NoiseGeneratorSettings settings, HolderGetter<NormalNoise.NoiseParameters> parameters, long seed) {
-        return settings.noiseRouter().mapAll(new NoiseWiring(settings, parameters, seed));
+    static NoiseRouter router(NoiseRouter router, NoiseGeneratorSettings settings, HolderGetter<NormalNoise.NoiseParameters> parameters, long seed) {
+        return router.mapAll(new NoiseWiring(settings, parameters, seed));
     }
 
     @Override

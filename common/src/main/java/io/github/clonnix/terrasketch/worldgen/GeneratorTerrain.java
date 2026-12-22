@@ -40,6 +40,8 @@ public final class GeneratorTerrain implements Terrain {
     private final RegistryAccess registries;
     private final RandomState random;
     private StructureTemplateManager templates;
+    /** From the running world, or null to use the one of the settings. */
+    private NoiseRouter router;
     private StructurePlaces structures;
     private SearchWorlds searchWorlds;
     private final LevelHeightAccessor bounds;
@@ -88,6 +90,12 @@ public final class GeneratorTerrain implements Terrain {
         GeneratorTerrain terrain = new GeneratorTerrain(level.getChunkSource().getGenerator(), boundsOf(level.dimensionType()),
                 level.registryAccess(), level.getSeed());
         terrain.templates = level.getServer().getStructureManager();
+        terrain.router = OriginalFormulas.of(level.getChunkSource().randomState().router());
+
+        if (terrain.router == null) {
+            TerraSketch.LOGGER.warn("The formulas of the running world cannot be read, using the ones from before it started");
+        }
+
         return terrain;
     }
 
@@ -101,13 +109,13 @@ public final class GeneratorTerrain implements Terrain {
     }
 
     private NoiseRouter originalRouter() {
-        return NoiseWiring.router(this.settings, this.registries.lookupOrThrow(Registries.NOISE), this.seed);
+        return NoiseWiring.router(this.router == null ? this.settings.noiseRouter() : this.router, this.settings, this.registries.lookupOrThrow(Registries.NOISE), this.seed);
     }
 
     /** Opens other seeds of the same generator. Takes a moment the first time. */
     public synchronized SeedSearch.Worlds searchWorlds() {
         if (this.searchWorlds == null) {
-            this.searchWorlds = new SearchWorlds(this.settings, this.registries.lookupOrThrow(Registries.NOISE),
+            this.searchWorlds = new SearchWorlds(this.router == null ? this.settings.noiseRouter() : this.router, this.settings, this.registries.lookupOrThrow(Registries.NOISE),
                     SeededBiomes.create(this.generator.getBiomeSource(), this.registries), this.structurePlaces(), this.minY, this.maxY);
         }
 
@@ -215,7 +223,7 @@ public final class GeneratorTerrain implements Terrain {
     }
 
     private DensityFunction finalDensity() {
-        if (!this.compiled) {
+        if (!this.compiled && this.router == null) {
             try {
                 return PointReading.prepare(this.random.router().finalDensity(), this);
             } catch (RuntimeException error) {

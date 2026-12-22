@@ -9,6 +9,7 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
 import net.minecraft.world.level.levelgen.structure.Structure;
@@ -73,12 +74,17 @@ final class StructurePlaces {
         private final BiomeSource biomes;
         private final Supplier<RandomState> random;
         private final Map<StructureSet, Map<Long, String>> confirmed = new ConcurrentHashMap<>();
+        /** The game asks the generator for biomes, so it needs one that belongs to this seed. */
+        private final ChunkGenerator generator;
         private RandomState state;
 
         OfSeed(long seed, BiomeSource biomes, Supplier<RandomState> random) {
             this.seed = seed;
             this.biomes = biomes;
             this.random = random;
+            ChunkGenerator original = StructurePlaces.this.generator;
+            this.generator = biomes != original.getBiomeSource() && original instanceof NoiseBasedChunkGenerator noise
+                    ? new NoiseBasedChunkGenerator(biomes, noise.generatorSettings()) : original;
         }
 
         double distance(String id, int x, int z, double largest, boolean confirm) {
@@ -117,7 +123,7 @@ final class StructurePlaces {
                 this.state = this.random.get();
             }
 
-            if (!set.placement().isStructureChunk(places.generator.createState(
+            if (!set.placement().isStructureChunk(this.generator.createState(
                     places.registries.lookupOrThrow(Registries.STRUCTURE_SET), this.state, this.seed), chunk.x, chunk.z)) {
                 return "";
             }
@@ -142,7 +148,7 @@ final class StructurePlaces {
                 total -= entry.weight();
                 Structure structure = entry.structure().value();
 
-                if (structure.findValidGenerationPoint(new Structure.GenerationContext(places.registries, places.generator, this.biomes, this.state,
+                if (structure.findValidGenerationPoint(new Structure.GenerationContext(places.registries, this.generator, this.biomes, this.state,
                         places.templates, this.seed, chunk, places.bounds, structure.biomes()::contains)).isPresent()) {
                     return id(entry.structure());
                 }

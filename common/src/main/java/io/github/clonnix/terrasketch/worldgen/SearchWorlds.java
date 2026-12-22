@@ -7,6 +7,7 @@ import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 
@@ -22,6 +23,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
     /** The estimate has to be this good, or the real heights are used. */
     private static final int LARGEST_ERROR = 20;
 
+    private final NoiseRouter router;
     private final NoiseGeneratorSettings settings;
     private final HolderGetter<NormalNoise.NoiseParameters> noises;
     private final SeededBiomes biomes;
@@ -31,8 +33,9 @@ final class SearchWorlds implements SeedSearch.Worlds {
     private double[] groupStarts;
     private int[] groupHeights;
 
-    SearchWorlds(NoiseGeneratorSettings settings, HolderGetter<NormalNoise.NoiseParameters> noises, SeededBiomes biomes,
+    SearchWorlds(NoiseRouter router, NoiseGeneratorSettings settings, HolderGetter<NormalNoise.NoiseParameters> noises, SeededBiomes biomes,
                  StructurePlaces structures, int minY, int maxY) {
+        this.router = router;
         this.settings = settings;
         this.noises = noises;
         this.biomes = biomes;
@@ -114,7 +117,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
 
         private double depth(int x, int z) {
             if (this.depth == null) {
-                this.depth = this.prepare(SearchWorlds.this.settings.noiseRouter().depth());
+                this.depth = this.prepare(SearchWorlds.this.router.depth());
             }
 
             return this.depth.compute(new DensityFunction.SinglePointContext(x, SearchWorlds.this.settings.seaLevel(), z));
@@ -156,7 +159,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
 
         private boolean isSolid(int x, int y, int z) {
             if (this.density == null) {
-                this.density = this.prepare(SearchWorlds.this.settings.noiseRouter().finalDensity());
+                this.density = this.prepare(SearchWorlds.this.router.finalDensity());
             }
 
             return this.density.compute(new DensityFunction.SinglePointContext(x, y, z)) > 0.0;
@@ -173,7 +176,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
         @Override
         public String biome(int x, int y, int z) {
             if (this.climate == null) {
-                this.climate = PointReading.climate(SearchWorlds.this.settings.noiseRouter().mapAll(this.wiring), SearchWorlds.this.settings);
+                this.climate = PointReading.climate(SearchWorlds.this.router.mapAll(this.wiring), SearchWorlds.this.settings);
             }
 
             return this.biomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, this.climate)
