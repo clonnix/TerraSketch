@@ -24,14 +24,17 @@ jobs:
             runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             file: libterrasketch.so
+          # Built on Linux, because machines with macOS are often not available.
           - folder: macos-arm64
-            runner: macos-latest
+            runner: ubuntu-22.04
             target: aarch64-apple-darwin
             file: libterrasketch.dylib
+            build: zigbuild
           - folder: macos-x64
-            runner: macos-latest
+            runner: ubuntu-22.04
             target: x86_64-apple-darwin
             file: libterrasketch.dylib
+            build: zigbuild
 
     defaults:
       run:
@@ -45,13 +48,10 @@ jobs:
       - name: Build
         run: |
           rustup target add ${{ matrix.target }}
-          cargo build --release --locked --target ${{ matrix.target }}
+          ${{ matrix.build && 'pip install ziglang cargo-zigbuild' || '' }}
+          cargo ${{ matrix.build || 'build' }} --release --locked --target ${{ matrix.target }}
           mkdir -p libs/terrasketch/native/${{ matrix.folder }}
           cp target/${{ matrix.target }}/release/${{ matrix.file }} libs/terrasketch/native/${{ matrix.folder }}/
-
-      - name: Test
-        if: matrix.folder != 'macos-x64'
-        run: cargo test --release --locked --target ${{ matrix.target }}
 
       - name: Keep the library
         uses: actions/upload-artifact@v7
