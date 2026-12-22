@@ -42,15 +42,16 @@ final class Wishes {
     }
 
     /**
-     * @param needed stops early once this score cannot be reached any more
+     * @param needed    stops early once this score cannot be reached any more
+     * @param confirmed whether to make sure that structures really are there, which takes much longer than all the rest
      * @return from 0 for nothing alike to 1 for everything as drawn
      */
-    double score(SeedSearch.World world, int moveX, int moveZ, double needed) {
+    double score(SeedSearch.World world, int moveX, int moveZ, double needed, boolean confirmed) {
         double score = 0.0;
         double left = 1.0;
 
         for (Section section : this.sections) {
-            score += this.rate(section, world, moveX, moveZ) * section.weight;
+            score += this.rate(section, world, moveX, moveZ, confirmed) * section.weight;
             left -= section.weight;
 
             if (score + left <= needed) {
@@ -61,14 +62,14 @@ final class Wishes {
         return Math.min(1.0, score);
     }
 
-    private double rate(Section section, SeedSearch.World world, int moveX, int moveZ) {
+    private double rate(Section section, SeedSearch.World world, int moveX, int moveZ, boolean confirmed) {
         Stroke.Shape shape = section.stroke.shape();
         double x = section.x + moveX;
         double z = section.z + moveZ;
 
         return switch (section.stroke.kind()) {
             case STRUCTURE -> shape.id() == null ? 0.0
-                    : near(world.structureDistance(shape.id(), (int) x, (int) z, section.radius * 2.0, true), section.radius);
+                    : near(world.structureDistance(shape.id(), (int) x, (int) z, section.radius * 2.0, confirmed), section.radius);
             case BIOME -> this.across(section, moveX, moveZ, 0.7, (px, pz) -> sameBiome(shape, world, px, pz));
             case RIVER -> this.withBiome(section, world, x, z, this.river(section, world, moveX, moveZ));
             case CANYON -> this.withBiome(section, world, x, z, this.canyon(section, world, moveX, moveZ));

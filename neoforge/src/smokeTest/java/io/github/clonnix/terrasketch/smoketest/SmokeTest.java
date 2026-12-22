@@ -362,6 +362,7 @@ public final class SmokeTest {
         int close = 0;
 
         int map = 0;
+        int logged = 0;
         TerrainSampler sampler = GeneratorTerrain.of(level).openSampler();
 
         for (int i = 0; i < 225; i++) {
@@ -372,7 +373,14 @@ public final class SmokeTest {
             var biome = level.getChunk(chunkX, chunkZ, ChunkStatus.BIOMES).getNoiseBiome(x >> 2, 100 >> 2, z >> 2);
             String expected = biome.unwrapKey().orElseThrow().location().toString();
             map += sampler.biome(x, 100, z).equals(expected) ? 1 : 0;
-            biomes += expected.equals(world.biome(x, 100, z)) ? 1 : 0;
+            String searched = world.biome(x, 100, z);
+            biomes += expected.equals(searched) ? 1 : 0;
+
+            if (!expected.equals(searched) && ++logged <= 8) {
+                LOGGER.info("SMOKE TEST: search says {} but it is {} in {}", searched, expected,
+                        level.getChunkSource().getGenerator().getBiomeSource().getClass().getName());
+            }
+
             modded += expected.startsWith("minecraft:") ? 0 : 1;
             close += Math.abs(world.roughHeight(x, z) - world.height(x, z)) <= 20 ? 1 : 0;
         }

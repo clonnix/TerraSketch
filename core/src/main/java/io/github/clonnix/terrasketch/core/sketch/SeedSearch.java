@@ -34,6 +34,7 @@ public final class SeedSearch implements AutoCloseable {
     private final int columns;
     private final int rows;
     private final boolean needsBiomes;
+    private final boolean needsStructures;
     private final List<Probe> probes = new ArrayList<>();
     private final Consumer<Throwable> onError;
 
@@ -51,6 +52,8 @@ public final class SeedSearch implements AutoCloseable {
         this.onError = onError;
         this.needsBiomes = sketch.strokes().stream()
                 .anyMatch(stroke -> stroke.kind() != StrokeKind.STRUCTURE && stroke.shape().id() != null);
+
+        this.needsStructures = sketch.strokes().stream().anyMatch(stroke -> stroke.kind() == StrokeKind.STRUCTURE);
 
         double minX = Double.MAX_VALUE;
         double minZ = Double.MAX_VALUE;
@@ -226,7 +229,7 @@ public final class SeedSearch implements AutoCloseable {
         int moveX = rough.moveX;
         int moveZ = rough.moveZ;
         // Moving it a little usually helps, so places that are nearly as good as the record get a chance.
-        double score = this.wishes.score(world, moveX, moveZ, record * 0.75);
+        double score = this.wishes.score(world, moveX, moveZ, record * 0.75, false);
 
         if (score < record * 0.75) {
             return;
@@ -236,7 +239,7 @@ public final class SeedSearch implements AutoCloseable {
             for (int direction = 0; direction < 4; direction++) {
                 int nextX = moveX + (direction == 0 ? distance : direction == 1 ? -distance : 0);
                 int nextZ = moveZ + (direction == 2 ? distance : direction == 3 ? -distance : 0);
-                double next = this.wishes.score(world, nextX, nextZ, score);
+                double next = this.wishes.score(world, nextX, nextZ, score, false);
 
                 if (next > score) {
                     score = next;
@@ -246,7 +249,11 @@ public final class SeedSearch implements AutoCloseable {
             }
         }
 
-        if (!this.stopped.get()) {
+        if (score > record && this.needsStructures) {
+            score = this.wishes.score(world, moveX, moveZ, record, true);
+        }
+
+        if (!this.stopped.get() && score > record) {
             Match match = new Match(rough.seed, moveX, moveZ, score);
             Match winner = this.best.accumulateAndGet(match, (a, b) -> a == null || b.score > a.score ? b : a);
 
