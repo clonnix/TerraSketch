@@ -165,8 +165,10 @@ const CHOSEN: &str = "// Which seeds are left if there was a sieve, with the sco
 layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
 layout(location = 10) uniform uint most_chosen;
 uint seed_count() { return most_chosen == 0u ? count : min(kept, most_chosen); }
-uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot] & 65535u; }
-uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot] >> 16; }
+uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot * 3u] & 65535u; }
+uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot * 3u] >> 16; }
+// The moves of the sieve that are worth a look, one bit for each.
+uvec2 close_at(uint slot) { return most_chosen == 0u ? uvec2(~0u) : uvec2(chosen[slot * 3u + 1u], chosen[slot * 3u + 2u]); }
 ";
 
 /// Only for formulas that have noise at other heights than 0.
@@ -452,10 +454,13 @@ layout(location = 4) uniform ivec2 origin;
 layout(location = 5) uniform int step_size;
 layout(location = 6) uniform uint most;
 layout(location = 7) uniform uint octaves;
+// Moves that are this much worse than the best one still get a look.
+layout(location = 8) uniform float margin;
 layout(std140, binding = 0) uniform Numbers {{ vec4 numbers[{}]; }};
 shared float heights[{SIEVE_CELLS}];
 shared float parts[{THREADS}];
 shared uint best;
+shared uint close[2];
 const float SEA = {}.0;
 uint start;
 {ground}
@@ -471,8 +476,10 @@ void main() {{
     if (seed >= count) return;
     start = seed * {}u * {table}u;
     {find}
+    fetch_offsets(thread);
+    barrier();
     for (int i = int(thread); i < size.x * size.y; i += {THREADS}) heights[i] = float(estimate(origin + ivec2(i % size.x, i / size.x) * step_size));
-    if (thread == 0u) best = 0u;
+    if (thread == 0u) {{ best = 0u; close[0] = 0u; close[1] = 0u; }}
     barrier();
     // Half of the threads take the even probes, and the others take the odd ones.
     int move = int(thread) % {moves};
@@ -486,9 +493,14 @@ void main() {{
     }}
     parts[thread] = score;
     barrier();
-    if (thread >= {moves}u) return;
-    for (uint i = thread + {moves}u; i < {THREADS}u; i += {moves}u) score += parts[i];
-    atomicMax(best, uint(clamp(score, 0.0, 1.0) * 65535.0));
+    uint own = 0u;
+    if (thread < {moves}u) {{
+        for (uint i = thread + {moves}u; i < {THREADS}u; i += {moves}u) score += parts[i];
+        own = uint(clamp(score, 0.0, 1.0) * 65535.0);
+        atomicMax(best, own);
+    }}
+    barrier();
+    if (thread < {moves}u && float(own) >= float(best) - margin * 65535.0) atomicOr(close[thread >> 5], 1u << (thread & 31u));
     barrier();
     if (thread == 0u) {{
         // How many seeds have which score tells what the next ones need.
@@ -496,7 +508,9 @@ void main() {{
         if (best < needed) return;
         uint slot = atomicAdd(kept, 1u);
         if (slot >= most) return;
-        chosen[slot] = seed | best << 16;
+        chosen[slot * 3u] = seed | best << 16;
+        chosen[slot * 3u + 1u] = close[0];
+        chosen[slot * 3u + 2u] = close[1];
         atomicMax(shuffles[0], ((slot + 1u) * octaves + {SHUFFLE_THREADS}u - 1u) / {SHUFFLE_THREADS}u);
         atomicMax(looks[0], slot + 1u);
     }}
@@ -969,6 +983,7 @@ fn ground(generator: &Generator, program: &Program, numbers: &mut Vec<[f32; 4]>)
             .replace("X_STEP", &halves(X_STEP)).replace("Z_STEP", &halves(Z_STEP))
             + "bool is_within(float value, float low, float high) { return value >= low && value <= high; }\n"
     };
+    let tables = program.octaves.max(1);
     let steps = generator.steps.len();
     let first_step = numbers.len();
     numbers.extend(generator.steps.iter().map(|step| [step.0, step.1, 0.0, 0.0]));
@@ -976,10 +991,15 @@ fn ground(generator: &Generator, program: &Program, numbers: &mut Vec<[f32; 4]>)
     let noise = NOISE.replace("WAYS", &ways()) + &if has_solid { SOLID_NOISE.replace("FLAT_SIZE", &FLAT_SIZE.to_string()) } else { String::new() };
     let code = format!("// The tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
 uint four(int octave, int index) {{ return shuffled[start + uint(octave * {size} + index)]; }}
-vec4 offset(int octave) {{
-    uint at = start + uint(octave * {size} + 192);
-    return uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
+// Where each of them starts is needed every time, and is only a few numbers.
+shared vec4 offsets[{tables}];
+void fetch_offsets(uint thread) {{
+    for (uint i = thread; i < {tables}u; i += {THREADS}u) {{
+        uint at = start + i * {size}u + 192u;
+        offsets[i] = uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
+    }}
 }}
+vec4 offset(int octave) {{ return offsets[octave]; }}
 int ends(int octave, int index) {{
     index &= 255;
     return int(four(octave, index >> 2) >> ((index & 3) << 3) & 255u);
@@ -1012,7 +1032,7 @@ fn look(generator: &Generator, cells: usize) -> Result<(String, Vec<f32>, usize)
     let cells = cells.div_ceil(CELL_STEPS) * CELL_STEPS;
     // A probe asks for three cells for every move, and the others only fill up the last turn.
     let queue = (moves as usize * 3).div_ceil(THREADS) * THREADS;
-    let used = moves as usize * 16 + 16 + queue * 4 + cells * 2;
+    let used = moves as usize * 16 + 16 + queue * 4 + cells * 2 + generator.glimpse.octaves * 16;
 
     if used > FAST_MEMORY {
         return Err("the drawing is so large that only the processor can search".into());
@@ -1051,6 +1071,22 @@ uint start;
 int ground(int cell) {{ return int(heights[cell >> 1] >> ((cell & 1) << 4) & 32767u) - 8192; }}
 int sides_of(Probe probe) {{ return probe.what.x == 5 ? 0 : probe.cells.w == 0 && (probe.what.x == 3 || probe.what.x == 4) ? 3 : 1; }}
 int cell_of(int number) {{ return (number / {across} * 2 - {RANGE}) * columns + number % {across} * 2 - {RANGE}; }}
+// Every move of the sieve stands for the ones around it. It only tried every second one of these in each direction.
+bool is_close(int number, uvec2 close) {{
+    ivec2 at = ivec2(number % {across}, number / {across});
+    for (int i = 0; i < 4; i++) {{
+        ivec2 other = at + ivec2(i & 1, i >> 1) >> 1;
+        int move = other.y * {SIEVE_MOVES} + other.x;
+        if ((close[move >> 5] >> (move & 31) & 1u) != 0u) return true;
+    }}
+    return false;
+}}
+void take(int number, int now, uvec2 close) {{
+    if (!is_close(number, close)) return;
+    uint slot = atomicAdd(left, 1u);
+    moves[now][slot] = number;
+    scores[now][slot] = 0.0;
+}}
 // Puts the cells that a probe needs and nobody knows in the queue, until it is full.
 void ask(Probe probe, int now, uint thread, uint alive, uint full) {{
     int sides = sides_of(probe);
@@ -1085,11 +1121,17 @@ void main() {{
     if (seed >= seed_count()) return;
     start = seed * {octaves}u * {size}u;
     {find}
-    for (int i = int(thread); i < {moves}; i += {THREADS}) {{ moves[0][i] = i; scores[0][i] = 0.0; }}
+    uvec2 close = close_at(seed);
+    fetch_offsets(thread);
     for (uint i = thread; i < {}u; i += {THREADS}u) heights[i] = 0u;
-    uint alive = {moves}u;
     float possible = 1.0;
     if (thread == 0u) {{ left = 0u; best = 0u; queued = 0u; }}
+    barrier();
+    for (int i = int(thread); i < {moves}; i += {THREADS}) take(i, 0, close);
+    barrier();
+    uint alive = left;
+    barrier();
+    if (thread == 0u) left = 0u;
     barrier();
     int now = 0;
     // The heights for all probes before this one are known, for every move that is left.
@@ -1100,8 +1142,11 @@ void main() {{
         if (coarse && probe.weight_depth.z == 0) {{
             // Starts again with all moves, and what the coarse probes asked for is still known.
             coarse = false;
-            for (int i = int(thread); i < {moves}; i += {THREADS}) {{ moves[now][i] = i; scores[now][i] = 0.0; }}
-            alive = {moves}u;
+            for (int i = int(thread); i < {moves}; i += {THREADS}) take(i, now, close);
+            barrier();
+            alive = left;
+            barrier();
+            if (thread == 0u) left = 0u;
             possible = 1.0;
             ready = p;
             if (thread == 0u) atomicAdd(passed, 1u);
@@ -1138,6 +1183,9 @@ void main() {{
         int kind = probe.what.x;
         float weight = intBitsToFloat(probe.weight_depth.x);
         possible -= weight;
+        // A move that is far behind never gets enough from what is left, even if that is not impossible yet.
+        float limit = coarse ? coarse_needed : needed;
+        float hope = possible * mix(limit, 1.0, 0.5);
         for (uint i = thread; i < alive; i += {THREADS}u) {{
             int number = moves[now][i];
             float score = scores[now][i];
@@ -1150,7 +1198,7 @@ void main() {{
                 if (sides_of(probe) == 3) sides = max(ground(move + probe.cells.y), ground(move + probe.cells.z));
                 score += weight * rate(kind, height, sides, probe.what.y, probe.what.z, intBitsToFloat(probe.weight_depth.y));
             }}
-            if (score + possible > (coarse ? coarse_needed : needed)) {{
+            if (score + hope > limit) {{
                 uint slot = atomicAdd(left, 1u);
                 moves[1 - now][slot] = number;
                 scores[1 - now][slot] = score;

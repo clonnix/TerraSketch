@@ -36,6 +36,11 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     /** The numbers in front of the list of seeds that got through the sieve: how many there are, and what comes after them. */
     private static final int CHOSEN_HEAD = 8;
     private static final int CHOSEN_BYTES = (CHOSEN_HEAD + SieveShare.GROUPS) * Integer.BYTES;
+    /** Which seed it is, and which places of it. */
+    private static final int CHOSEN_NUMBERS = 3;
+    /** The drawing is only tried at places where the sieve gave it nearly the best score of that seed. More than one means everywhere. */
+    private static final float NEARLY_BEST = 0.1F;
+    private static final float EVERYWHERE = 2.0F;
     /** Seeds are numbered with 16 bits there. */
     private static final int MOST_SEEDS = 60_000;
     private static final long TELL_AFTER = 20_000_000_000L;
@@ -157,7 +162,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         this.fill(this.buffers[2], this.mostSeeds * sieve.seedBytes());
 
         for (int buffer : this.chosenBuffers) {
-            this.fill(buffer, CHOSEN_BYTES + (long) this.mostSeeds * Integer.BYTES);
+            this.fill(buffer, CHOSEN_BYTES + (long) this.mostSeeds * CHOSEN_NUMBERS * Integer.BYTES);
         }
 
         GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 6, this.buffers[3]);
@@ -285,7 +290,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     }
 
     /** Leaves a list of the seeds that are worth a look. */
-    private void sieve(Sieve sieve, int slot, int count, int needed) {
+    private void sieve(Sieve sieve, int slot, int count, int needed, float margin) {
         int[] head = new int[CHOSEN_HEAD + SieveShare.GROUPS];
         // Nothing got through yet, so there are no groups of threads for the two programs after this one.
         head[2] = head[3] = head[5] = head[6] = 1;
@@ -310,6 +315,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         GL43C.glUniform1i(5, layout[4]);
         GL43C.glUniform1ui(6, this.mostLooks);
         GL43C.glUniform1ui(7, this.shaders.octaves());
+        GL43C.glUniform1f(8, margin);
         GL43C.glDispatchCompute(count, 1, 1);
         GL43C.glEndQuery(GL43C.GL_TIME_ELAPSED);
         GL43C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT | GL43C.GL_COMMAND_BARRIER_BIT);
@@ -331,7 +337,8 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         boolean chosen = way != Way.ALL;
 
         if (chosen) {
-            this.sieve(this.shaders.sieve(), slot, count, way == Way.SIEVE ? this.share.needed() : 0);
+            boolean strict = way == Way.SIEVE;
+            this.sieve(this.shaders.sieve(), slot, count, strict ? this.share.needed() : 0, strict ? NEARLY_BEST : EVERYWHERE);
         }
 
         GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 1, this.buffers[0]);

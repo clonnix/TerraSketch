@@ -1,5 +1,5 @@
 //! Writes everything that a graphics card needs into a folder, or compares what it found with the processor:
-//! gpu formulas.json folder write, or gpu formulas.json folder compare
+//! gpu formulas.json folder write, or gpu formulas.json folder compare. DRAWING can be a file with another drawing.
 
 mod drawing;
 
