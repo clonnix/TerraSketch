@@ -37,6 +37,7 @@ val renames = listOf(
     "ResourceLocation." to "Identifier.",
     "ResourceLocation " to "Identifier ",
     "key.location()" to "key.identifier()",
+    ".orElseThrow().location()" to ".orElseThrow().identifier()",
     "net.minecraft.Util;" to "net.minecraft.util.Util;",
     "registryOrThrow(" to "lookupOrThrow(",
     "getMinBuildHeight()" to "getMinY()",
