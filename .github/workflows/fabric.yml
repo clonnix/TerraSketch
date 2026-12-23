@@ -35,7 +35,9 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 21
+          java-version: |
+            21
+            25
       - uses: gradle/actions/setup-gradle@v5
       - run: ./gradlew build -Pminecraft=1.21.1
 
@@ -86,7 +88,7 @@ jobs:
             graphics: true
           - minecraft: "26.2"
             name: biomes-o-plenty
-            mods: biomes-o-plenty
+            mods: biomes-o-plenty terrablender glitchcore
             drawing: true
             graphics: true
           - minecraft: "26.2"
