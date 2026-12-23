@@ -46,9 +46,11 @@ import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
 
 /**
@@ -68,6 +70,7 @@ final class SmokeTest {
     private static final int OTHER_TYPE = 40;
     /** The game has to keep drawing, however long the generator needs for an answer. In milliseconds. */
     private static final long LONGEST_PAUSE = 4_000L;
+    private static final long LONGEST_STEP = 480_000L;
     /** A world type that is only looked at, or empty. */
     private static final String TYPE = Objects.requireNonNullElse(System.getenv("SMOKE_TEST_TYPE"), "");
     private static final boolean DRAWING = Boolean.parseBoolean(System.getenv("SMOKE_TEST_DRAWING"));
@@ -88,6 +91,8 @@ final class SmokeTest {
     private int wait;
     private long lastTick;
     private long longestPause;
+    private volatile long lastStep;
+    private Thread watchdog;
 
     /** Has to be called for every tick of the game. */
     void tick() {
@@ -615,6 +620,29 @@ final class SmokeTest {
         LOGGER.info("SMOKE TEST: step {} done", this.step);
         this.step++;
         this.wait = ticks;
+        this.lastStep = Util.getMillis();
+
+        if (this.watchdog == null) {
+            this.watchdog = new Thread(this::watch, "TerraSketch Watchdog");
+            this.watchdog.setDaemon(true);
+            this.watchdog.start();
+        }
+    }
+
+    /** When a step takes far too long, the log should tell what everything was waiting for. */
+    private void watch() {
+        try {
+            while (Util.getMillis() - this.lastStep < LONGEST_STEP) {
+                Thread.sleep(1000L);
+            }
+        } catch (InterruptedException error) {
+            return;
+        }
+
+        LOGGER.error("SMOKE TEST: step {} takes too long", this.step);
+        Thread.getAllStackTraces().forEach((thread, stack) -> LOGGER.error("SMOKE TEST: {} is {}: {}", thread.getName(), thread.getState(),
+                Arrays.stream(stack).limit(40).map(StackTraceElement::toString).collect(Collectors.joining(" < "))));
+        Runtime.getRuntime().halt(1);
     }
 
     private static boolean isFinished(Screen screen) throws ReflectiveOperationException {

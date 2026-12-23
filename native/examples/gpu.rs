@@ -15,7 +15,7 @@ fn main() {
     let arguments: Vec<String> = std::env::args().collect();
     let generator = Generator::new(&std::fs::read_to_string(&arguments[1]).unwrap()).unwrap();
     let folder = Path::new(&arguments[2]);
-    let sketch = if arguments.len() > 4 { drawing::large() } else { drawing::drawing(1) };
+    let sketch = if let Ok(path) = std::env::var("DRAWING") { drawing::read(&path) } else if arguments.len() > 4 { drawing::large() } else { drawing::drawing(1) };
 
     if arguments[3] == "write" {
         let shaders = terrasketch::gpu::write(&generator, &sketch).unwrap_or_else(|error| panic!("{error}"));
