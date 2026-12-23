@@ -17,7 +17,59 @@ struct OpenWorld {
     surface: World<'static>,
     glimpse: World<'static>,
     climate: World<'static>,
+    known: Known,
+    known_surface: Known,
     generator: Arc<Generator>,
+}
+
+/// Heights that were already looked up in this world. Moving a drawing around asks for many places again.
+struct Known {
+    turn: u32,
+    heights: Vec<(u32, i32, i32, i32)>,
+    /// The columns that are probably needed next, and in which turn that was said.
+    groups: [(u32, [i32; LANES], [i32; LANES]); GROUPS],
+}
+
+const GROUPS: usize = 3;
+
+impl Known {
+    const BITS: u32 = 10;
+
+    fn new() -> Self {
+        Self { turn: 0, heights: vec![(0, 0, 0, 0); 1 << Self::BITS], groups: [(0, [0; LANES], [0; LANES]); GROUPS] }
+    }
+
+    /// Forgets everything, because this is another world.
+    fn open(&mut self) {
+        self.turn = self.turn.wrapping_add(1);
+
+        if self.turn == 0 {
+            *self = Self { turn: 1, ..Self::new() };
+        }
+    }
+
+    fn prepare(&mut self, generator: &Generator, world: &mut World, group: usize, x: &[i32; LANES], z: &[i32; LANES]) {
+        self.groups[group] = (self.turn, *x, *z);
+        generator.prepare(world, group, x, z);
+    }
+
+    fn height(&mut self, generator: &Generator, world: &mut World, x: i32, z: i32) -> i32 {
+        let hash = (x as u32).wrapping_mul(0x9E37_79B1) ^ (z as u32).wrapping_mul(0x85EB_CA77);
+        let slot = (hash.wrapping_mul(0xC2B2_AE3D) >> (32 - Self::BITS)) as usize;
+
+        if let (turn, known_x, known_z, height) = self.heights[slot] && (turn, known_x, known_z) == (self.turn, x, z) {
+            return height;
+        }
+
+        let prepared = self.groups.iter().enumerate().filter(|(_, group)| group.0 == self.turn)
+            .find_map(|(number, (_, all_x, all_z))| (0..LANES).find(|&lane| (all_x[lane], all_z[lane]) == (x, z)).map(|lane| (number, lane)));
+        let height = match prepared {
+            Some((group, lane)) => generator.prepared_height(world, group, lane),
+            None => generator.height(world, x, z),
+        };
+        self.heights[slot] = (self.turn, x, z, height);
+        height
+    }
 }
 
 struct OpenScout {
@@ -90,7 +142,7 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_close
 pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_openWorld(mut env: JNIEnv, _: JClass, generator: jlong) -> jlong {
     guard(&mut env, |_| {
         let generator: Arc<Generator> = unsafe { borrow::<Arc<Generator>>(generator) }.clone();
-        Ok(give(OpenWorld { world: World::new(&extend(&generator).program), surface: World::new(&extend(&generator).surface), glimpse: World::new(&extend(&generator).glimpse), climate: World::new(&extend(&generator).climate), generator }))
+        Ok(give(OpenWorld { world: World::new(&extend(&generator).program), surface: World::new(&extend(&generator).surface), glimpse: World::new(&extend(&generator).glimpse), climate: World::new(&extend(&generator).climate), known: Known::new(), known_surface: Known::new(), generator }))
     })
 }
 
@@ -101,13 +153,29 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_setSe
     open.surface.open(seed);
     open.glimpse.open(seed);
     open.climate.open(seed);
+    open.known.open();
+    open.known_surface.open();
+}
+
+/// Says which heights are probably needed next: first all places from west to east, then from north to south.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_prepare(mut env: JNIEnv, _: JClass, world: jlong, surface: jboolean, group: jint, places: JIntArray) {
+    guard(&mut env, |env| {
+        let open: &mut OpenWorld = unsafe { borrow(world) };
+        let mut both = [0; LANES * 2];
+        env.get_int_array_region(&places, 0, &mut both).map_err(text)?;
+        let (x, z) = (std::array::from_fn(|lane| both[lane]), std::array::from_fn(|lane| both[LANES + lane]));
+        let (known, world) = if surface != 0 { (&mut open.known_surface, &mut open.surface) } else { (&mut open.known, &mut open.world) };
+        known.prepare(&open.generator, world, (group as usize).min(GROUPS - 1), &x, &z);
+        Ok(())
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_height(mut env: JNIEnv, _: JClass, world: jlong, x: jint, z: jint) -> jint {
     guard(&mut env, |_| {
         let open: &mut OpenWorld = unsafe { borrow(world) };
-        Ok(open.generator.height(&mut open.world, x, z))
+        Ok(open.known.height(&open.generator, &mut open.world, x, z))
     })
 }
 
@@ -122,7 +190,7 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_hasSu
 pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_surface(mut env: JNIEnv, _: JClass, world: jlong, x: jint, z: jint) -> jint {
     guard(&mut env, |_| {
         let open: &mut OpenWorld = unsafe { borrow(world) };
-        Ok(open.generator.height(&mut open.surface, x, z))
+        Ok(open.known_surface.height(&open.generator, &mut open.surface, x, z))
     })
 }
 

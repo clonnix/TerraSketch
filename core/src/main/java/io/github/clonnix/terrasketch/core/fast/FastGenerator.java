@@ -159,6 +159,21 @@ public final class FastGenerator {
             }
         }
 
+        /**
+         * Says which places will probably be asked for next. That costs nothing, but makes them faster.
+         *
+         * @param surface whether that is for {@link #surface} or for {@link #height}
+         * @param places  see {@link SeedSearch.World#prepare}
+         */
+        public void prepare(long seed, boolean surface, int group, int[] places) {
+            this.open(seed);
+            try {
+                Native.prepare(this.pointer, surface, group, places);
+            } finally {
+                Reference.reachabilityFence(this);
+            }
+        }
+
         /** About how high it is, which is a lot faster. Only for generators that have estimates. */
         public int estimate(long seed, int x, int z) {
             this.open(seed);

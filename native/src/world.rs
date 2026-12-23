@@ -1,7 +1,7 @@
 //! Runs a program for the world of one seed.
 
 use crate::cells::{Nearest, Wanted};
-use crate::noise::{LANES, Lanes, Octave, Places, lerp};
+use crate::noise::{BlendedShape, LANES, Lanes, Octave, Places, lerp};
 use crate::program::{Id, Program, Spline, SplineValue, Spot, Step};
 use crate::random::{Positions, Xoroshiro};
 
@@ -14,23 +14,73 @@ pub struct World<'a> {
     /// The number of the seed that a noise was last shuffled for.
     shuffled: Vec<u32>,
     turn: u32,
+    here: Level,
+    /// Groups of eight columns that are looked at one after another. What is the same for a whole column is calculated
+    /// for all of them at once, as soon as one needs it.
+    groups: Vec<Level>,
+    /// Some formulas ask for others at another place, which can do the same again. Those must not forget what is known
+    /// about this place.
+    elsewhere: Vec<Level>,
+    depth: usize,
+    seed: i64,
+    stamp: u32,
+    /// The last places where the oldest noises were only calculated as far as needed.
+    tried: Vec<u32>,
+}
+
+/// Everything that is known about eight places.
+struct Level {
     values: Vec<Lanes>,
     /// For which places a value was calculated.
     known: Vec<u32>,
     /// Between which numbers a value has to be, for places where only that was needed.
     ranges: Vec<(Lanes, Lanes)>,
     ranges_known: Vec<u32>,
+    splines: Vec<Lanes>,
+    splines_known: Vec<u32>,
     /// The closest points of every grid, and for which places.
     nearest: Vec<([Nearest; LANES], u32)>,
-    seed: i64,
     column: u32,
     batch: u32,
-    stamp: u32,
+    /// Which group and which of its columns this is, if it is one of them.
+    chosen: Option<(usize, usize)>,
     x: Places,
     y: Places,
     z: Places,
     column_x: Places,
     column_z: Places,
+}
+
+impl Level {
+    fn new(program: &Program) -> Self {
+        let (nodes, splines) = (program.nodes.len(), program.splines.len());
+        Self {
+            values: vec![[0.0; LANES]; nodes],
+            known: vec![0; nodes],
+            ranges: vec![([0.0; LANES], [0.0; LANES]); nodes],
+            ranges_known: vec![0; nodes],
+            splines: vec![[0.0; LANES]; splines],
+            splines_known: vec![0; splines],
+            nearest: vec![([Nearest::default(); LANES], 0); program.cells.len()],
+            column: 0,
+            batch: 0,
+            chosen: None,
+            x: FLAT,
+            y: FLAT,
+            z: FLAT,
+            column_x: FLAT,
+            column_z: FLAT,
+        }
+    }
+
+    fn forget(&mut self) {
+        self.known.fill(0);
+        self.ranges_known.fill(0);
+        self.splines_known.fill(0);
+        self.nearest.iter_mut().for_each(|nearest| nearest.1 = 0);
+        self.column = 0;
+        self.batch = 0;
+    }
 }
 
 const FLAT: Places = [0.0; LANES];
@@ -53,25 +103,20 @@ impl<'a> World<'a> {
             octaves: vec![Octave::EMPTY; program.octaves],
             shuffled: vec![0; program.spaces.len()],
             turn: 0,
-            values: vec![[0.0; LANES]; program.nodes.len()],
-            known: vec![0; program.nodes.len()],
-            ranges: vec![([0.0; LANES], [0.0; LANES]); program.nodes.len()],
-            ranges_known: vec![0; program.nodes.len()],
-            nearest: vec![([Nearest::default(); LANES], 0); program.cells.len()],
+            here: Level::new(program),
+            groups: Vec::new(),
+            elsewhere: Vec::new(),
+            depth: 0,
             seed: 0,
-            column: 0,
-            batch: 0,
             stamp: 0,
-            x: FLAT,
-            y: FLAT,
-            z: FLAT,
-            column_x: FLAT,
-            column_z: FLAT,
+            tried: vec![0; program.blended.len()],
         }
     }
 
     pub fn open(&mut self, seed: i64) {
         self.seed = seed;
+        // The same places are not the same in another world.
+        self.elsewhere.iter_mut().for_each(|level| level.column = 0);
         self.positions = Xoroshiro::of_seed(seed).fork();
         self.turn = self.turn.wrapping_add(1);
 
@@ -83,9 +128,10 @@ impl<'a> World<'a> {
 
     fn next_stamp(&mut self) -> u32 {
         if self.stamp == u32::MAX {
-            self.known.fill(0);
-            self.nearest.iter_mut().for_each(|nearest| nearest.1 = 0);
-            self.ranges_known.fill(0);
+            self.here.forget();
+            self.groups.iter_mut().for_each(Level::forget);
+            self.elsewhere.iter_mut().for_each(Level::forget);
+            self.tried.fill(0);
             self.stamp = 0;
         }
 
@@ -95,33 +141,73 @@ impl<'a> World<'a> {
 
     /// Goes to other columns, all at the same height.
     pub fn go_to(&mut self, x: &[i32; LANES], y: i32, z: &[i32; LANES]) {
-        self.x = x.map(f64::from);
-        self.z = z.map(f64::from);
-        self.column_x = x.map(|x| f64::from(x & !3));
-        self.column_z = z.map(|z| f64::from(z & !3));
-        self.y = [f64::from(y); LANES];
-        self.column = self.next_stamp();
-        self.batch = self.column;
+        let stamp = self.next_stamp();
+        let here = &mut self.here;
+        here.x = x.map(f64::from);
+        here.z = z.map(f64::from);
+        here.column_x = x.map(|x| f64::from(x & !3));
+        here.column_z = z.map(|z| f64::from(z & !3));
+        here.y = [f64::from(y); LANES];
+        here.column = stamp;
+        here.batch = stamp;
+        here.chosen = None;
+    }
+
+    /// Gets ready for eight columns that are looked at one after another.
+    pub fn prepare_columns(&mut self, group: usize, x: &[i32; LANES], y: i32, z: &[i32; LANES]) {
+        while self.groups.len() <= group {
+            self.groups.push(Level::new(self.program));
+        }
+
+        std::mem::swap(&mut self.here, &mut self.groups[group]);
+        self.go_to(x, y, z);
+        std::mem::swap(&mut self.here, &mut self.groups[group]);
+    }
+
+    /// Goes to one of these columns, with all eight places in it.
+    pub fn choose(&mut self, group: usize, lane: usize) {
+        let stamp = self.next_stamp();
+        let (here, columns) = (&mut self.here, &self.groups[group]);
+        here.x = [columns.x[lane]; LANES];
+        here.y = [columns.y[lane]; LANES];
+        here.z = [columns.z[lane]; LANES];
+        here.column_x = [columns.column_x[lane]; LANES];
+        here.column_z = [columns.column_z[lane]; LANES];
+        here.column = stamp;
+        here.batch = stamp;
+        here.chosen = Some((group, lane));
+    }
+
+    /// Calculates something for all eight columns, and takes the result of the chosen one.
+    #[inline(always)]
+    fn for_columns(&mut self, (group, lane): (usize, usize), calculate: impl FnOnce(&mut Self) -> Lanes) -> Lanes {
+        std::mem::swap(&mut self.here, &mut self.groups[group]);
+        let all = calculate(self);
+        std::mem::swap(&mut self.here, &mut self.groups[group]);
+        [all[lane]; LANES]
     }
 
     /// Goes to other heights in the same columns.
     pub fn climb_to(&mut self, y: &[i32; LANES]) {
-        self.y = y.map(f64::from);
-        self.batch = self.next_stamp();
+        self.here.y = y.map(f64::from);
+        self.here.batch = self.next_stamp();
     }
 
     /// Calculates a formula at the current places.
     pub fn get(&mut self, id: Id) -> Lanes {
         let node = &self.program.nodes[id as usize];
-        let stamp = if node.flat { self.column } else { self.batch };
+        let stamp = if node.flat { self.here.column } else { self.here.batch };
 
-        if self.known[id as usize] == stamp {
-            return self.values[id as usize];
+        if self.here.known[id as usize] == stamp {
+            return self.here.values[id as usize];
         }
 
-        let result = self.calculate(&node.step);
-        self.values[id as usize] = result;
-        self.known[id as usize] = stamp;
+        let result = match self.here.chosen {
+            Some(chosen) if node.flat => self.for_columns(chosen, |world| world.get(id)),
+            _ => self.calculate(&node.step),
+        };
+        self.here.values[id as usize] = result;
+        self.here.known[id as usize] = stamp;
         result
     }
 
@@ -130,20 +216,20 @@ impl<'a> World<'a> {
     pub fn range(&mut self, id: Id) -> (Lanes, Lanes) {
         let program = self.program;
         let node = &program.nodes[id as usize];
-        let stamp = if node.flat { self.column } else { self.batch };
+        let stamp = if node.flat { self.here.column } else { self.here.batch };
 
-        if node.flat || self.known[id as usize] == stamp {
+        if node.flat || self.here.known[id as usize] == stamp {
             let value = self.get(id);
             return (value, value);
         }
 
-        if self.ranges_known[id as usize] == stamp {
-            return self.ranges[id as usize];
+        if self.here.ranges_known[id as usize] == stamp {
+            return self.here.ranges[id as usize];
         }
 
         let result = self.estimate_range(&node.step).unwrap_or(([node.low; LANES], [node.high; LANES]));
-        self.ranges[id as usize] = result;
-        self.ranges_known[id as usize] = stamp;
+        self.here.ranges[id as usize] = result;
+        self.here.ranges_known[id as usize] = stamp;
         result
     }
 
@@ -242,11 +328,11 @@ impl<'a> World<'a> {
             return sure;
         }
 
-        let stamp = if node.flat { self.column } else { self.batch };
+        let stamp = if node.flat { self.here.column } else { self.here.batch };
 
         // The places could have been narrowed down since the start.
-        if !node.flat && self.ranges_known[id as usize] == stamp {
-            let (low, high) = self.ranges[id as usize];
+        if !node.flat && self.here.ranges_known[id as usize] == stamp {
+            let (low, high) = self.here.ranges[id as usize];
             let certain = mask(|lane| low[lane] > limit[lane]) & maybe;
             let open = mask(|lane| high[lane] > limit[lane]) & maybe & !certain;
 
@@ -255,7 +341,8 @@ impl<'a> World<'a> {
             }
         }
 
-        if self.known[id as usize] != stamp {
+        // All of it is needed for one of eight columns sooner or later.
+        if self.here.known[id as usize] != stamp && !(node.flat && self.here.chosen.is_some()) {
             match node.step {
                 Step::Least(a, b) => {
                     let (easy, hard) = self.easy_first(a, b);
@@ -268,6 +355,9 @@ impl<'a> World<'a> {
                     return sure | found | self.is_above(hard, limit, maybe & !found);
                 }
                 Step::Linear(a, factor, extra) if factor > 0.0 => return sure | self.is_above(a, &limit.map(|limit| (limit - extra) / factor), maybe),
+                Step::Linear(a, factor, extra) if factor < 0.0 => {
+                    return sure | !self.is_above(a, &limit.map(|limit| ((limit - extra) / factor).next_down()), maybe) & maybe;
+                }
                 Step::Squeeze(a) if *limit == [0.0; LANES] => return sure | self.is_above(a, limit, maybe),
                 Step::ShrinkNegative(a, factor) => return sure | self.is_above(a, &limit.map(|limit| if limit < 0.0 { limit / factor } else { limit }), maybe),
                 Step::Cube(a) => return sure | self.is_above(a, &limit.map(f32::cbrt), maybe),
@@ -281,12 +371,15 @@ impl<'a> World<'a> {
                     let (easy, hard) = self.easy_first(a, b);
                     let first = self.get(easy);
                     let zero = mask(|lane| first[lane] == 0.0);
-                    let positive = mask(|lane| first[lane] > 0.0);
-
-                    if maybe & !(zero | positive) == NONE {
-                        let still = sure | maybe & zero & mask(|lane| limit[lane] < 0.0);
-                        return still | self.is_above(hard, &std::array::from_fn(|lane| limit[lane] / first[lane]), maybe & positive);
-                    }
+                    let negative = mask(|lane| first[lane] < 0.0);
+                    let open = maybe & !zero;
+                    let still = sure | maybe & zero & mask(|lane| limit[lane] < 0.0);
+                    // A negative number turns it around: then the other one has to be below its limit.
+                    let limit = std::array::from_fn(|lane| {
+                        let limit = limit[lane] / first[lane];
+                        if negative >> lane & 1 != 0 { limit.next_down() } else { limit }
+                    });
+                    return still | (self.is_above(hard, &limit, open) ^ negative) & open;
                 }
                 Step::Range { input, low, high, inside, outside } => {
                     // Exactly at an end this can be wrong, which never happens with noise.
@@ -298,12 +391,37 @@ impl<'a> World<'a> {
 
                     return sure | self.is_above(inside, limit, fits) | self.is_above(outside, limit, maybe & !fits);
                 }
+                // Only the first time: after that, it is likely that something else needs the number, too.
+                Step::Blended { shape, spot } if !node.flat && self.tried[shape] != stamp => {
+                    self.tried[shape] = stamp;
+                    let [x, y, z] = self.place(spot);
+                    let (shape, space) = self.blended(shape);
+                    let around = shape.around(space, &x, &y, &z, limit, maybe);
+                    self.here.ranges[id as usize] = around;
+                    self.here.ranges_known[id as usize] = stamp;
+                    return sure | mask(|lane| around.0[lane] >= limit[lane] && around.1[lane] > limit[lane]) & maybe;
+                }
                 _ => {}
             }
         }
 
         let values = self.get(id);
         sure | mask(|lane| values[lane] > limit[lane]) & maybe
+    }
+
+    /// The oldest noise, with everything that is random about it.
+    fn blended(&mut self, shape: usize) -> (&'a BlendedShape, &[Octave]) {
+        let index = self.program.noises.len() + shape;
+        let start = self.program.spaces[index];
+        let shape = &self.program.blended[shape];
+        let space = &mut self.octaves[start..start + BlendedShape::LEN];
+
+        if self.shuffled[index] != self.turn {
+            self.shuffled[index] = self.turn;
+            shape.shuffle(&self.positions, space);
+        }
+
+        (shape, space)
     }
 
     fn easy_first(&self, a: Id, b: Id) -> (Id, Id) {
@@ -338,7 +456,7 @@ impl<'a> World<'a> {
             Step::Floor(a) => self.get(a).map(f32::floor),
             Step::Ceiling(a) => self.get(a).map(f32::ceil),
             Step::Coordinate { axis, spot } => self.place(spot)[axis as usize].map(|value| value as f32),
-            Step::Gradient { from_y, to_y, from, to } => self.y.map(|y| (from + ((y - from_y) / (to_y - from_y)).clamp(0.0, 1.0) * (to - from)) as f32),
+            Step::Gradient { from_y, to_y, from, to } => self.here.y.map(|y| (from + ((y - from_y) / (to_y - from_y)).clamp(0.0, 1.0) * (to - from)) as f32),
             Step::Noise { noise, scale_xz, scale_y, shift, spot, mask } => {
                 let shifts = shift.map(|id| id.map(|id| self.get(id)));
                 let mut place = self.place(spot);
@@ -373,18 +491,9 @@ impl<'a> World<'a> {
                 std::array::from_fn(|lane| rarity[lane] * value[lane].abs())
             }
             Step::Blended { shape, spot } => {
-                let index = self.program.noises.len() + shape;
-                let start = self.program.spaces[index];
-                let shape = &self.program.blended[shape];
-                let space = start..start + crate::noise::BlendedShape::LEN;
-
-                if self.shuffled[index] != self.turn {
-                    self.shuffled[index] = self.turn;
-                    shape.shuffle(&self.positions, &mut self.octaves[space.clone()]);
-                }
-
                 let [x, y, z] = self.place(spot);
-                shape.at(&self.octaves[space], &x, &y, &z)
+                let (shape, space) = self.blended(shape);
+                shape.at(space, &x, &y, &z)
             }
             Step::Range { input, low, high, inside, outside } => {
                 let fits = self.get(input).map(|value| value >= low && value < high);
@@ -399,7 +508,7 @@ impl<'a> World<'a> {
                     std::array::from_fn(|lane| if fits[lane] { inside[lane] } else { outside[lane] })
                 }
             }
-            Step::Spline { spline } => std::array::from_fn(|lane| self.spline(spline, lane)),
+            Step::Spline { spline } => self.spline(spline),
             Step::Cells { cells, wanted, otherwise } => self.cells(cells, wanted, otherwise),
             Step::Fast { noise, scale_xz, scale_y, shift, spot, mask } => {
                 let shifts = shift.map(|id| id.map(|id| self.get(id)));
@@ -419,24 +528,36 @@ impl<'a> World<'a> {
 
     /// Calculates a formula at other places, and comes back.
     fn get_at(&mut self, id: Id, place: &[Places; 3]) -> Lanes {
-        let before = (self.x, self.y, self.z, self.column_x, self.column_z, self.column, self.batch);
-        let corner = |axis: &Places| axis.map(|value| (value * 0.25).floor() * 4.0);
-        [self.x, self.y, self.z] = *place;
-        self.column_x = corner(&place[0]);
-        self.column_z = corner(&place[2]);
-        self.column = self.next_stamp();
-        self.batch = self.column;
+        if self.elsewhere.len() == self.depth {
+            self.elsewhere.push(Level::new(self.program));
+        }
+
+        std::mem::swap(&mut self.here, &mut self.elsewhere[self.depth]);
+        self.depth += 1;
+
+        // Often several formulas are needed at the same places.
+        if self.here.column == 0 || [self.here.x, self.here.y, self.here.z] != *place {
+            let corner = |axis: &Places| axis.map(|value| (value * 0.25).floor() * 4.0);
+            let stamp = self.next_stamp();
+            let here = &mut self.here;
+            [here.x, here.y, here.z] = *place;
+            here.column_x = corner(&place[0]);
+            here.column_z = corner(&place[2]);
+            here.column = stamp;
+            here.batch = stamp;
+        }
+
         let result = self.get(id);
-        // What was calculated here belongs to other places, which the numbers that count up already tell.
-        (self.x, self.y, self.z, self.column_x, self.column_z, self.column, self.batch) = before;
+        self.depth -= 1;
+        std::mem::swap(&mut self.here, &mut self.elsewhere[self.depth]);
         result
     }
 
     fn cells(&mut self, index: usize, wanted: Wanted, otherwise: f32) -> Lanes {
         let shape = &self.program.cells[index];
-        let stamp = if shape.height == 0 || shape.spot == Spot::Column { self.column } else { self.batch };
+        let stamp = if shape.height == 0 || shape.spot == Spot::Column { self.here.column } else { self.here.batch };
 
-        if self.nearest[index].1 != stamp {
+        if self.here.nearest[index].1 != stamp {
             let [x, y, z] = self.place(shape.spot);
             // Often all places are the same column.
             let mut found = [Nearest::default(); LANES];
@@ -449,10 +570,10 @@ impl<'a> World<'a> {
                 };
             }
 
-            self.nearest[index] = (found, stamp);
+            self.here.nearest[index] = (found, stamp);
         }
 
-        let nearest = self.nearest[index].0;
+        let nearest = self.here.nearest[index].0;
         let mut result = nearest.map(|nearest| wanted.of(&nearest));
 
         if let Some((condition, low, high)) = shape.condition {
@@ -475,8 +596,8 @@ impl<'a> World<'a> {
 
     fn place(&self, spot: Spot) -> [Places; 3] {
         match spot {
-            Spot::Here => [self.x, self.y, self.z],
-            Spot::Column => [self.column_x, FLAT, self.column_z],
+            Spot::Here => [self.here.x, self.here.y, self.here.z],
+            Spot::Column => [self.here.column_x, FLAT, self.here.column_z],
         }
     }
 
@@ -497,33 +618,62 @@ impl<'a> World<'a> {
         self.program.noises[index].at(&self.octaves[self.program.spaces[index]..], &place[0], &place[1], &place[2], u32::MAX)
     }
 
-    fn spline(&mut self, index: usize, lane: usize) -> f32 {
+    fn spline(&mut self, index: usize) -> Lanes {
         let program = self.program;
         let spline: &Spline = &program.splines[index];
-        let at = self.get(spline.coordinate)[lane];
-        let after = spline.locations.partition_point(|&location| location <= at);
-        let last = spline.locations.len() - 1;
+        let flat = program.nodes[spline.coordinate as usize].flat;
+        let stamp = if flat && spline.flat { self.here.column } else { self.here.batch };
 
-        if after == 0 || after > last {
-            let end = if after == 0 { 0 } else { last };
-            return self.spline_value(spline.values[end], lane) + spline.slopes[end] * (at - spline.locations[end]);
+        // Splines are used within others again and again.
+        if self.here.splines_known[index] == stamp {
+            return self.here.splines[index];
         }
 
-        let before = after - 1;
-        let width = spline.locations[after] - spline.locations[before];
-        let t = (at - spline.locations[before]) / width;
-        let from = self.spline_value(spline.values[before], lane);
-        let to = self.spline_value(spline.values[after], lane);
-        let bend_from = spline.slopes[before] * width - (to - from);
-        let bend_to = -spline.slopes[after] * width + (to - from);
-        lerp(t, from, to) + t * (1.0 - t) * lerp(t, bend_from, bend_to)
-    }
-
-    fn spline_value(&mut self, value: SplineValue, lane: usize) -> f32 {
-        match value {
-            SplineValue::Constant(value) => value,
-            SplineValue::Spline(inner) => self.spline(inner, lane),
+        if let Some(chosen) = self.here.chosen.filter(|_| flat && spline.flat) {
+            let result = self.for_columns(chosen, |world| world.spline(index));
+            self.here.splines[index] = result;
+            self.here.splines_known[index] = stamp;
+            return result;
         }
+
+        let at = self.get(spline.coordinate);
+        let count = spline.count(&at);
+        let mut part = spline.part(&count);
+        let points = spline.locations.len();
+
+        if spline.has_splines {
+            for (values, end) in [(&mut part.from, 0), (&mut part.to, 1)] {
+                // Places that are close to each other usually need the same one.
+                let mut known = None;
+
+                for lane in 0..LANES {
+                    let count = count[lane] as usize;
+
+                    if let SplineValue::Spline(inner) = spline.values[if end == 0 { count.saturating_sub(1) } else { count.min(points - 1) }] {
+                        if known != Some(inner) {
+                            self.spline(inner);
+                            known = Some(inner);
+                        }
+
+                        values[lane] = self.here.splines[inner][lane];
+                    }
+                }
+            }
+        }
+
+        let result = std::array::from_fn(|lane| {
+            let (from, to, width) = (part.from[lane], part.to[lane], part.width[lane]);
+            let away = at[lane] - part.start[lane];
+            let t = away / width;
+            let bend_from = part.slope_from[lane] * width - (to - from);
+            let bend_to = -part.slope_to[lane] * width + (to - from);
+            let between = lerp(t, from, to) + t * (1.0 - t) * lerp(t, bend_from, bend_to);
+            // Straight on before the first point and after the last one.
+            if count[lane] == 0 || count[lane] == points as i32 { from + part.slope_from[lane] * away } else { between }
+        });
+        self.here.splines[index] = result;
+        self.here.splines_known[index] = stamp;
+        result
     }
 }
 

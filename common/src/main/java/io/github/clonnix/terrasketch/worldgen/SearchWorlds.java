@@ -272,6 +272,13 @@ final class SearchWorlds implements SeedSearch.Worlds {
         }
 
         @Override
+        public void prepare(int group, int[] places) {
+            if (SearchWorlds.this.fast != null) {
+                SearchWorlds.this.fastWorlds.get().prepare(this.seed, false, group, places);
+            }
+        }
+
+        @Override
         public SeedSearch.World surface() {
             return SearchWorlds.this.fast != null && SearchWorlds.this.fast.hasSurface() ? new Surface(this) : this;
         }
@@ -341,6 +348,11 @@ final class SearchWorlds implements SeedSearch.Worlds {
         @Override
         public int height(int x, int z) {
             return SearchWorlds.this.fastWorlds.get().surface(this.world.seed, x, z);
+        }
+
+        @Override
+        public void prepare(int group, int[] places) {
+            SearchWorlds.this.fastWorlds.get().prepare(this.world.seed, true, group, places);
         }
 
         @Override
