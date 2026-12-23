@@ -120,15 +120,15 @@ Window window_of(int code, int corners_at, vec2 place) {
     int first = code >> 7, cells = code & 63;
     place += uintBitsToFloat(window(first));
     vec2 cell = floor(place);
-    if (cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
+    if (!false || cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
     ivec2 c = ivec2(cell);
-    if ((code & 64) != 0) {
+    if (true && (!true || (code & 64) != 0)) {
         int at = corners_at + c.x * (cells + 1) + c.y;
         return Window(place - cell, unpack_corner(corners[at]), unpack_corner(corners[at + cells + 1]), unpack_corner(corners[at + 1]), unpack_corner(corners[at + cells + 2]));
     }
     vec2 height = uintBitsToFloat(window(first + 1));
     ivec4 all;
-    if (cells == 0) {
+    if (false && cells == 0) {
         all = ivec4(window(first + 2 + (lattice >> 1))[lattice & 1]) >> ivec4(0, 8, 16, 24);
     } else {
         int part = c.y / 7, parts = (cells + 7 - 1) / 7;

@@ -14,7 +14,7 @@ layout(location = 5) uniform int step_size;
 layout(location = 6) uniform uint most;
 // Moves that are this much worse than the best one still get a look.
 layout(location = 8) uniform float margin;
-layout(std140, binding = 0) uniform Numbers { vec4 numbers[665]; };
+layout(std140, binding = 0) uniform Numbers { vec4 numbers[281]; };
 shared float heights[512];
 shared float parts[128];
 shared uint best;
@@ -25,7 +25,7 @@ uint start;
 uint four(int octave, int index) { return shuffled[start + 512u + uint(octave * 196 + index)]; }
 // Where each of them starts is needed every time, and is only a few numbers.
 shared vec4 offsets[1];
-shared uint corners[768];
+shared uint corners[1];
 shared uvec2 near_words[256];
 uvec2 window(int at) { return near_words[at]; }
 void unpack_corners(uint thread);
@@ -35,8 +35,6 @@ void fetch(uint thread) {
         uint at = start + 512u + i * 196u + 192u;
         offsets[i] = uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
     }
-    barrier();
-    unpack_corners(thread);
 }
 vec4 offset(int octave) { return offsets[octave]; }
 int ends(int octave, int index) {
@@ -108,7 +106,7 @@ vec3 unpack_corner(uint corner) {
         * vec3(2048.0 / 1023.0, 1024.0 / 511.0, 2048.0 / 1023.0) - vec3(3071.0 / 1023.0, 1535.0 / 511.0, 3071.0 / 1023.0);
 }
 void unpack_corners(uint thread) {
-    for (uint i = thread; i < 768u; i += 128u) {
+    for (uint i = thread; i < 0u; i += 128u) {
         vec4 two = numbers[187 + int(i >> 1)];
         ivec2 what = ivec2((i & 1u) == 0u ? two.xy : two.zw);
         ivec2 all = ivec2(window(what.x >> 3)) >> ((what.x & 7) << 2);
@@ -120,15 +118,15 @@ Window window_of(int code, int corners_at, vec2 place) {
     int first = code >> 7, cells = code & 63;
     place += uintBitsToFloat(window(first));
     vec2 cell = floor(place);
-    if (cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
+    if (!true || cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
     ivec2 c = ivec2(cell);
-    if ((code & 64) != 0) {
+    if (false && (!true || (code & 64) != 0)) {
         int at = corners_at + c.x * (cells + 1) + c.y;
         return Window(place - cell, unpack_corner(corners[at]), unpack_corner(corners[at + cells + 1]), unpack_corner(corners[at + 1]), unpack_corner(corners[at + cells + 2]));
     }
     vec2 height = uintBitsToFloat(window(first + 1));
     ivec4 all;
-    if (cells == 0) {
+    if (true && cells == 0) {
         all = ivec4(window(first + 2 + (lattice >> 1))[lattice & 1]) >> ivec4(0, 8, 16, 24);
     } else {
         int part = c.y / 7, parts = (cells + 7 - 1) / 7;
@@ -632,11 +630,11 @@ int estimate(ivec2 place) {
     int low = 0, high = 94;
     while (low < high) {
         int middle = (low + high) / 2;
-        if (numbers[571 + middle].x <= at) low = middle + 1; else high = middle;
+        if (numbers[187 + middle].x <= at) low = middle + 1; else high = middle;
     }
-    vec2 from = numbers[571 + max(low - 1, 0)].xy;
+    vec2 from = numbers[187 + max(low - 1, 0)].xy;
     if (low == 0 || low == 94) return int(from.y);
-    vec2 to = numbers[571 + low].xy;
+    vec2 to = numbers[187 + low].xy;
     return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
 }
 
