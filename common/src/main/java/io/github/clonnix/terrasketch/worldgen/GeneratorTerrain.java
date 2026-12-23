@@ -1,7 +1,6 @@
 package io.github.clonnix.terrasketch.worldgen;
 
 import com.google.gson.JsonObject;
-import io.github.clonnix.terrasketch.TerraSketch;
 import io.github.clonnix.terrasketch.core.fast.FastGenerator;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import io.github.clonnix.terrasketch.core.terrain.HeightSampler;
@@ -11,7 +10,6 @@ import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.RegistryAccess;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.LevelHeightAccessor;
@@ -20,11 +18,7 @@ import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.dimension.LevelStem;
-import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
-import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
-import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 
@@ -45,37 +39,29 @@ public final class GeneratorTerrain implements Terrain {
     private final RegistryAccess registries;
     private final RandomState random;
     private StructureTemplateManager templates;
-    /** From the running world, or null to use the one of the settings. */
-    private NoiseRouter router;
     private StructurePlaces structures;
     private SearchWorlds searchWorlds;
     private final LevelHeightAccessor bounds;
-    private final NoiseGeneratorSettings settings;
+    private final Formulas formulas;
     private final long seed;
-    private final boolean noiseBased;
     private final int minY;
     private final int maxY;
     private final int cellWidth;
     private final int cellHeight;
-    private volatile boolean compiled;
 
     private GeneratorTerrain(ChunkGenerator generator, LevelHeightAccessor bounds, RegistryAccess registries, long seed) {
         this.generator = generator;
         this.registries = registries;
         this.bounds = bounds;
-        this.noiseBased = generator instanceof NoiseBasedChunkGenerator;
-
         this.seed = seed;
-        this.settings = generator instanceof NoiseBasedChunkGenerator noise
-                ? noise.generatorSettings().value()
-                : NoiseGeneratorSettings.dummy();
-        this.random = RandomState.create(this.settings, registries.lookupOrThrow(Registries.NOISE), seed);
+        this.formulas = new Formulas(generator, bounds, registries);
+        this.random = this.formulas.open(seed);
 
-        if (this.noiseBased) {
-            this.minY = Math.max(bounds.getMinBuildHeight(), this.settings.noiseSettings().minY());
-            this.maxY = Math.min(bounds.getMaxBuildHeight(), this.settings.noiseSettings().minY() + this.settings.noiseSettings().height());
-            this.cellWidth = this.settings.noiseSettings().getCellWidth();
-            this.cellHeight = this.settings.noiseSettings().getCellHeight();
+        if (this.formulas.exist()) {
+            this.minY = Math.max(bounds.getMinBuildHeight(), this.formulas.minY());
+            this.maxY = Math.min(bounds.getMaxBuildHeight(), this.formulas.maxY());
+            this.cellWidth = this.formulas.cellWidth();
+            this.cellHeight = this.formulas.cellHeight();
         } else {
             this.minY = bounds.getMinBuildHeight();
             this.maxY = bounds.getMaxBuildHeight();
@@ -95,11 +81,7 @@ public final class GeneratorTerrain implements Terrain {
         GeneratorTerrain terrain = new GeneratorTerrain(level.getChunkSource().getGenerator(), boundsOf(level.dimensionType()),
                 level.registryAccess(), level.getSeed());
         terrain.templates = level.getServer().getStructureManager();
-        terrain.router = OriginalFormulas.of(level.getChunkSource().randomState().router());
-
-        if (terrain.router == null) {
-            TerraSketch.LOGGER.warn("The formulas of the running world cannot be read, using the ones from before it started");
-        }
+        terrain.formulas.follow(level);
 
         return terrain;
     }
@@ -110,11 +92,7 @@ public final class GeneratorTerrain implements Terrain {
 
     /** Whether seeds of this terrain can be searched. Superflat worlds, for example, look the same for every seed. */
     public boolean canBeSearched() {
-        return this.noiseBased && !this.settings.useLegacyRandomSource();
-    }
-
-    private NoiseRouter originalRouter() {
-        return NoiseWiring.router(this.router == null ? this.settings.noiseRouter() : this.router, this.settings, this.registries.lookupOrThrow(Registries.NOISE), this.seed);
+        return this.formulas.canBeSearched();
     }
 
     /** Opens other seeds of the same generator. Takes a moment the first time. */
@@ -129,8 +107,7 @@ public final class GeneratorTerrain implements Terrain {
 
     private synchronized SearchWorlds openedWorlds() {
         if (this.searchWorlds == null) {
-            this.searchWorlds = new SearchWorlds(this.router == null ? this.settings.noiseRouter() : this.router, this.settings, this.registries.lookupOrThrow(Registries.NOISE),
-                    SeededBiomes.create(this.generator.getBiomeSource(), this.registries), this.structurePlaces(), this.minY, this.maxY, this::formulas);
+            this.searchWorlds = new SearchWorlds(this.formulas, SeededBiomes.create(this.generator.getBiomeSource(), this.registries), this.structurePlaces(), this.minY, this.maxY, this::export);
         }
 
         return this.searchWorlds;
@@ -138,16 +115,16 @@ public final class GeneratorTerrain implements Terrain {
 
     /** The formulas of this terrain, and with them some numbers that the game itself calculates, to compare with. */
     public JsonObject exportFormulas() {
-        JsonObject json = this.formulas();
+        JsonObject json = this.export();
         json.add("examples", this.openedWorlds().examples());
         return json;
     }
 
-    private JsonObject formulas() {
-        JsonObject json = FormulaExport.export(this.router == null ? this.settings.noiseRouter() : this.router, this.settings, this.registries);
+    private JsonObject export() {
+        JsonObject json = this.formulas.export();
         json.addProperty("min_y", this.minY);
         json.addProperty("max_y", this.maxY);
-        json.addProperty("sea_level", this.settings.seaLevel());
+        json.addProperty("sea_level", this.formulas.seaLevel());
         return json;
     }
 
@@ -190,7 +167,7 @@ public final class GeneratorTerrain implements Terrain {
      * for the render thread.
      */
     public boolean looksLike(GeneratorTerrain other) {
-        if (this.noiseBased != other.noiseBased) {
+        if (this.formulas.exist() != other.formulas.exist()) {
             return false;
         }
 
@@ -199,7 +176,7 @@ public final class GeneratorTerrain implements Terrain {
         Climate.Sampler myClimate = this.openClimate();
         Climate.Sampler theirClimate = other.openClimate();
 
-        for (int i = 0; i < SAMPLES; i += this.noiseBased ? 1 : SAMPLES / FEW_SAMPLES + 1) {
+        for (int i = 0; i < SAMPLES; i += this.formulas.exist() ? 1 : SAMPLES / FEW_SAMPLES + 1) {
             int x = (i % 16 - 8) * 1021;
             int z = (i / 16 - 8) * 977;
             int y = this.seaLevel() + 8;
@@ -223,11 +200,11 @@ public final class GeneratorTerrain implements Terrain {
 
     /** For one thread, because it remembers places. */
     private Climate.Sampler openClimate() {
-        return this.canBeSearched() ? PointReading.climate(this.originalRouter(), this.settings) : this.random.sampler();
+        return this.formulas.climate(this.random, this.seed);
     }
 
     private Holder<Biome> biome(Climate.Sampler climate, int x, int y, int z) {
-        return this.generator.getBiomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, climate);
+        return Formulas.biome(this.generator.getBiomeSource(), x, y, z, climate);
     }
 
     @Override
@@ -257,28 +234,14 @@ public final class GeneratorTerrain implements Terrain {
 
     @Override
     public TerrainSampler openSampler() {
-        return new Sampler(this.noiseBased ? this.finalDensity() : null);
-    }
-
-    private DensityFunction finalDensity() {
-        if (!this.compiled && this.router == null) {
-            try {
-                return PointReading.prepare(this.random.router().finalDensity(), this);
-            } catch (RuntimeException error) {
-                TerraSketch.LOGGER.info("Another mod compiled the terrain formulas, reading the original ones instead");
-                TerraSketch.LOGGER.debug("The compiled formulas failed with", error);
-                this.compiled = true;
-            }
-        }
-
-        return PointReading.prepare(this.originalRouter().finalDensity(), this);
+        return new Sampler(this.formulas.exist() ? this.formulas.density(this.random, this.seed, this) : null);
     }
 
     private final class Sampler implements TerrainSampler {
-        private final DensityFunction density;
+        private final PointFormula density;
         private final Climate.Sampler climate = GeneratorTerrain.this.openClimate();
 
-        private Sampler(DensityFunction density) {
+        private Sampler(PointFormula density) {
             this.density = density;
         }
 
@@ -289,7 +252,7 @@ public final class GeneratorTerrain implements Terrain {
 
         @Override
         public double density(int x, int y, int z) {
-            return this.density.compute(new DensityFunction.SinglePointContext(x, y, z));
+            return this.density.at(x, y, z);
         }
 
         @Override

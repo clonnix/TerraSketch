@@ -17,7 +17,7 @@ import java.util.stream.Stream;
  * the TerraBlender library also divides the world into regions for every mod, and those belong to a single seed.
  */
 interface SeededBiomes {
-    BiomeSource of(long seed, NoiseWiring wiring);
+    BiomeSource of(long seed, Formulas.Seeded formulas);
 
     static SeededBiomes create(BiomeSource source, RegistryAccess registries) {
         if (SeededInjectors.isNeeded(source)) {
@@ -34,13 +34,13 @@ interface SeededBiomes {
                 }
             } catch (ClassNotFoundException error) {
                 // TerraBlender is not installed.
-                return (seed, wiring) -> source;
+                return (seed, formulas) -> source;
             } catch (ReflectiveOperationException error) {
                 throw new IllegalStateException("This version of TerraBlender is not supported", error);
             }
         }
 
-        return (seed, wiring) -> source;
+        return (seed, formulas) -> source;
     }
 
     final class Regions implements SeededBiomes {
@@ -75,7 +75,7 @@ interface SeededBiomes {
         }
 
         @Override
-        public BiomeSource of(long seed, NoiseWiring wiring) {
+        public BiomeSource of(long seed, Formulas.Seeded formulas) {
             try {
                 return new Source(this, this.finalUniqueness.invoke(null, this.regionType, seed, this.initialLayer));
             } catch (ReflectiveOperationException error) {

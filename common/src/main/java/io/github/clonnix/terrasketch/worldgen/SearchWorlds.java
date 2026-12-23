@@ -7,21 +7,14 @@ import io.github.clonnix.terrasketch.core.fast.FastGenerator;
 import io.github.clonnix.terrasketch.core.sketch.RoughLayout;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import net.minecraft.core.Holder;
-import net.minecraft.core.HolderGetter;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Climate;
-import net.minecraft.world.level.levelgen.DensityFunction;
-import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
-import net.minecraft.world.level.levelgen.NoiseRouter;
-import net.minecraft.world.level.levelgen.RandomState;
-import net.minecraft.world.level.levelgen.synth.NormalNoise;
 
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.function.Supplier;
-import java.util.stream.Stream;
 
 /** Opens other seeds of the same generator, and only calculates what is asked for. */
 final class SearchWorlds implements SeedSearch.Worlds {
@@ -38,9 +31,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
     /** The estimate has to be this good, or the real heights are used. */
     private static final int LARGEST_ERROR = 20;
 
-    private final NoiseRouter router;
-    private final NoiseGeneratorSettings settings;
-    private final HolderGetter<NormalNoise.NoiseParameters> noises;
+    private final Formulas formulas;
     private final SeededBiomes biomes;
     private final StructurePlaces structures;
     private final int minY;
@@ -53,16 +44,13 @@ final class SearchWorlds implements SeedSearch.Worlds {
     private double[] groupStarts;
     private int[] groupHeights;
 
-    SearchWorlds(NoiseRouter router, NoiseGeneratorSettings settings, HolderGetter<NormalNoise.NoiseParameters> noises, SeededBiomes biomes,
-                 StructurePlaces structures, int minY, int maxY, Supplier<JsonObject> formulas) {
-        this.router = router;
-        this.settings = settings;
-        this.noises = noises;
+    SearchWorlds(Formulas formulas, SeededBiomes biomes, StructurePlaces structures, int minY, int maxY, Supplier<JsonObject> export) {
+        this.formulas = formulas;
         this.biomes = biomes;
         this.structures = structures;
         this.minY = minY;
         this.maxY = maxY;
-        this.fast = this.openFast(formulas);
+        this.fast = this.openFast(export);
         FastGenerator generator = this.fast;
         this.fastWorlds = generator == null ? null : ThreadLocal.withInitial(generator::openWorld);
 
@@ -74,10 +62,10 @@ final class SearchWorlds implements SeedSearch.Worlds {
     }
 
     /** Only uses the native generator when it gives the same ground as the game does. */
-    private FastGenerator openFast(Supplier<JsonObject> formulas) {
+    private FastGenerator openFast(Supplier<JsonObject> export) {
         try {
             long start = System.nanoTime();
-            FastGenerator opened = FastGenerator.open(formulas.get().toString());
+            FastGenerator opened = FastGenerator.open(export.get().toString());
             FastGenerator.World world = opened.openWorld();
             int wrong = 0;
 
@@ -114,7 +102,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
                 int x = (i % 8 - 4) * 2017;
                 int z = (i / 8 - 4) * 1213;
                 int y = world.height(x, z);
-                wrong += world.biome(x, y, z, world.slowClimate()).equals(world.biome(x, y, z, world.fastClimate())) ? 0 : 1;
+                wrong += world.biome(x, y, z, world.formulas.climate()).equals(world.biome(x, y, z, world.formulas.climate(this.fastWorlds.get()))) ? 0 : 1;
             }
         }
 
@@ -145,7 +133,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
                 for (int j = 0; j < SAMPLES_PER_EXAMPLE; j++) {
                     int x = (j % 16 - 8) * 1019;
                     int z = (j / 16 - 8) * 1033;
-                    samples[i + j] = new double[]{world.depth(x, z), world.height(x, z)};
+                    samples[i + j] = new double[]{world.formulas.depth(x, z), world.height(x, z)};
                 }
             }
         }
@@ -192,13 +180,13 @@ final class SearchWorlds implements SeedSearch.Worlds {
                 line.add(Long.toString(seed));
                 line.add(x);
                 line.add(z);
-                line.add(world.depth(x, z));
-                world.climate(x, z).forEach(line::add);
+                line.add(world.formulas.depth(x, z));
+                world.formulas.climate(x, z).forEach(line::add);
                 line.add(world.height(x, z));
 
                 for (int y : new int[]{-40, 17, 60, 83, 131, 200}) {
                     line.add(y);
-                    line.add(world.density(x, y, z));
+                    line.add(world.formulas.density(x, y, z));
                 }
 
                 all.add(line);
@@ -215,9 +203,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
 
     final class World implements SeedSearch.World {
         private final long seed;
-        private final NoiseWiring wiring;
-        private DensityFunction density;
-        private DensityFunction depth;
+        private final Formulas.Seeded formulas;
         private Climate.Sampler climate;
         private Climate.Sampler structureClimate;
         private BiomeSource biomeSource;
@@ -225,19 +211,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
 
         private World(long seed) {
             this.seed = seed;
-            this.wiring = new NoiseWiring(SearchWorlds.this.settings, SearchWorlds.this.noises, seed);
-        }
-
-        private DensityFunction prepare(DensityFunction function) {
-            return PointReading.prepareRough(this.wiring.wire(function));
-        }
-
-        private double depth(int x, int z) {
-            if (this.depth == null) {
-                this.depth = this.prepare(SearchWorlds.this.router.depth());
-            }
-
-            return this.depth.compute(new DensityFunction.SinglePointContext(x, SearchWorlds.this.settings.seaLevel(), z));
+            this.formulas = SearchWorlds.this.formulas.of(seed);
         }
 
         @Override
@@ -250,7 +224,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
                 return this.height(x, z);
             }
 
-            int found = Arrays.binarySearch(SearchWorlds.this.groupStarts, this.depth(x, z));
+            int found = Arrays.binarySearch(SearchWorlds.this.groupStarts, this.formulas.depth(x, z));
             return SearchWorlds.this.groupHeights[Math.max(0, found >= 0 ? found : -found - 2)];
         }
 
@@ -273,7 +247,7 @@ final class SearchWorlds implements SeedSearch.Worlds {
             int air = solid + STEP;
 
             // Above flooded caves at the coast, the ground can be a roof of only five blocks.
-            int step = solid < SearchWorlds.this.settings.seaLevel() ? ROOF_STEP : ROOF_STEP * 2;
+            int step = solid < SearchWorlds.this.formulas.seaLevel() ? ROOF_STEP : ROOF_STEP * 2;
 
             // Large steps can go straight through a thin roof of a cave, and that roof is the ground to stand on.
             for (int y = Math.min(solid + ROOF, SearchWorlds.this.maxY - STEP); y > solid; y -= step) {
@@ -303,27 +277,12 @@ final class SearchWorlds implements SeedSearch.Worlds {
         }
 
         private boolean isSolid(int x, int y, int z) {
-            return this.density(x, y, z) > 0.0;
-        }
-
-        private double density(int x, int y, int z) {
-            if (this.density == null) {
-                this.density = this.prepare(SearchWorlds.this.router.finalDensity());
-            }
-
-            return this.density.compute(new DensityFunction.SinglePointContext(x, y, z));
-        }
-
-        private List<Double> climate(int x, int z) {
-            NoiseRouter router = this.wiring.wire(SearchWorlds.this.router);
-            DensityFunction.SinglePointContext place = new DensityFunction.SinglePointContext(x, SearchWorlds.this.settings.seaLevel(), z);
-            return Stream.of(router.temperature(), router.vegetation(), router.continents(), router.erosion(), router.ridges())
-                    .map(function -> PointReading.prepareRough(function).compute(place)).toList();
+            return this.formulas.density(x, y, z) > 0.0;
         }
 
         private BiomeSource biomeSource() {
             if (this.biomeSource == null) {
-                this.biomeSource = SearchWorlds.this.biomes.of(this.seed, this.wiring);
+                this.biomeSource = SearchWorlds.this.biomes.of(this.seed, this.formulas);
             }
 
             return this.biomeSource;
@@ -336,67 +295,34 @@ final class SearchWorlds implements SeedSearch.Worlds {
 
         private Climate.Sampler climate() {
             if (this.climate == null) {
-                this.climate = SearchWorlds.this.hasFastClimate ? this.fastClimate() : this.slowClimate();
+                this.climate = SearchWorlds.this.hasFastClimate ? this.formulas.climate(SearchWorlds.this.fastWorlds.get()) : this.formulas.climate();
             }
 
             return this.climate;
         }
 
-        /**
-         * Structures ask for biomes at their real height. Chunks do not: everything that is the same for a whole column is
-         * read at height 0 there. Some mods have formulas where that makes a difference.
-         */
         private Climate.Sampler structureClimate() {
-            if (!Lithostitched.isInstalled()) {
-                return this.climate();
-            }
-
             if (this.structureClimate == null) {
-                NoiseRouter router = this.wiring.wire(SearchWorlds.this.router);
-                this.structureClimate = new Climate.Sampler(PointReading.withoutMarks(router.temperature()), PointReading.withoutMarks(router.vegetation()),
-                        PointReading.withoutMarks(router.continents()), PointReading.withoutMarks(router.erosion()), PointReading.withoutMarks(router.depth()),
-                        PointReading.withoutMarks(router.ridges()), SearchWorlds.this.settings.spawnTarget());
+                Climate.Sampler own = this.formulas.structureClimate();
+                this.structureClimate = own == null ? this.climate() : own;
             }
 
             return this.structureClimate;
-        }
-
-        private Climate.Sampler slowClimate() {
-            return PointReading.climate(this.wiring.wire(SearchWorlds.this.router), SearchWorlds.this.settings);
-        }
-
-        private Climate.Sampler fastClimate() {
-            FastClimate values = new FastClimate(SearchWorlds.this.fastWorlds.get(), this.seed);
-            return new Climate.Sampler(values.new Value(0), values.new Value(1), values.new Value(2), values.new Value(3), values.new Value(4), values.new Value(5),
-                    SearchWorlds.this.settings.spawnTarget());
         }
 
         private String biome(int x, int y, int z, Climate.Sampler climate) {
             return this.biomeHolder(x, y, z, climate).unwrapKey().map(key -> key.location().toString()).orElse("");
         }
 
-        /** What the game itself would use for this seed. */
-        private RandomState randomState() {
-            RandomState state = RandomState.create(SearchWorlds.this.settings, SearchWorlds.this.noises, this.seed);
-
-            if (Lithostitched.isInstalled()) {
-                // Some of its formulas still belong to the seed of the world that runs.
-                state.router = this.wiring.wire(SearchWorlds.this.router);
-                state.sampler = this.structureClimate();
-            }
-
-            return state;
-        }
-
         private Holder<Biome> biomeHolder(int x, int y, int z, Climate.Sampler climate) {
-            return this.biomeSource().getNoiseBiome(x >> 2, y >> 2, z >> 2, climate);
+            return Formulas.biome(this.biomeSource(), x, y, z, climate);
         }
 
         @Override
         public double structureDistance(String id, int x, int z, double largest, boolean confirmed) {
             if (this.places == null) {
                 this.places = SearchWorlds.this.structures.new OfSeed(this.seed, this.biomeSource(),
-                        this::randomState,
+                        this.formulas::randomState,
                         (blockX, blockZ) -> this.biomeHolder(blockX, this.roughHeight(blockX, blockZ), blockZ, this.structureClimate()));
             }
 

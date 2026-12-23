@@ -76,7 +76,7 @@ jobs:
           path: native/libs
           merge-multiple: true
 
-      - name: Setup Java 21
+      - name: Setup Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -176,7 +176,7 @@ jobs:
           name: native-linux-x64
           path: native/libs
 
-      - name: Setup Java 21
+      - name: Setup Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin

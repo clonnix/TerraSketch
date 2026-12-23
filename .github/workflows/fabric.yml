@@ -28,6 +28,17 @@ jobs:
           cache-read-only: false
       - run: ./gradlew :fabric:${{ matrix.minecraft }}:smokeTestClasses -Pminecraft=${{ matrix.minecraft }}
 
+  neoforge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+      - run: ./gradlew build -Pminecraft=1.21.1
+
   native:
     runs-on: ubuntu-22.04
     steps:
