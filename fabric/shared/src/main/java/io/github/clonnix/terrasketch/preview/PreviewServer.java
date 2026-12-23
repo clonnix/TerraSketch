@@ -112,6 +112,11 @@ public final class PreviewServer extends MinecraftServer {
     }
 
     @Override
+    public int getMaxPlayers() {
+        return 1;
+    }
+
+    @Override
     public boolean shouldRconBroadcast() {
         return false;
     }

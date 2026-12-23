@@ -41,6 +41,7 @@ val renames = listOf(
     "registryOrThrow(" to "lookupOrThrow(",
     "getMinBuildHeight()" to "getMinY()",
     "getMaxBuildHeight()" to "getMaxY() + 1",
+    "I18n.exists(" to "net.minecraft.locale.Language.getInstance().has(",
     "DensityFunction.HOLDER_HELPER_CODEC" to "DensityFunction.CODEC",
     "initialDensityWithoutJaggedness()" to "preliminarySurfaceLevel()",
     ".dimensions().getOrThrow(" to ".dimensions().getValueOrThrow(",
@@ -62,6 +63,11 @@ val chunkPlace = Regex("""\b(pos|center|chunk)(\(\))?\.([xz])\b(?!\()""")
 
 /** The drawing library moved out of the game in 26.3. The shared files use the new places. */
 val movedIn263 = file("moved-in-26.3.txt").readLines().map { it.split(" ") }.map { it[0] to it[1] }
+
+/** Smaller things that the shared files write in the newer way. */
+val renamesFor262 = movedIn263 + listOf(
+    "datapackWorldRegistries()" to "datapackWorldgen()",
+)
 
 fun rename(line: String, names: List<Pair<String, String>>): String = names.fold(line) { text, (from, to) -> text.replace(from, to) }
 
@@ -101,7 +107,7 @@ subprojects {
 
     val sources = tasks.register<Sync>("renameSources") {
         into(layout.buildDirectory.dir("renamed"))
-        inputs.property("names", (renames + movedIn263).toString())
+        inputs.property("names", (renames + renamesFor262).toString())
 
         val files = if (isOld) reused + reusedUntil262 else reused
         val names = renames
@@ -111,7 +117,7 @@ subprojects {
             filter { line -> rename(line, names).replace(place, "$1$2.$3()") }
         }
 
-        val moved = if (isOld) movedIn263 else listOf()
+        val moved = if (isOld) renamesFor262 else listOf()
         from(rootProject.file("fabric/shared/src/main/java")) {
             filter { line -> rename(line, moved) }
         }
@@ -119,9 +125,16 @@ subprojects {
 
     val smokeTestSources = tasks.register<Sync>("renameSmokeTestSources") {
         into(layout.buildDirectory.dir("renamedSmokeTest"))
-        inputs.property("names", movedIn263.toString())
+        inputs.property("names", renamesFor262.toString())
 
-        val moved = if (isOld) movedIn263 else listOf()
+        val names = renames
+        val place = chunkPlace
+        from(rootProject.file("neoforge/src/smokeTest/java")) {
+            include("**/SmokeTest.java", "**/TestPack.java")
+            filter { line -> rename(line, names).replace(place, "$1$2.$3()") }
+        }
+
+        val moved = if (isOld) renamesFor262 else listOf()
         from(rootProject.file("fabric/shared/src/smokeTest/java")) {
             filter { line -> rename(line, moved) }
         }
