@@ -3,6 +3,7 @@
 //! MIT License, Copyright (c) 2023 Jordan Peck (jordan.me2@gmail.com), Copyright (c) 2023 Contributors.
 
 use crate::cells::Wanted;
+use crate::noise::{LANES, Lanes, Places};
 
 pub const PRIME_X: i32 = 501_125_321;
 pub const PRIME_Y: i32 = 1_136_930_381;
@@ -99,69 +100,100 @@ fn perlin(seed: i32, place: [f64; 3]) -> f32 {
     mix(side(0), side(1), sz) * 0.964_921_4
 }
 
-/// OpenSimplex2S: two grids of cubes that are half a cube apart.
-fn simplex(seed: i32, place: [f64; 3]) -> f32 {
-    let (cell, at) = split(place);
-    let low = primed(cell);
+type Ints = [i32; LANES];
+
+#[inline(always)]
+fn each<T>(make: impl FnMut(usize) -> T) -> [T; LANES] {
+    std::array::from_fn(make)
+}
+
+/// The same as [`direction`] for eight corners at once, without any lookups.
+#[inline(always)]
+fn slopes(seed: i32, corner: [Ints; 3], at: [Lanes; 3]) -> Lanes {
+    // Which numbers from 0 to 15 are dividable by three, and which are two more than that. The last one is special.
+    const FIRST: u32 = 0b0001_0010_0100_1001;
+    const THIRD: u32 = 0b0100_1001_0010_0100;
+    each(|lane| {
+        let hash = hash(seed, corner[0][lane], corner[1][lane], corner[2][lane]);
+        let index = (hash ^ hash >> 15) >> 2 & 63;
+        let (row, last) = (index as u32 >> 2, index >= 60);
+        // The last row is x + y, z - y, y - x and -y - z.
+        let is_first = if last { index & 1 != 0 } else { FIRST >> row & 1 != 0 };
+        let is_third = if last { index & 1 == 0 } else { THIRD >> row & 1 != 0 };
+        let signs = if index == 62 { 1 } else { index };
+        let first = if is_first { at[1][lane] } else { at[0][lane] };
+        let second = if is_third { at[1][lane] } else { at[2][lane] };
+        f32::from_bits(first.to_bits() ^ (signs as u32 & 1) << 31) + f32::from_bits(second.to_bits() ^ (signs as u32 & 2) << 30)
+    })
+}
+
+/// OpenSimplex2S: two grids of cubes that are half a cube apart. Calculates every corner that could matter, because that
+/// is faster for eight places than deciding for each of them.
+#[inline(always)]
+fn simplex(seed: i32, place: &[Places; 3]) -> Lanes {
+    let cell: [Places; 3] = place.map(|axis| axis.map(f64::floor));
+    let at: [Lanes; 3] = std::array::from_fn(|axis| each(|lane| (place[axis][lane] - cell[axis][lane]) as f32));
+    let low: [Ints; 3] = std::array::from_fn(|axis| cell[axis].map(|cell| (cell as i32).wrapping_mul(PRIMES[axis])));
     // Minus one on the far side of the middle.
-    let far: [i32; 3] = at.map(|value| (-0.5 - value) as i32);
-    let near: [f32; 3] = std::array::from_fn(|axis| at[axis] + far[axis] as f32);
-    let half = at.map(|value| value - 0.5);
-    let side: [f32; 3] = far.map(|far| (far | 1) as f32);
-    let reach = |[x, y, z]: [f32; 3]| 0.75 - x * x - y * y - z * z;
-    let (a0, a1) = (reach(near), reach(half));
-    let flip: [f32; 3] = std::array::from_fn(|axis| ((far[axis] | 1) << 1) as f32 * half[axis]);
-    let flip_second: [f32; 3] = std::array::from_fn(|axis| (-2 - (far[axis] << 2)) as f32 * half[axis] - 1.0);
-    let add = |a: f32, seed: i32, corner: [i32; 3], at: [f32; 3]| (a * a) * (a * a) * slope(seed, corner, at);
+    let far: [Ints; 3] = at.map(|axis| axis.map(|value| -i32::from(value >= 0.5)));
+    let near: [Lanes; 3] = std::array::from_fn(|axis| each(|lane| at[axis][lane] + far[axis][lane] as f32));
+    let half = at.map(|axis| axis.map(|value| value - 0.5));
+    let side: [Lanes; 3] = far.map(|axis| axis.map(|far| (far | 1) as f32));
+    let reach = |at: &[Lanes; 3]| -> Lanes { each(|lane| 0.75 - at[0][lane] * at[0][lane] - at[1][lane] * at[1][lane] - at[2][lane] * at[2][lane]) };
+    let (a0, a1) = (reach(&near), reach(&half));
+    let flip: [Lanes; 3] = std::array::from_fn(|axis| each(|lane| side[axis][lane] * 2.0 * half[axis][lane]));
+    let flip_second: [Lanes; 3] = std::array::from_fn(|axis| each(|lane| side[axis][lane] * -2.0 * half[axis][lane] - 1.0));
     let second = seed.wrapping_add(SECOND);
-    // Corners of the first grid, on the other side for some axes, and the same for the second one.
-    let first_corner = |other: [bool; 3]| -> ([i32; 3], [f32; 3]) {
-        (std::array::from_fn(|axis| low[axis].wrapping_add(if other[axis] { !far[axis] } else { far[axis] } & PRIMES[axis])), std::array::from_fn(|axis| if other[axis] { near[axis] - side[axis] } else { near[axis] }))
+    let mut value = [0.0; LANES];
+    let mut add = |a: Lanes, counts: [bool; LANES], is_second: bool, other: [bool; 3]| {
+        // Corners of the first grid, on the other side for some axes, and the same for the second one.
+        let corner: [Ints; 3] = std::array::from_fn(|axis| each(|lane| low[axis][lane].wrapping_add(match (is_second, other[axis]) {
+            (false, false) => far[axis][lane] & PRIMES[axis],
+            (false, true) => !far[axis][lane] & PRIMES[axis],
+            (true, false) => PRIMES[axis],
+            (true, true) => far[axis][lane] & PRIMES[axis].wrapping_mul(2),
+        })));
+        let at: [Lanes; 3] = std::array::from_fn(|axis| each(|lane| match (is_second, other[axis]) {
+            (false, false) => near[axis][lane],
+            (false, true) => near[axis][lane] - side[axis][lane],
+            (true, false) => half[axis][lane],
+            (true, true) => side[axis][lane] + half[axis][lane],
+        }));
+        let slope = slopes(if is_second { second } else { seed }, corner, at);
+
+        for lane in 0..LANES {
+            let part = (a[lane] * a[lane]) * (a[lane] * a[lane]) * slope[lane];
+            value[lane] += if counts[lane] { part } else { 0.0 };
+        }
     };
-    let second_corner = |other: [bool; 3]| -> ([i32; 3], [f32; 3]) {
-        (std::array::from_fn(|axis| low[axis].wrapping_add(if other[axis] { far[axis] & PRIMES[axis].wrapping_mul(2) } else { PRIMES[axis] })), std::array::from_fn(|axis| if other[axis] { side[axis] + half[axis] } else { half[axis] }))
-    };
-    let mut value = 0.0;
-    let mut reached = |a: f32, seed: i32, (corner, at): ([i32; 3], [f32; 3])| value += add(a, seed, corner, at);
-    reached(a0, seed, first_corner([false; 3]));
-    reached(a1, second, second_corner([false; 3]));
-    let mut skip = [false; 3];
+    add(a0, [true; LANES], false, [false; 3]);
+    add(a1, [true; LANES], true, [false; 3]);
+    let mut skip = [[false; LANES]; 3];
 
     for axis in 0..3 {
         let own: [bool; 3] = std::array::from_fn(|other| other == axis);
-        let a = flip[axis] + a0;
-
-        if a > 0.0 {
-            reached(a, seed, first_corner(own));
-            continue;
-        }
-
-        let (b, c) = if axis == 0 { (1, 2) } else if axis == 1 { (0, 2) } else { (0, 1) };
-        let a = flip[b] + flip[c] + a0;
-
-        if a > 0.0 {
-            reached(a, seed, first_corner(own.map(|own| !own)));
-        }
-
-        let a = flip_second[axis] + a1;
-
-        if a > 0.0 {
-            reached(a, second, second_corner(own));
-            skip[axis] = true;
-        }
+        let (b, c) = OTHERS[axis];
+        let a: Lanes = each(|lane| flip[axis][lane] + a0[lane]);
+        let is_near = a.map(|a| a > 0.0);
+        add(a, is_near, false, own);
+        let a: Lanes = each(|lane| flip[b][lane] + flip[c][lane] + a0[lane]);
+        add(a, each(|lane| !is_near[lane] && a[lane] > 0.0), false, own.map(|own| !own));
+        let a: Lanes = each(|lane| flip_second[axis][lane] + a1[lane]);
+        skip[axis] = each(|lane| !is_near[lane] && a[lane] > 0.0);
+        add(a, skip[axis], true, own);
     }
 
-    for axis in (0..3).filter(|&axis| !skip[axis]) {
-        let (b, c) = if axis == 0 { (1, 2) } else if axis == 1 { (0, 2) } else { (0, 1) };
-        let a = flip_second[b] + flip_second[c] + a1;
-
-        if a > 0.0 {
-            reached(a, second, second_corner(std::array::from_fn(|other| other != axis)));
-        }
+    for axis in 0..3 {
+        let (b, c) = OTHERS[axis];
+        let a: Lanes = each(|lane| flip_second[b][lane] + flip_second[c][lane] + a1[lane]);
+        add(a, each(|lane| !skip[axis][lane] && a[lane] > 0.0), true, std::array::from_fn(|other| other != axis));
     }
 
-    value * 9.046_026
+    value.map(|value| value * 9.046_026)
 }
+
+/// The other two axes.
+const OTHERS: [(usize, usize); 3] = [(1, 2), (0, 2), (0, 1)];
 
 fn cells(seed: i32, place: [f64; 3], metric: FastMetric, wanted: Wanted, jitter: f32) -> f32 {
     let middle = place.map(|value| if value >= 0.0 { (value + 0.5) as i32 } else { (value - 0.5) as i32 });
@@ -203,6 +235,11 @@ fn cells(seed: i32, place: [f64; 3], metric: FastMetric, wanted: Wanted, jitter:
 }
 
 impl FastShape {
+    /// How many octaves are left with a mask.
+    pub fn left(&self, mask: u32) -> u32 {
+        (0..self.octaves).filter(|octave| mask >> octave & 1 != 0).count() as u32
+    }
+
     pub fn seed(&self, world: i64) -> i32 {
         (world as i32).wrapping_add(self.salt)
     }
@@ -220,49 +257,61 @@ impl FastShape {
         1.0 / all
     }
 
-    pub fn at(&self, world: i64, x: f64, y: f64, z: f64) -> f32 {
-        let mut place = [x, y, z].map(|value| value * f64::from(self.frequency));
+    /// The noise at eight places. Only the octaves of the mask count, one bit for each.
+    pub fn at(&self, world: i64, place: &[Places; 3], mask: u32) -> Lanes {
+        let mut place = place.map(|axis| axis.map(|value| value * f64::from(self.frequency)));
 
         if self.kind == FastKind::Simplex {
             // Turned, so that its grid is not in line with the blocks.
-            let turn = (place[0] + place[1] + place[2]) * (2.0 / 3.0);
-            place = place.map(|value| turn - value);
+            let turn: Places = each(|lane| (place[0][lane] + place[1][lane] + place[2][lane]) * (2.0 / 3.0));
+            place = place.map(|axis| each(|lane| turn[lane] - axis[lane]));
         }
 
-        let single = |seed: i32, place: [f64; 3]| match self.kind {
-            FastKind::Perlin => perlin(seed, place),
-            FastKind::Simplex => simplex(seed, place),
-            FastKind::Cells { metric, wanted, jitter } => cells(seed, place, metric, wanted, jitter),
-        };
         let seed = self.seed(world);
 
         if self.fractal == Fractal::None {
-            return single(seed, place);
+            return self.single(seed, &place);
         }
 
-        let (mut sum, mut weight) = (0.0, self.weight());
+        let (mut sum, mut weight) = ([0.0; LANES], self.weight());
 
         for octave in 0..self.octaves {
-            let noise = single(seed.wrapping_add(octave as i32), place);
-            sum += weight * match self.fractal {
-                Fractal::Ridged => noise.abs() * -2.0 + 1.0,
-                Fractal::PingPong => {
-                    let turns = (noise + 1.0) * 2.0;
-                    let part = turns - ((turns * 0.5) as i32 * 2) as f32;
-                    (if part < 1.0 { part } else { 2.0 - part } - 0.5) * 2.0
+            if mask >> octave & 1 != 0 {
+                let noise = self.single(seed.wrapping_add(octave as i32), &place);
+
+                for lane in 0..LANES {
+                    sum[lane] += weight * match self.fractal {
+                        Fractal::Ridged => noise[lane].abs() * -2.0 + 1.0,
+                        Fractal::PingPong => {
+                            let turns = (noise[lane] + 1.0) * 2.0;
+                            let part = turns - ((turns * 0.5) as i32 * 2) as f32;
+                            (if part < 1.0 { part } else { 2.0 - part } - 0.5) * 2.0
+                        }
+                        _ => noise[lane],
+                    };
                 }
-                _ => noise,
-            };
-            place = place.map(|value| value * f64::from(self.lacunarity));
+            }
+
+            place = place.map(|axis| axis.map(|value| value * f64::from(self.lacunarity)));
             weight *= self.gain;
         }
 
         sum
     }
+
+    fn single(&self, seed: i32, place: &[Places; 3]) -> Lanes {
+        let one = |lane: usize| place.map(|axis| axis[lane]);
+        match self.kind {
+            FastKind::Perlin => each(|lane| perlin(seed, one(lane))),
+            FastKind::Simplex => simplex(seed, place),
+            FastKind::Cells { metric, wanted, jitter } => each(|lane| cells(seed, one(lane), metric, wanted, jitter)),
+        }
+    }
 }
 
 /// Where the points of cells are: 256 directions of the same length.
 #[rustfmt::skip]
+#[allow(clippy::excessive_precision)]
 pub const POINTS: [[f32; 3]; 256] = [
     [-0.729_273_7, -0.661_843_97, 0.173_558_19], [0.790_292_1, -0.548_088_7, -0.273_929_1], [0.721_757_9, 0.622_621_25, -0.302_338_1],
     [0.565_683_1, -0.820_829_8, -0.079_000_026], [0.760_049_03, -0.555_597_95, -0.337_099_96], [0.371_394_56, 0.501_126_45, 0.781_625_46],
@@ -351,3 +400,41 @@ pub const POINTS: [[f32; 3]; 256] = [
     [-0.184_248_933, -0.977_737_5, -0.100_407_674], [0.077_547_38, -0.911_150_6, 0.404_711_03], [0.139_983_841, 0.760_163_1, -0.634_473_45],
     [0.448_441_936, -0.845_289_25, 0.290_492_54],
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Numbers from the original library: the kind, the fractal, frequency, octaves, lacunarity, gain, seed, place and result.
+    type Example = (FastKind, Fractal, f32, u32, f32, f32, i64, [f64; 3], u32);
+
+    #[rustfmt::skip]
+    #[allow(clippy::excessive_precision, clippy::unreadable_literal)]
+    const EXAMPLES: &[Example] = &[
+        (FastKind::Perlin, Fractal::None, 0.008025763, 3, 1.8457472, 0.6799804, -1298315633, [-5615.109961502242, 126.12420349506888, 7721.1157435388795], 0x3d93caee),
+        (FastKind::Perlin, Fractal::Sum, 0.0039214557, 3, 1.5892657, 0.35078746, -1716215583, [-7732.691722007406, 63.97775345667195, -4913.883789440601], 0xbe3f2ed4),
+        (FastKind::Perlin, Fractal::Ridged, 0.008121452, 4, 1.5410893, 0.5601907, 1823831973, [-6167.73408680809, -4.169189307804166, -8613.875599903482], 0x3f377d73),
+        (FastKind::Perlin, Fractal::PingPong, 0.01024174, 5, 2.240699, 0.5726762, 1993735825, [-5066.558785060851, -43.50851820635589, 8753.019075177712], 0xbf1ea8ea),
+        (FastKind::Simplex, Fractal::None, 0.0025876341, 3, 2.4329047, 0.79984426, -1352811170, [3819.137182202603, 5.8525395217475795, 6027.038988077542], 0x3d79fafb),
+        (FastKind::Simplex, Fractal::Sum, 0.007664452, 4, 1.6643707, 0.56894934, -951873597, [7435.380840559483, -104.6626621127865, 7315.741269020755], 0x3eeaff6c),
+        (FastKind::Simplex, Fractal::Ridged, 0.0066647646, 5, 2.1340508, 0.7293296, 332113274, [-3130.349682814564, 80.83013004941549, 5943.589398156619], 0x3f128b9c),
+        (FastKind::Simplex, Fractal::PingPong, 0.0039321994, 5, 2.2975266, 0.34672752, -702184903, [1935.2226888037171, 32.090710801428976, 3792.1604790032284], 0xbefbdfcb),
+        (FastKind::Cells { metric: FastMetric::Straight, wanted: Wanted::Value, jitter: 0.8127203 }, Fractal::None, 0.0024018094, 5, 1.7252538, 0.7355019, 1611267513, [4896.151692302362, -11.346515775751032, -3969.0179048369378], 0xbf215c60),
+        (FastKind::Cells { metric: FastMetric::Squared, wanted: Wanted::First, jitter: 0.6791848 }, Fractal::None, 0.006587462, 4, 2.2925189, 0.7986985, -1086601168, [-8836.817979087002, 147.90479556248178, 3582.1404006867774], 0xbf37ac16),
+        (FastKind::Cells { metric: FastMetric::Manhattan, wanted: Wanted::Second, jitter: 0.19313848 }, Fractal::None, 0.009371936, 3, 2.1332912, 0.6243379, 1567435625, [4080.1799341615983, -132.3075073473544, 9429.955311798734], 0x3e64d298),
+        (FastKind::Cells { metric: FastMetric::Hybrid, wanted: Wanted::Sum, jitter: 0.3042587 }, Fractal::None, 0.009140232, 4, 2.1321814, 0.4381314, 1459589401, [-7439.204260641605, 68.81888601539391, -3405.019394295379], 0x3e21ec50),
+        (FastKind::Cells { metric: FastMetric::Straight, wanted: Wanted::Product, jitter: 0.12141895 }, Fractal::None, 6.2329404E-4, 3, 1.905427, 0.40088043, -1796071605, [-704.75661164066, 26.043551229518613, -4457.368043517793], 0xbf599e8c),
+        (FastKind::Cells { metric: FastMetric::Squared, wanted: Wanted::Quotient, jitter: 0.0023012757 }, Fractal::None, 0.005457253, 2, 2.0713193, 0.75958914, -1832632799, [-9290.296463647113, 148.48481969945703, 2093.435843000968], 0xbea99838),
+        (FastKind::Cells { metric: FastMetric::Straight, wanted: Wanted::Value, jitter: 0.04471326 }, Fractal::Sum, 0.0021234672, 5, 1.6767602, 0.5788467, 854540439, [9599.258453204471, 49.21181866717933, 4621.3228384757185], 0x3ee7a678),
+        (FastKind::Cells { metric: FastMetric::Straight, wanted: Wanted::Value, jitter: 0.5252163 }, Fractal::Ridged, 0.006179239, 5, 2.2597597, 0.5717155, 212880379, [-5206.05864045365, 144.79643909444704, -996.8061553551278], 0xbe317216),
+        (FastKind::Cells { metric: FastMetric::Straight, wanted: Wanted::Value, jitter: 0.053102314 }, Fractal::PingPong, 0.008770151, 3, 2.331198, 0.64204186, -11910057, [-4848.635971876296, 46.76411975980105, 2765.246451911845], 0x3de110e8),
+    ];
+
+    #[test]
+    fn is_the_same_as_the_original() {
+        for &(kind, fractal, frequency, octaves, lacunarity, gain, seed, place, result) in EXAMPLES {
+            let shape = FastShape { kind, fractal, frequency, salt: 0, octaves, lacunarity, gain };
+            assert_eq!(shape.at(seed, &place.map(|axis| [axis; LANES]), u32::MAX), [f32::from_bits(result); LANES], "{shape:?}");
+        }
+    }
+}

@@ -324,7 +324,7 @@ vec3 fast_cells(int seed, vec3 place, int metric, float jitter) {
 ";
 
 /// A function for one of these noises, with everything about it written out.
-fn fast_function(index: usize, shape: &FastShape) -> String {
+fn fast_function(index: usize, shape: &FastShape, mask: u32) -> String {
     let single = match shape.kind {
         FastKind::Perlin => "fast_perlin(seed, place)".into(),
         FastKind::Simplex => "fast_simplex(seed, place)".into(),
@@ -353,28 +353,32 @@ fn fast_function(index: usize, shape: &FastShape) -> String {
         Fractal::Ridged => "(1.0 - 2.0 * abs(noise))",
         Fractal::PingPong => "(1.0 - 2.0 * abs(mod((noise + 1.0) * 2.0, 2.0) - 1.0))",
     };
+    let mask = mask & (1 << shape.octaves) - 1;
+    let last = 32 - mask.leading_zeros();
     let weight = if shape.fractal == Fractal::None { 1.0 } else { shape.weight() };
-    format!("float fast_{index}(vec3 place) {{
+    format!("float fast_{index}_{mask}(vec3 place) {{
     int seed = int(world.x) + {};
     place *= {};
 {turn}    float sum = 0.0, weight = {};
-    for (int i = 0; i < {}; i++) {{
-        float noise = {single};
-        sum += {each} * weight;
+    for (int i = 0; i < {last}; i++) {{
+        if (({mask}u >> i & 1u) != 0u) {{ float noise = {single}; sum += {each} * weight; }}
         seed++;
         place *= {};
         weight *= {};
     }}
     return sum;
 }}
-", shape.salt, float(shape.frequency), float(weight), shape.octaves, float(shape.lacunarity), float(shape.gain))
+", shape.salt, float(shape.frequency), float(weight), float(shape.lacunarity), float(shape.gain))
 }
 
 /// Everything for the noises of this library that a program reads.
 fn fast_functions(program: &Program, needed: &[bool], numbers: &mut Vec<[f32; 4]>) -> String {
-    let used: Vec<usize> = (0..program.fast.len()).filter(|&index| {
-        program.nodes.iter().zip(needed).any(|(node, needed)| *needed && matches!(node.step, Step::Fast { noise, .. } if noise == index))
+    let mut used: Vec<(usize, u32)> = program.nodes.iter().zip(needed).filter_map(|(node, needed)| match node.step {
+        Step::Fast { noise, mask, .. } if *needed => Some((noise, mask & (1 << program.fast[noise].octaves) - 1)),
+        _ => None,
     }).collect();
+    used.sort_unstable();
+    used.dedup();
 
     if used.is_empty() {
         return String::new();
@@ -382,14 +386,14 @@ fn fast_functions(program: &Program, needed: &[bool], numbers: &mut Vec<[f32; 4]
 
     let mut code = FAST.to_owned();
 
-    if used.iter().any(|&index| matches!(program.fast[index].kind, FastKind::Cells { .. })) {
+    if used.iter().any(|&(index, _)| matches!(program.fast[index].kind, FastKind::Cells { .. })) {
         code += "float fast_times(vec2 two) { return two.x * two.y; }\nfloat fast_share(vec2 two) { return two.x / two.y; }\n";
         code += &FAST_CELLS.replace("POINTS", &numbers.len().to_string());
         numbers.extend(POINTS.iter().map(|&[x, y, z]| [x, y, z, 0.0]));
     }
 
     let code = code.replace("PRIMES", &format!("ivec3({PRIME_X}, {PRIME_Y}, {PRIME_Z})")).replace("HASH", &HASH.to_string()).replace("SECOND", &SECOND.to_string());
-    used.into_iter().fold(code, |code, index| code + &fast_function(index, &program.fast[index]))
+    used.into_iter().fold(code, |code, (index, mask)| code + &fast_function(index, &program.fast[index], mask))
 }
 
 /// Where the graphics card finds the seeds themselves: behind the numbers that noise is made from.
@@ -816,10 +820,11 @@ impl Writer<'_> {
                     None => value,
                 }
             }
-            Step::Fast { noise, scale_xz, scale_y, shift, spot } => {
+            Step::Fast { noise, scale_xz, scale_y, shift, spot, mask } => {
                 let [x, y, z] = shift.map(|id| id.map_or("0.0".into(), v));
                 let (xz, up) = (float(scale_xz as f32), float(scale_y as f32));
-                format!("fast_{noise}({} * vec3({xz}, {up}, {xz}) + vec3({x}, {y}, {z}))", self.place(spot))
+                let mask = mask & (1 << self.program.fast[noise].octaves) - 1;
+                format!("fast_{noise}_{mask}({} * vec3({xz}, {up}, {xz}) + vec3({x}, {y}, {z}))", self.place(spot))
             }
             Step::Moved { input, by: [x, y, z], spot } => format!("at_{input}({} + trunc(vec3(v{x}, v{y}, v{z})))", self.place(spot)),
         })

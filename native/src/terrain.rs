@@ -3,6 +3,7 @@
 use crate::noise::{LANES, lerp};
 use crate::program::{Compiler, Id, Program, Spot, Step};
 use crate::world::World;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const STEP: i32 = 16;
 
@@ -24,6 +25,8 @@ const TRIMMED_ERRORS: [i32; 4] = [5, 4, 3, 2];
 
 /// How many octaves the sieve does without, in percent.
 const SIEVE_WITHOUT: usize = 50;
+/// Octaves that change the ground less than this, as the average square of blocks, do not matter.
+const NO_INFLUENCE: f32 = 0.1;
 
 /// Places that tell which part of the formulas says the most about the ground.
 const GUIDE_SEEDS: i64 = 32;
@@ -328,7 +331,11 @@ impl Generator {
 
     fn sieve(&self) -> Program {
         let ways = self.ways();
-        let half = |influences: &Influences| influences.len() * SIEVE_WITHOUT / 100;
+        // Those that do not matter at all do not count.
+        let half = |influences: &Influences| {
+            let nothing = influences.partition_point(|influence| influence.2 < NO_INFLUENCE);
+            nothing + (influences.len() - nothing) * SIEVE_WITHOUT / 100
+        };
         let first = self.without(&ways[0], half(&ways[0])).0;
 
         // Only better than the first when the ground stays about right.
@@ -350,7 +357,8 @@ impl Generator {
         let ways = self.ways();
         let (whole, steps, error) = (self.glimpse.clone(), self.steps.clone(), self.error);
 
-        for allowed in TRIMMED_ERRORS {
+        // Estimates that are not exact anyway hardly get worse from a change of half as many blocks.
+        for allowed in std::iter::once(error / 2).filter(|&more| more > TRIMMED_ERRORS[0]).chain(TRIMMED_ERRORS) {
             let less = ways.iter().map(|influences| {
                 let (mut low, mut high) = (0, influences.len());
 
@@ -392,7 +400,7 @@ impl Generator {
             }
         }
 
-        self.influences_of(together.into_iter().map(|group| (group.0, group.4)))
+        self.influences_of(together.into_iter().map(|group| (self.glimpse.noises[group.0].len() as u32 / 2, group.4)).chain(self.fast_groups()))
     }
 
     /// The same for every octave of a noise at all places that read it. Only without all of those, it does not have to be
@@ -400,28 +408,46 @@ impl Generator {
     fn table_influences(&self) -> Influences {
         let needed = self.glimpse.needed(self.depth);
         self.influences_of((0..self.glimpse.noises.len()).map(|noise| {
-            (noise, (0..self.glimpse.nodes.len()).filter(|&id| needed[id] && matches!(self.glimpse.nodes[id].step, Step::Noise { noise: other, .. } if other == noise)).collect())
-        }))
+            (self.glimpse.noises[noise].len() as u32 / 2, (0..self.glimpse.nodes.len()).filter(|&id| needed[id] && matches!(self.glimpse.nodes[id].step, Step::Noise { noise: other, .. } if other == noise)).collect())
+        }).chain(self.fast_groups()))
     }
 
-    fn influences_of(&self, groups: impl Iterator<Item = (usize, Vec<usize>)>) -> Influences {
+    /// Noises without tables do not have to lose the same octaves, because they are never read again nearby.
+    fn fast_groups(&self) -> impl Iterator<Item = (u32, Vec<usize>)> {
+        let needed = self.glimpse.needed(self.depth);
+        self.glimpse.nodes.iter().zip(needed).enumerate().filter_map(|(id, (node, needed))| match node.step {
+            Step::Fast { noise, .. } if needed => Some((self.glimpse.fast[noise].octaves, vec![id])),
+            _ => None,
+        })
+    }
+
+    fn influences_of(&self, groups: impl Iterator<Item = (u32, Vec<usize>)>) -> Influences {
         let places = self.places();
         let whole = self.heights_at(&self.glimpse, &places);
-        let mut masks = vec![u32::MAX; self.glimpse.nodes.len()];
-        let mut influences = Vec::new();
+        let jobs: Vec<(Vec<usize>, u32)> = groups.flat_map(|(octaves, ids)| (0..octaves).map(move |octave| (ids.clone(), octave))).collect();
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let mut masks = vec![u32::MAX; self.glimpse.nodes.len()];
+            let mut found = Vec::new();
 
-        for (noise, ids) in groups {
-            for octave in 0..self.glimpse.noises[noise].len() as u32 / 2 {
+            while let Some((ids, octave)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
                 ids.iter().for_each(|&id| masks[id] = !(1 << octave));
                 let without = self.heights_at(&self.glimpse.trimmed(self.depth, &masks), &places);
                 let change = whole.iter().zip(&without).map(|(a, b)| (a - b).pow(2) as f32).sum::<f32>() / whole.len() as f32;
-                influences.push((ids.clone(), octave, change));
+                found.push((ids.clone(), *octave, change));
+                ids.iter().for_each(|&id| masks[id] = u32::MAX);
             }
 
-            ids.iter().for_each(|&id| masks[id] = u32::MAX);
-        }
-
-        influences.sort_by(|a, b| a.2.total_cmp(&b.2));
+            found
+        };
+        // The game is still running, so it keeps some of the processor.
+        let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get() * 3 / 4).max(1);
+        let mut influences: Influences = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads).map(|_| scope.spawn(&work)).collect();
+            workers.into_iter().flat_map(|worker| worker.join().unwrap_or_default()).collect()
+        });
+        // Always in the same order, no matter which thread was faster.
+        influences.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
         influences
     }
 

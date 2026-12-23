@@ -53,8 +53,8 @@ pub enum Step {
     Spline { spline: usize },
     /// The random points of a grid. Those that miss the condition lead to the last number.
     Cells { cells: usize, wanted: Wanted, otherwise: f32 },
-    /// Noise of another library, which needs no tables.
-    Fast { noise: usize, scale_xz: f64, scale_y: f64, shift: [Option<Id>; 3], spot: Spot },
+    /// Noise of another library, which needs no tables. It also has a mask for its octaves.
+    Fast { noise: usize, scale_xz: f64, scale_y: f64, shift: [Option<Id>; 3], spot: Spot, mask: u32 },
     /// The first formula at a place that is so many whole blocks further.
     Moved { input: Id, by: [Id; 3], spot: Spot },
 }
@@ -124,6 +124,7 @@ impl Program {
         self.nodes.iter().map(|node| match node.step {
             Step::Noise { noise, mask, .. } => (mask & self.noises[noise].mask()).count_ones() as usize * 2,
             Step::Shift { noise, .. } | Step::Rarity { noise, .. } => self.noises[noise].len(),
+            Step::Fast { noise, mask, .. } => self.fast[noise].left(mask) as usize * 2,
             _ => 0,
         }).sum()
     }
@@ -209,7 +210,7 @@ impl Program {
         let mut program = self.clone();
 
         for (node, &mask) in program.nodes.iter_mut().zip(masks) {
-            if let Step::Noise { mask: own, .. } = &mut node.step {
+            if let Step::Noise { mask: own, .. } | Step::Fast { mask: own, .. } = &mut node.step {
                 *own &= mask;
             }
         }
@@ -748,7 +749,7 @@ impl<'a> Compiler<'a> {
             "lithostitched:cellular" => self.cells(object, spot)?,
             "lithostitched:fast_noise" => {
                 let shift = self.shifts(object, spot)?;
-                Step::Fast { noise: self.fast_noise(object)?, scale_xz: or_number(object, "xz_scale", 1.0), scale_y: or_number(object, "y_scale", 1.0), shift, spot }
+                Step::Fast { noise: self.fast_noise(object)?, scale_xz: or_number(object, "xz_scale", 1.0), scale_y: or_number(object, "y_scale", 1.0), shift, spot, mask: u32::MAX }
             }
             "range_choice" => Step::Range {
                 input: self.part(object, "input", spot)?,
@@ -828,6 +829,10 @@ impl<'a> Compiler<'a> {
             lacunarity: or_number(config, "lacunarity", 2.0) as f32,
             gain: or_number(config, "gain", 0.5) as f32,
         };
+        if !(1..=30).contains(&shape.octaves) {
+            return Err("a fast noise has the wrong number of octaves".into());
+        }
+
         Ok(self.program.fast.iter().position(|other| *other == shape).unwrap_or_else(|| {
             self.program.fast.push(shape);
             self.program.fast.len() - 1

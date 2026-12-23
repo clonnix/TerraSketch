@@ -127,8 +127,152 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: vanilla
+            mods: ""
+          - name: drawing
+            mods: ""
+            drawing: true
+            graphics: true
+          - name: drawing-jjthunder
+            mods: jjthunder-to-the-max
+            drawing: true
+            graphics: true
+          - name: drawing-large
+            mods: ""
+            drawing: true
+            graphics: true
+            large: true
+          - name: drawing-c2me
+            mods: terralith tectonic c2me-neoforge
+            drawing: true
+          - name: drawing-terralith
+            mods: terralith
+            drawing: true
+            graphics: true
+          - name: drawing-tectonic
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - name: drawing-only-c2me
+            mods: c2me-neoforge
+            drawing: true
+          - name: drawing-biomes-o-plenty
+            mods: biomes-o-plenty
+            drawing: true
+            graphics: true
+          - name: custom-settings
+            mods: ""
+            custom: true
+          - name: terralith
+            mods: terralith
+          - name: tectonic
+            mods: tectonic
+          - name: lithosphere
+            mods: lithosphere
+          - name: jjthunder
+            mods: jjthunder-to-the-max
+          - name: biomes-o-plenty
+            mods: biomes-o-plenty
+          - name: c2me
+            mods: c2me-neoforge
+          # A generator without formulas, which simulates a whole continent before it knows a single height.
+          - name: sprez
+            mods: curse:srtg:1856502:10290177
+            type: terraintool:continents
           - name: drawing-lithosphere
             mods: lithosphere
+            drawing: true
+          - name: mod-pack
+            mods: >-
+              terralith tectonic biomes-o-plenty regions-unexplored incendium nullscape c2me-neoforge
+              when-dungeons-arise towns-and-towers structory dungeons-and-taverns
+            drawing: true
+          # The other versions, on Fabric.
+          - name: drawing
+            fabric: "26.2"
+            drawing: true
+            graphics: true
+          - name: custom
+            fabric: "26.2"
+            custom: true
+          - name: vulkan
+            fabric: "26.2"
+            options: preferredGraphicsBackend:"vulkan"
+          - name: terralith
+            fabric: "26.2"
+            mods: terralith
+            drawing: true
+            graphics: true
+          - name: tectonic
+            fabric: "26.2"
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - name: jjthunder
+            fabric: "26.2"
+            mods: jjthunder-to-the-max
+            drawing: true
+            graphics: true
+          - name: biomes-o-plenty
+            fabric: "26.2"
+            mods: biomes-o-plenty terrablender glitchcore
+            drawing: true
+            graphics: true
+          - name: c2me
+            fabric: "26.2"
+            mods: c2me-fabric
+            drawing: true
+          - name: terralith-tectonic-c2me
+            fabric: "26.2"
+            mods: terralith tectonic c2me-fabric
+            drawing: true
+          - name: drawing
+            fabric: "26.3"
+            drawing: true
+            graphics: true
+          - name: custom
+            fabric: "26.3"
+            custom: true
+          - name: opengl
+            fabric: "26.3"
+            options: preferredGraphicsBackend:"opengl"
+          - name: terralith
+            fabric: "26.3"
+            mods: terralith
+            drawing: true
+            graphics: true
+          - name: tectonic
+            fabric: "26.3"
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - name: biomes-o-plenty
+            fabric: "26.3"
+            mods: biomes-o-plenty terrablender glitchcore
+            drawing: true
+            graphics: true
+          - name: c2me
+            fabric: "26.3"
+            mods: c2me-fabric
+            drawing: true
+          - name: drawing
+            fabric: "26.4"
+            drawing: true
+            graphics: true
+          - name: custom
+            fabric: "26.4"
+            custom: true
+          - name: opengl
+            fabric: "26.4"
+            options: preferredGraphicsBackend:"opengl"
+          - name: biomes-o-plenty
+            fabric: "26.4"
+            mods: biomes-o-plenty terrablender glitchcore
+            drawing: true
+            graphics: true
+          - name: c2me
+            fabric: "26.4"
+            mods: c2me-fabric
             drawing: true
 
     env:
@@ -173,7 +317,7 @@ jobs:
         run: for i in $(seq 1 10); do ./gradlew $MODULE:smokeTestClasses -Pminecraft=$MINECRAFT && break || sleep $((45 + RANDOM % 60)); done
 
       - name: Play through the mod
-        timeout-minutes: 25
+        timeout-minutes: 40
         env:
           SMOKE_TEST_DRAWING: ${{ matrix.drawing || false }}
           SMOKE_TEST_GRAPHICS: ${{ matrix.graphics || false }}
