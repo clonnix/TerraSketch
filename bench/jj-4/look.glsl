@@ -593,11 +593,16 @@ void main() {
         if (coarse && probe.weight_depth.z == 0) {
             // Starts again with all moves, and what the coarse probes asked for is still known.
             coarse = false;
-            for (int i = int(thread); i < 225; i += 128) take(i, now, close);
-            barrier();
-            alive = left;
-            barrier();
-            if (thread == 0u) left = 0u;
+            const bool KEEP = true;
+            if (KEEP) {
+                for (uint i = thread; i < alive; i += 128u) scores[now][i] = 0.0;
+            } else {
+                for (int i = int(thread); i < 225; i += 128) take(i, now, close);
+                barrier();
+                alive = left;
+                barrier();
+                if (thread == 0u) left = 0u;
+            }
             possible = 1.0;
             ready = p;
             if (thread == 0u) atomicAdd(passed, 1u);
