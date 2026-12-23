@@ -1,0 +1,25 @@
+classTweaker	v1	official
+
+# Needed to give the caches of a density function a version that works outside of chunk generation.
+accessible	class	net/minecraft/world/level/levelgen/DensityFunctions$Marker
+accessible	class	net/minecraft/world/level/levelgen/DensityFunctions$Marker$Type
+accessible	class	net/minecraft/world/level/levelgen/DensityFunctions$MarkerOrMarked
+accessible	class	net/minecraft/world/level/levelgen/DensityFunctions$HolderHolder
+
+# Needed to choose data packs without leaving the map, and to load the ones that were chosen.
+accessible	method	net/minecraft/client/gui/screens/worldselection/CreateWorldScreen	openDataPackSelectionScreen	(Lnet/minecraft/world/level/WorldDataConfiguration;)V
+accessible	method	net/minecraft/client/gui/screens/worldselection/CreateWorldScreen	getDataPackSelectionSettings	(Lnet/minecraft/world/level/WorldDataConfiguration;)Lcom/mojang/datafixers/util/Pair;
+
+# Needed to find the biomes that other mods add to a seed.
+accessible	class	net/minecraft/world/level/biome/Climate$RTree
+accessible	class	net/minecraft/world/level/biome/Climate$RTree$Node
+accessible	class	net/minecraft/world/level/biome/Climate$DistanceMetric
+accessible	method	net/minecraft/world/level/biome/Climate$RTree	search	(Lnet/minecraft/world/level/biome/Climate$TargetPoint;Lnet/minecraft/world/level/biome/Climate$DistanceMetric;)Ljava/lang/Object;
+accessible	method	net/minecraft/world/level/biome/Climate$RTree$Node	distance	([J)J
+accessible	method	net/minecraft/world/level/biome/MultiNoiseBiomeSource	parameters	()Lnet/minecraft/world/level/biome/Climate$ParameterList;
+
+# Needed to check structures in worlds with formulas that remember a seed.
+accessible	field	net/minecraft/world/level/levelgen/RandomState	router	Lnet/minecraft/world/level/levelgen/NoiseRouter;
+mutable	field	net/minecraft/world/level/levelgen/RandomState	router	Lnet/minecraft/world/level/levelgen/NoiseRouter;
+accessible	field	net/minecraft/world/level/levelgen/RandomState	sampler	Lnet/minecraft/world/level/biome/Climate$Sampler;
+mutable	field	net/minecraft/world/level/levelgen/RandomState	sampler	Lnet/minecraft/world/level/biome/Climate$Sampler;

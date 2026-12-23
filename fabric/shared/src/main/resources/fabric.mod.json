@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "terrasketch",
+  "version": "${version}",
+  "name": "TerraSketch",
+  "description": "Draw the world you want on a map in the main menu, and find a seed that looks like it.",
+  "authors": ["clonnix"],
+  "contact": {
+    "sources": "https://github.com/clonnix/TerraSketch"
+  },
+  "license": "All Rights Reserved",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["io.github.clonnix.terrasketch.fabric.TerraSketchFabric"]
+  },
+  "accessWidener": "terrasketch.classtweaker",
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~${minecraft}",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

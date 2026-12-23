@@ -2,6 +2,7 @@ name: build
 
 on:
   push:
+    branches-ignore: [fabric-26]
   pull_request:
 
 permissions:

@@ -1,0 +1,180 @@
+import net.fabricmc.loom.api.LoomGradleExtensionAPI
+
+plugins {
+    id("net.fabricmc.fabric-loom") version ("1.20.2") apply (false)
+}
+
+/** Files of the 1.21.1 version that only need other names to work here. */
+val reused = listOf(
+    "TerraSketch",
+    "worldgen/BiomeSurfaces",
+    "worldgen/Lithostitched",
+    "worldgen/SeededBiomes",
+)
+
+/** The same for the version before Mojang rewrote world generation. */
+val reusedUntil262 = listOf(
+    "worldgen/FastClimate",
+    "worldgen/FormulaExport",
+    "worldgen/GeneratorTerrain",
+    "worldgen/NoiseWiring",
+    "worldgen/OriginalFormulas",
+    "worldgen/PointReading",
+    "worldgen/SearchWorlds",
+    "worldgen/SeededCells",
+    "worldgen/SeededInjectors",
+    "worldgen/StructurePlaces",
+)
+
+/** What Mojang renamed between 1.21.1 and 26.2. */
+val renames = listOf(
+    "net.minecraft.resources.ResourceLocation" to "net.minecraft.resources.Identifier",
+    "ResourceLocation." to "Identifier.",
+    "ResourceLocation " to "Identifier ",
+    "key.location()" to "key.identifier()",
+    "net.minecraft.Util;" to "net.minecraft.util.Util;",
+    "registryOrThrow(" to "lookupOrThrow(",
+    "getMinBuildHeight()" to "getMinY()",
+    "getMaxBuildHeight()" to "getMaxY() + 1",
+    "DensityFunction.HOLDER_HELPER_CODEC" to "DensityFunction.CODEC",
+    "initialDensityWithoutJaggedness()" to "preliminarySurfaceLevel()",
+    "chunk.x" to "chunk.x()",
+    "chunk.z" to "chunk.z()",
+    "chunk.toLong()" to "chunk.pack()",
+)
+
+/** The drawing library moved out of the game in 26.3. The shared files use the new places. */
+val movedIn263 = file("moved-in-26.3.txt").readLines().map { it.split(" ") }.map { it[0] to it[1] }
+
+fun rename(line: String, names: List<Pair<String, String>>): String = names.fold(line) { text, (from, to) -> text.replace(from, to) }
+
+subprojects {
+    apply(plugin = "terrasketch-base")
+    apply(plugin = "net.fabricmc.fabric-loom")
+
+    val minecraft = name
+    val isOld = minecraft == "26.2"
+    version = BuildConfig.createVersionString(project, minecraft)
+
+    extensions.configure<BasePluginExtension> {
+        archivesName = "terrasketch-fabric"
+    }
+
+    extensions.configure<JavaPluginExtension> {
+        toolchain.languageVersion = JavaLanguageVersion.of(25)
+    }
+
+    val bundled: Configuration by configurations.creating {
+        isCanBeConsumed = false
+        isTransitive = false
+
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage.JAVA_RUNTIME))
+            attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements.JAR))
+        }
+    }
+
+    dependencies {
+        "minecraft"("com.mojang:minecraft:$minecraft")
+        "implementation"("net.fabricmc:fabric-loader:${BuildConfig.FABRIC_LOADER_VERSION}")
+        "implementation"("net.fabricmc.fabric-api:fabric-api:${BuildConfig.FABRIC_API_VERSIONS[minecraft]}")
+        "implementation"(project(":core"))
+        bundled(project(":core"))
+    }
+
+    val sources = tasks.register<Sync>("renameSources") {
+        into(layout.buildDirectory.dir("renamed"))
+        inputs.property("names", (renames + movedIn263).toString())
+
+        val files = if (isOld) reused + reusedUntil262 else reused
+        val names = renames
+        from(rootProject.file("common/src/main/java")) {
+            include(files.map { "io/github/clonnix/terrasketch/$it.java" })
+            filter { line -> rename(line, names) }
+        }
+
+        val moved = if (isOld) movedIn263 else listOf()
+        from(rootProject.file("fabric/shared/src/main/java")) {
+            filter { line -> rename(line, moved) }
+        }
+    }
+
+    val smokeTestSources = tasks.register<Sync>("renameSmokeTestSources") {
+        into(layout.buildDirectory.dir("renamedSmokeTest"))
+        inputs.property("names", movedIn263.toString())
+
+        val moved = if (isOld) movedIn263 else listOf()
+        from(rootProject.file("fabric/shared/src/smokeTest/java")) {
+            filter { line -> rename(line, moved) }
+        }
+    }
+
+    val sets = extensions.getByType<SourceSetContainer>()
+    val main = sets["main"]
+    main.java.srcDir(sources)
+    main.resources.srcDir("../shared/src/main/resources")
+    main.resources.srcDir(rootProject.file("common/src/main/resources"))
+
+    if (!isOld) {
+        main.java.srcDir("../since-26.3/src/main/java")
+        main.resources.srcDir("../since-26.3/src/main/resources")
+    }
+
+    // A second mod that plays through the first one. Never released.
+    val smokeTest = sets.create("smokeTest") {
+        java.srcDir(smokeTestSources)
+        resources.srcDir("../shared/src/smokeTest/resources")
+        compileClasspath += main.output + main.compileClasspath
+        runtimeClasspath += main.output + main.runtimeClasspath
+    }
+
+    extensions.configure<LoomGradleExtensionAPI> {
+        accessWidenerPath = file("src/main/resources/terrasketch.classtweaker")
+
+        mods {
+            create("terrasketch") {
+                sourceSet(main)
+                sourceSet(project(":core").extensions.getByType<SourceSetContainer>()["main"])
+            }
+            create("terrasketch_smoketest") {
+                sourceSet(smokeTest)
+            }
+        }
+
+        runs {
+            create("smokeTest") {
+                client()
+                source(smokeTest)
+                runDir("run/smoketest")
+                property("terrasketch.allowSlowGraphics", System.getenv("SMOKE_TEST_GRAPHICS") ?: "false")
+            }
+        }
+    }
+
+    tasks.withType<JavaCompile>().configureEach {
+        options.release = 25
+        options.compilerArgs.add("-Xmaxerrs")
+        options.compilerArgs.add("1000")
+    }
+
+    tasks.named<ProcessResources>("processResources") {
+        // Only for NeoForge.
+        exclude("META-INF/accesstransformer.cfg", "assets/minecraft/shaders/**")
+        val properties = mapOf("version" to project.version.toString(), "minecraft" to minecraft)
+        inputs.properties(properties)
+
+        filesMatching("fabric.mod.json") {
+            expand(properties)
+        }
+    }
+
+    tasks.named<Jar>("jar") {
+        duplicatesStrategy = DuplicatesStrategy.FAIL
+        destinationDirectory = rootProject.layout.buildDirectory.dir("mods")
+        dependsOn(bundled)
+
+        from(provider { bundled.map { zipTree(it) } }) {
+            exclude("META-INF/MANIFEST.MF")
+        }
+    }
+}
