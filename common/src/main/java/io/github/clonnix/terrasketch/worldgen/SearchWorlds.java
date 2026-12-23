@@ -205,7 +205,6 @@ final class SearchWorlds implements SeedSearch.Worlds {
         private final long seed;
         private final Formulas.Seeded formulas;
         private Climate.Sampler climate;
-        private Climate.Sampler structureClimate;
         private BiomeSource biomeSource;
         private StructurePlaces.OfSeed places;
 
@@ -308,15 +307,6 @@ final class SearchWorlds implements SeedSearch.Worlds {
             return this.climate;
         }
 
-        private Climate.Sampler structureClimate() {
-            if (this.structureClimate == null) {
-                Climate.Sampler own = this.formulas.structureClimate();
-                this.structureClimate = own == null ? this.climate() : own;
-            }
-
-            return this.structureClimate;
-        }
-
         private String biome(int x, int y, int z, Climate.Sampler climate) {
             return this.biomeHolder(x, y, z, climate).unwrapKey().map(key -> key.location().toString()).orElse("");
         }
@@ -328,9 +318,11 @@ final class SearchWorlds implements SeedSearch.Worlds {
         @Override
         public double structureDistance(String id, int x, int z, double largest, boolean confirmed) {
             if (this.places == null) {
+                // Some mods have slightly other biomes for structures. Preparing those takes far longer than everything else, and
+                // this is only for a guess. Confirming a structure always uses the real ones.
                 this.places = SearchWorlds.this.structures.new OfSeed(this.seed, this.biomeSource(),
                         this.formulas::randomState,
-                        (blockX, blockZ) -> this.biomeHolder(blockX, this.roughHeight(blockX, blockZ), blockZ, this.structureClimate()));
+                        (blockX, blockZ) -> this.biomeHolder(blockX, this.roughHeight(blockX, blockZ), blockZ, this.climate()));
             }
 
             return this.places.distance(id, x, z, largest, confirmed);

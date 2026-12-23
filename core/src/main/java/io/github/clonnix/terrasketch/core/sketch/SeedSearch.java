@@ -268,9 +268,15 @@ public final class SeedSearch implements AutoCloseable {
         Match match = this.judge(world, rough.seed, moveX, moveZ, score, false);
 
         // Caves and making sure that structures are there take long, so only for worlds that would be the new best one.
-        if ((this.needsStructures || world != whole) && !this.stopped.get() && match.isBetterThan(this.best.get())) {
-            score = this.wishes.score(whole, moveX, moveZ, 0.0, this.needsStructures, true);
-            match = this.judge(whole, rough.seed, moveX, moveZ, score, this.needsStructures);
+        if (world != whole && !this.stopped.get() && match.isBetterThan(this.best.get())) {
+            score = this.wishes.score(whole, moveX, moveZ, 0.0, false, true);
+            match = this.judge(whole, rough.seed, moveX, moveZ, score, false);
+        }
+
+        // Structures take by far the longest, so they come last.
+        if (this.needsStructures && !this.stopped.get() && match.isBetterThan(this.best.get())) {
+            score = this.wishes.score(whole, moveX, moveZ, 0.0, true, true);
+            match = this.judge(whole, rough.seed, moveX, moveZ, score, true);
         }
 
         if (this.stopped.get() || !match.isBetterThan(this.best.get())) {
