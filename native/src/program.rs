@@ -2,7 +2,7 @@
 
 use crate::cells::{CellShape, Metric, Wanted};
 use crate::fast::{FastKind, FastMetric, FastShape, Fractal};
-use crate::noise::{BlendedShape, NoiseShape, Normalize};
+use crate::noise::{BlendedShape, LANES, Lanes, NoiseShape, Normalize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
@@ -85,6 +85,85 @@ pub struct Spline {
     pub locations: Vec<f32>,
     pub values: Vec<SplineValue>,
     pub slopes: Vec<f32>,
+    /// The same once more for every part between two points, see [`Self::part`].
+    parts: Vec<f32>,
+    pub has_splines: bool,
+    /// Some mods have points that are not in order, and the game then finds whatever its search ends at.
+    pub in_order: bool,
+    /// Whether it is the same for a whole column, with everything in it.
+    pub flat: bool,
+}
+
+/// What is known about the part of a spline that a place is in, for eight places.
+pub struct Part {
+    pub start: Lanes,
+    pub width: Lanes,
+    pub slope_from: Lanes,
+    pub slope_to: Lanes,
+    /// Zero when there is another spline.
+    pub from: Lanes,
+    pub to: Lanes,
+}
+
+impl Spline {
+    const NUMBERS: usize = 6;
+
+    /// Every kind of number for all parts, then the next kind. The first and the last part have only one end.
+    fn find_parts(&mut self) {
+        let last = self.locations.len() - 1;
+        let ends: Vec<_> = (0..=self.locations.len()).map(|part| (part.saturating_sub(1), part.min(last))).collect();
+        let value = |point: usize| if let SplineValue::Constant(value) = self.values[point] { value } else { 0.0 };
+        let numbers: [&dyn Fn((usize, usize)) -> f32; Self::NUMBERS] = [&|(from, _)| self.locations[from], &|(from, to)| self.locations[to] - self.locations[from],
+            &|(from, _)| self.slopes[from], &|(_, to)| self.slopes[to], &|(from, _)| value(from), &|(_, to)| value(to)];
+        self.parts = numbers.iter().flat_map(|number| ends.iter().map(|&ends| number(ends))).collect();
+    }
+
+    /// How many points are at or before each place.
+    #[inline(always)]
+    pub fn count(&self, at: &Lanes) -> [i32; LANES] {
+        if !self.in_order {
+            return at.map(|at| self.locations.partition_point(|&location| location <= at) as i32);
+        }
+
+        let mut count = [0; LANES];
+
+        // Counting is faster than searching, because it works the same way for all places.
+        for &location in &self.locations {
+            for lane in 0..LANES {
+                count[lane] += i32::from(location <= at[lane]);
+            }
+        }
+
+        count
+    }
+
+    /// The numbers of the parts after so many points.
+    #[inline(always)]
+    pub fn part(&self, count: &[i32; LANES]) -> Part {
+        let length = self.locations.len() + 1;
+        assert!(self.parts.len() == length * Self::NUMBERS);
+        let index = count.map(|count| (count as usize).min(length - 1));
+
+        #[cfg(target_arch = "x86_64")]
+        if cfg!(target_feature = "avx2") {
+            use std::arch::x86_64::*;
+
+            let index = index.map(|index| index as i32);
+            let row = |number: usize| {
+                let mut result = [0.0; LANES];
+                // The index is within the row, and there are six of those.
+                unsafe {
+                    let all = _mm256_i32gather_ps::<4>(self.parts.as_ptr().add(number * length), _mm256_loadu_si256(index.as_ptr().cast()));
+                    _mm256_storeu_ps(result.as_mut_ptr(), all);
+                }
+                result
+            };
+            return Part { start: row(0), width: row(1), slope_from: row(2), slope_to: row(3), from: row(4), to: row(5) };
+        }
+
+        let row = |number: usize| index.map(|index| self.parts[number * length + index]);
+        Part { start: row(0), width: row(1), slope_from: row(2), slope_to: row(3), from: row(4), to: row(5) }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -159,7 +238,7 @@ impl Program {
         needed
     }
 
-    fn uses(&self, step: &Step, found: &mut impl FnMut(Id)) {
+    pub fn uses(&self, step: &Step, found: &mut impl FnMut(Id)) {
         match *step {
             Step::Add(a, b) | Step::Multiply(a, b) | Step::Least(a, b) | Step::Most(a, b) => [a, b].into_iter().for_each(found),
             Step::Linear(a, ..) | Step::Absolute(a) | Step::Square(a) | Step::Cube(a) | Step::ShrinkNegative(a, _) | Step::Squeeze(a) | Step::Clamp(a, ..)
@@ -905,7 +984,7 @@ impl<'a> Compiler<'a> {
         let object = json.as_object().ok_or("this is not a spline")?;
         let coordinate = self.part(object, "coordinate", spot)?;
         let points = object.get("points").and_then(Value::as_array).ok_or("a spline has no points")?;
-        let mut spline = Spline { coordinate, locations: Vec::new(), values: Vec::new(), slopes: Vec::new() };
+        let mut spline = Spline { coordinate, locations: Vec::new(), values: Vec::new(), slopes: Vec::new(), parts: Vec::new(), has_splines: false, in_order: true, flat: false };
 
         for point in points {
             let point = point.as_object().ok_or("this is not a point of a spline")?;
@@ -914,8 +993,12 @@ impl<'a> Compiler<'a> {
             spline.values.push(self.spline(point.get("value").ok_or("a point has no value")?, spot)?);
         }
 
+        spline.find_parts();
+        spline.in_order = spline.locations.is_sorted();
+        spline.has_splines = spline.values.iter().any(|value| matches!(value, SplineValue::Spline(_)));
         self.program.splines.push(spline);
         let id = self.program.splines.len() - 1;
+        self.program.splines[id].flat = self.spline_is_flat(id);
         self.spline_ids.insert(key, id);
         Ok(SplineValue::Spline(id))
     }

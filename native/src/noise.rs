@@ -27,17 +27,22 @@ impl Octave {
         self.offset = [random.next_f64() * 256.0, random.next_f64() * 256.0, random.next_f64() * 256.0];
         self.table[..256].iter_mut().enumerate().for_each(|(i, value)| *value = i as u8);
 
+        // A copy can stay in registers. The mask changes nothing, but shows that every place is within the table.
+        let mut next = *random;
+
         for i in 0..256 {
-            let other = i + random.next_below(256 - i as u32) as usize;
-            self.table.swap(i, other);
+            let other = i + next.next_below(256 - i as u32) as usize & 255;
+            (self.table[i], self.table[other]) = (self.table[other], self.table[i]);
         }
 
+        *random = next;
         self.table.copy_within(..4, 256);
         let height = self.offset[1] as usize;
 
-        for i in 0..258 {
-            let below = self.table[i & 255] as usize + height;
-            self.columns[i] = [self.table[below & 255], self.table[below + 1 & 255]];
+        for (i, column) in self.columns.iter_mut().enumerate() {
+            let below = self.table[i & 255] as usize + height & 255;
+            // The table goes on with its start.
+            *column = [self.table[below], self.table[below + 1]];
         }
     }
 
@@ -91,6 +96,40 @@ impl Octave {
 
     #[inline(always)]
     fn split(place: &Places, offset: f64) -> ([i32; LANES], Lanes) {
+        #[cfg(target_arch = "x86_64")]
+        if cfg!(target_feature = "avx2") {
+            return unsafe { Self::split_avx2(place, offset) };
+        }
+
+        Self::split_plain(place, offset)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    unsafe fn split_avx2(place: &Places, offset: f64) -> ([i32; LANES], Lanes) {
+        use std::arch::x86_64::*;
+
+        unsafe {
+            let offset = _mm256_set1_pd(offset);
+            // Added to a whole number, this moves it to the lowest bits. That also works for numbers beyond 32 bits.
+            let magic = _mm256_set1_pd(6_755_399_441_055_744.0);
+            let half = |from: usize| {
+                let moved = _mm256_add_pd(_mm256_loadu_pd(place.as_ptr().add(from)), offset);
+                let floor = _mm256_floor_pd(moved);
+                (_mm256_castpd_ps(_mm256_add_pd(floor, magic)), _mm256_cvtpd_ps(_mm256_sub_pd(moved, floor)))
+            };
+            let ((cell_low, low), (cell_high, high)) = (half(0), half(4));
+            let cells = _mm256_castps_pd(_mm256_shuffle_ps::<0b10_00_10_00>(cell_low, cell_high));
+            let cells = _mm256_and_si256(_mm256_castpd_si256(_mm256_permute4x64_pd::<0b11_01_10_00>(cells)), _mm256_set1_epi32(255));
+            let (mut cell, mut inside) = ([0; LANES], [0.0; LANES]);
+            _mm256_storeu_si256(cell.as_mut_ptr().cast(), cells);
+            _mm256_storeu_ps(inside.as_mut_ptr(), _mm256_set_m128(high, low));
+            (cell, inside)
+        }
+    }
+
+    #[inline(always)]
+    fn split_plain(place: &Places, offset: f64) -> ([i32; LANES], Lanes) {
         let mut cell = [0; LANES];
         let mut inside = [0.0; LANES];
 
@@ -122,14 +161,41 @@ impl Octave {
         let mut stretched = inside_y;
 
         if layer != 0.0 {
-            for i in 0..LANES {
-                let inside = inside_y[i] as f64;
-                let height = if limit[i] >= 0.0 && limit[i] < inside { limit[i] } else { inside };
-                stretched[i] = (inside - (height / layer + 1.0E-7f32 as f64).floor() * layer) as f32;
-            }
+            stretched = Self::stretch(&inside_y, layer, limit);
         }
 
         self.blend(&cell_x, &cell_y, &cell_z, &inside_x, &stretched, &inside_z, &inside_y)
+    }
+
+    #[inline(always)]
+    fn stretch(inside: &Lanes, layer: f64, limit: &Places) -> Lanes {
+        const A_BIT: f64 = 1.0E-7f32 as f64;
+
+        #[cfg(target_arch = "x86_64")]
+        if cfg!(target_feature = "avx2") {
+            use std::arch::x86_64::*;
+
+            return unsafe {
+                let half = |from: usize| {
+                    let inside = _mm256_cvtps_pd(_mm_loadu_ps(inside.as_ptr().add(from)));
+                    let limit = _mm256_loadu_pd(limit.as_ptr().add(from));
+                    let limited = _mm256_and_pd(_mm256_cmp_pd::<_CMP_GE_OQ>(limit, _mm256_setzero_pd()), _mm256_cmp_pd::<_CMP_LT_OQ>(limit, inside));
+                    let height = _mm256_blendv_pd(inside, limit, limited);
+                    let layer = _mm256_set1_pd(layer);
+                    let layers = _mm256_floor_pd(_mm256_add_pd(_mm256_div_pd(height, layer), _mm256_set1_pd(A_BIT)));
+                    _mm256_cvtpd_ps(_mm256_sub_pd(inside, _mm256_mul_pd(layers, layer)))
+                };
+                let mut result = [0.0; LANES];
+                _mm256_storeu_ps(result.as_mut_ptr(), _mm256_set_m128(half(4), half(0)));
+                result
+            };
+        }
+
+        std::array::from_fn(|i| {
+            let inside = f64::from(inside[i]);
+            let height = if limit[i] >= 0.0 && limit[i] < inside { limit[i] } else { inside };
+            (inside - (height / layer + A_BIT).floor() * layer) as f32
+        })
     }
 
     #[inline(always)]
@@ -425,6 +491,10 @@ pub struct BlendedShape {
 
 impl BlendedShape {
     pub const LEN: usize = 40;
+    /// No octave is ever further away from zero: every corner adds up two numbers from -1 to 1.
+    const MOST: f32 = 2.0;
+    const OCTAVES: usize = 16;
+    const CHOICES: usize = 8;
 
     pub fn shuffle(&self, positions: &Positions, space: &mut [Octave]) {
         let mut random = positions.of_name(&Name::new("minecraft:terrain"));
@@ -433,18 +503,11 @@ impl BlendedShape {
 
     #[inline(always)]
     pub fn at(&self, space: &[Octave], x: &Places, y: &Places, z: &Places) -> Lanes {
-        let (scale_xz, scale_y) = (684.412 * self.xz_scale, 684.412 * self.y_scale);
-        let (x, y, z) = (x.map(|x| x * scale_xz), y.map(|y| y * scale_y), z.map(|z| z * scale_xz));
-        let smear = scale_y * self.smear;
-        let octave = |octave: &Octave, i: i32, xz: f64, height: f64| {
-            let part = 0.5f64.powi(i);
-            let y = y.map(|y| y / height * part);
-            octave.layered(&x.map(|x| x / xz * part), &y, &z.map(|z| z / xz * part), smear / height * part, &y).map(|value| value * 2f32.powi(i))
-        };
+        let place = self.scaled(x, y, z);
         let mut main = [0.0; LANES];
 
-        for i in 0..8 {
-            let noise = octave(&space[32 + i], i as i32, self.xz_factor, self.y_factor);
+        for i in 0..Self::CHOICES {
+            let noise = self.octave(&space[2 * Self::OCTAVES + i], i, self.xz_factor, self.y_factor, &place);
             (0..LANES).for_each(|lane| main[lane] += noise[lane]);
         }
 
@@ -454,13 +517,110 @@ impl BlendedShape {
         for (end, sum) in ends.iter_mut().enumerate() {
             // Most places only need one of the two.
             if choice.iter().any(|&value| if end == 0 { value < 1.0 } else { value > 0.0 }) {
-                for i in 0..16 {
-                    let noise = octave(&space[end * 16 + i], i as i32, 1.0, 1.0);
+                for i in 0..Self::OCTAVES {
+                    let noise = self.octave(&space[end * Self::OCTAVES + i], i, 1.0, 1.0, &place);
                     (0..LANES).for_each(|lane| sum[lane] += noise[lane]);
                 }
             }
         }
 
         std::array::from_fn(|lane| lerp(choice[lane].clamp(0.0, 1.0), ends[0][lane] / 512.0, ends[1][lane] / 512.0) / 128.0)
+    }
+
+    fn scaled(&self, x: &Places, y: &Places, z: &Places) -> [Places; 3] {
+        let (scale_xz, scale_y) = (684.412 * self.xz_scale, 684.412 * self.y_scale);
+        [x.map(|x| x * scale_xz), y.map(|y| y * scale_y), z.map(|z| z * scale_xz)]
+    }
+
+    #[inline(always)]
+    fn octave(&self, octave: &Octave, i: usize, xz: f64, height: f64, place: &[Places; 3]) -> Lanes {
+        let part = 1.0 / f64::from(1u32 << i);
+        let factor = (1u32 << i) as f32;
+        let y = place[1].map(|y| y / height * part);
+        let layer = 684.412 * self.y_scale * self.smear / height * part;
+        octave.layered(&place[0].map(|x| x / xz * part), &y, &place[2].map(|z| z / xz * part), layer, &y).map(|value| value * factor)
+    }
+
+    /// Between which numbers it is at the wanted places, exactly enough to know whether that is above the limit. The
+    /// largest octaves come first, and the small ones hardly ever matter.
+    #[inline(always)]
+    pub fn around(&self, space: &[Octave], x: &Places, y: &Places, z: &Places, limit: &Lanes, wanted: u8) -> (Lanes, Lanes) {
+        let place = self.scaled(x, y, z);
+        let mut main = [0.0; LANES];
+
+        for i in (0..Self::CHOICES).rev() {
+            let noise = self.octave(&space[2 * Self::OCTAVES + i], i, self.xz_factor, self.y_factor, &place);
+            (0..LANES).for_each(|lane| main[lane] += noise[lane]);
+            let left = Self::MOST * ((1u32 << i) - 1) as f32;
+
+            if (0..LANES).all(|lane| wanted >> lane & 1 == 0 || main[lane].abs() - left >= 10.0) {
+                break;
+            }
+        }
+
+        let choice = main.map(|value| ((value / 10.0 + 1.0) / 2.0).clamp(0.0, 1.0));
+        let needed = [0, 1].map(|end| (0..LANES).any(|lane| wanted >> lane & 1 != 0 && choice[lane] != 1.0 - end as f32));
+        let mut ends = [[0.0; LANES]; 2];
+        let (mut middle, mut off) = ([0.0; LANES], 0.0);
+
+        for i in (0..Self::OCTAVES).rev() {
+            for (end, sum) in ends.iter_mut().enumerate().filter(|(end, _)| needed[*end]) {
+                let noise = self.octave(&space[end * Self::OCTAVES + i], i, 1.0, 1.0, &place);
+                (0..LANES).for_each(|lane| sum[lane] += noise[lane]);
+            }
+
+            middle = std::array::from_fn(|lane| lerp(choice[lane], ends[0][lane] / 512.0, ends[1][lane] / 512.0) / 128.0);
+            off = Self::MOST * ((1u32 << i) - 1) as f32 / 65_536.0;
+
+            if (0..LANES).all(|lane| wanted >> lane & 1 == 0 || (middle[lane] - limit[lane]).abs() > off) {
+                break;
+            }
+        }
+
+        (std::array::from_fn(|lane| if wanted >> lane & 1 != 0 { middle[lane] - off } else { f32::NEG_INFINITY }),
+         std::array::from_fn(|lane| if wanted >> lane & 1 != 0 { middle[lane] + off } else { f32::INFINITY }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn number(random: &mut Xoroshiro, size: f64) -> f64 {
+        (random.next_f64() - 0.5) * size
+    }
+
+    #[test]
+    fn splits_the_same_with_and_without_special_instructions() {
+        let mut random = Xoroshiro::of_seed(3);
+
+        for size in [1.0, 1000.0, 3.0e7, 1.0e12] {
+            for _ in 0..200 {
+                let place = std::array::from_fn(|_| number(&mut random, size));
+                let offset = random.next_f64() * 256.0;
+                assert_eq!(Octave::split(&place, offset), Octave::split_plain(&place, offset));
+            }
+        }
+    }
+
+    #[test]
+    fn stops_adding_octaves_only_when_the_answer_is_certain() {
+        let shape = BlendedShape { xz_scale: 0.25, y_scale: 0.125, xz_factor: 80.0, y_factor: 160.0, smear: 8.0 };
+        let mut random = Xoroshiro::of_seed(8);
+        let mut space = vec![Octave::EMPTY; BlendedShape::LEN];
+        shape.shuffle(&random.fork(), &mut space);
+
+        for _ in 0..500 {
+            let (x, z) = (std::array::from_fn(|_| number(&mut random, 1.0e5).floor()), std::array::from_fn(|_| number(&mut random, 1.0e5).floor()));
+            let y = std::array::from_fn(|_| number(&mut random, 300.0).floor());
+            let limit = std::array::from_fn(|_| number(&mut random, 1.0) as f32);
+            let real = shape.at(&space, &x, &y, &z);
+            let (low, high) = shape.around(&space, &x, &y, &z, &limit, 0b1011_0111);
+
+            for lane in 0..LANES {
+                assert!(low[lane] - 1.0e-5 <= real[lane] && real[lane] <= high[lane] + 1.0e-5);
+                assert!(0b1011_0111 >> lane & 1 == 0 || low[lane] >= limit[lane] || high[lane] <= limit[lane], "it is still open");
+            }
+        }
     }
 }

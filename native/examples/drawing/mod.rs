@@ -41,3 +41,19 @@ pub fn large() -> Sketch {
 
     sketch
 }
+
+/// A drawing that Java wrote down: the grid, the whole numbers and the others.
+#[allow(dead_code)]
+pub fn read(path: &str) -> Sketch {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut lines = text.lines();
+    let grid: Vec<i32> = lines.next().unwrap().split(' ').map(|number| number.parse().unwrap()).collect();
+    let wholes: Vec<i32> = lines.next().unwrap().split(' ').map(|number| number.parse().unwrap()).collect();
+    let parts: Vec<f32> = lines.next().unwrap().split(' ').map(|number| number.parse().unwrap()).collect();
+    let probes = wholes.chunks_exact(13).zip(parts.chunks_exact(2)).map(|(whole, part)| Probe {
+        kind: [Kind::Land, Kind::Sea, Kind::Mountains, Kind::Canyon, Kind::River, Kind::Other][whole[0] as usize],
+        middle: whole[1], left: whole[2], right: whole[3], height: whole[4], height_off: whole[5], required: whole[6] != 0,
+        places: [(whole[7], whole[8]), (whole[9], whole[10]), (whole[11], whole[12])], depth: part[0], weight: part[1],
+    }).collect();
+    Sketch { origin_x: grid[0], origin_z: grid[1], columns: grid[2], rows: grid[3], step: grid[4], probes }
+}

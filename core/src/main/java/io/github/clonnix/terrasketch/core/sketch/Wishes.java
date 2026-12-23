@@ -113,9 +113,12 @@ final class Wishes {
     double score(SeedSearch.World world, int moveX, int moveZ, double needed, boolean confirmed, boolean lenient) {
         double score = 0.0;
         double left = 1.0;
+        Ahead ahead = new Ahead(world);
 
-        for (Dot dot : this.dots) {
-            Found found = this.look(dot, world, moveX, moveZ, confirmed);
+        for (int i = 0; i < this.dots.size(); i++) {
+            Dot dot = this.dots.get(i);
+            ahead.middles(this.dots, i, moveX, moveZ);
+            Found found = this.look(dot, world, ahead, moveX, moveZ, confirmed);
 
             if (!found.right && dot.point.strictness().isRequired() && !lenient) {
                 return RULED_OUT;
@@ -131,8 +134,10 @@ final class Wishes {
 
         int[] missed = new int[this.places.isEmpty() ? 0 : this.strokes];
 
-        for (Dot place : this.places) {
-            Found found = this.lookBeside(place, world, moveX, moveZ);
+        for (int i = 0; i < this.places.size(); i++) {
+            Dot place = this.places.get(i);
+            ahead.middles(this.places, i, moveX, moveZ);
+            Found found = this.lookBeside(place, world, ahead, moveX, moveZ);
 
             if (!found.right && place.stroke.shape().line() == LineRule.STRICT && ++missed[place.strokeNumber] > this.allowedGaps(place.strokeNumber) && !lenient) {
                 return RULED_OUT;
@@ -147,7 +152,7 @@ final class Wishes {
         }
 
         for (Section section : this.sections) {
-            score += this.rate(section, world, moveX, moveZ) * section.weight;
+            score += this.rate(section, world, ahead, moveX, moveZ) * section.weight;
             left -= section.weight;
 
             if (score + left <= needed) {
@@ -165,6 +170,7 @@ final class Wishes {
     /** What is really there for every point, in the order of the sketch. */
     List<SeedSearch.StrokeReport> report(Sketch sketch, SeedSearch.World world, int moveX, int moveZ) {
         List<SeedSearch.StrokeReport> reports = new ArrayList<>();
+        Ahead ahead = new Ahead(world);
 
         for (int stroke = 0; stroke < this.strokes; stroke++) {
             int number = stroke;
@@ -173,7 +179,7 @@ final class Wishes {
 
             for (Dot dot : this.dots) {
                 if (dot.strokeNumber == number) {
-                    Found found = this.look(dot, world, moveX, moveZ, true);
+                    Found found = this.look(dot, world, ahead, moveX, moveZ, true);
                     score += found.rating * dot.weight;
                     points[dot.number] = new SeedSearch.PointReport(found.height, found.right);
                 }
@@ -183,7 +189,7 @@ final class Wishes {
 
             for (Dot place : this.places) {
                 if (place.strokeNumber == number) {
-                    Found found = this.lookBeside(place, world, moveX, moveZ);
+                    Found found = this.lookBeside(place, world, ahead, moveX, moveZ);
                     score += found.rating * place.weight;
                     places[place.number] = found.right;
                 }
@@ -191,7 +197,7 @@ final class Wishes {
 
             for (Section section : this.sections) {
                 if (section.strokeNumber == number) {
-                    score += this.rate(section, world, moveX, moveZ) * section.weight;
+                    score += this.rate(section, world, ahead, moveX, moveZ) * section.weight;
                 }
             }
 
@@ -210,7 +216,7 @@ final class Wishes {
     }
 
     /** Looks for the best place around a point, and stops at the first one that is right. */
-    private Found look(Dot dot, SeedSearch.World world, int moveX, int moveZ, boolean confirmed) {
+    private Found look(Dot dot, SeedSearch.World world, Ahead ahead, int moveX, int moveZ, boolean confirmed) {
         Stroke.Point point = dot.point;
         double x = point.x() + moveX;
         double z = point.z() + moveZ;
@@ -223,8 +229,16 @@ final class Wishes {
 
         Found best = null;
 
-        for (double[] offset : AROUND) {
-            Found found = this.lookAt(dot, world, (int) (x + offset[0] * point.placeOff()), (int) (z + offset[1] * point.placeOff()));
+        for (int i = 0; i < AROUND.length; i++) {
+            if (i == 1 || i == 1 + SeedSearch.World.PREPARED) {
+                for (int next = i; next < Math.min(AROUND.length, i + SeedSearch.World.PREPARED); next++) {
+                    ahead.add((int) (x + AROUND[next][0] * point.placeOff()), (int) (z + AROUND[next][1] * point.placeOff()));
+                }
+
+                ahead.prepare(1);
+            }
+
+            Found found = this.lookAt(dot, world, (int) (x + AROUND[i][0] * point.placeOff()), (int) (z + AROUND[i][1] * point.placeOff()));
 
             if (best == null || found.rating > best.rating) {
                 best = found;
@@ -239,13 +253,21 @@ final class Wishes {
     }
 
     /** Like for a point, but only across the line. Otherwise a single peak could fill the gaps next to it. */
-    private Found lookBeside(Dot place, SeedSearch.World world, int moveX, int moveZ) {
+    private Found lookBeside(Dot place, SeedSearch.World world, Ahead ahead, int moveX, int moveZ) {
         Stroke.Point point = place.point;
         double reach = Math.min(point.placeOff(), Math.max(SMALLEST_REACH, place.stroke.shape().width() * point.widthFactor() / 4.0));
         Found best = null;
 
-        for (double sideways : SIDEWAYS) {
-            Found found = this.lookAt(place, world, (int) (point.x() + moveX + place.side[0] * sideways * reach), (int) (point.z() + moveZ + place.side[1] * sideways * reach));
+        for (int i = 0; i < SIDEWAYS.length; i++) {
+            if (i == 1) {
+                for (int next = i; next < SIDEWAYS.length; next++) {
+                    ahead.add(place.at(0, moveX, SIDEWAYS[next] * reach), place.at(1, moveZ, SIDEWAYS[next] * reach));
+                }
+
+                ahead.prepare(1);
+            }
+
+            Found found = this.lookAt(place, world, place.at(0, moveX, SIDEWAYS[i] * reach), place.at(1, moveZ, SIDEWAYS[i] * reach));
 
             if (best == null || found.rating > best.rating) {
                 best = found;
@@ -299,8 +321,9 @@ final class Wishes {
         return new Found(rating, height, right);
     }
 
-    private double rate(Section section, SeedSearch.World world, int moveX, int moveZ) {
+    private double rate(Section section, SeedSearch.World world, Ahead ahead, int moveX, int moveZ) {
         Stroke.Shape shape = section.stroke.shape();
+        ahead.across(section, moveX, moveZ);
 
         return switch (section.stroke.kind()) {
             case BIOME -> this.across(section, moveX, moveZ, (x, z) -> shape.id().equals(world.biome(x, world.height(x, z), z)) ? 1.0 : 0.0);
@@ -419,6 +442,79 @@ final class Wishes {
     }
 
     private record Dot(Stroke stroke, Stroke.Point point, double[] side, double weight, int strokeNumber, int number) {
+        /** Where it is after moving it, across the line, too. The axis is 0 from west to east and 1 from north to south. */
+        private int at(int axis, int move, double sideways) {
+            return (int) ((axis == 0 ? this.point.x() : this.point.z()) + move + this.side[axis] * sideways);
+        }
+    }
+
+    /** Tells the world which places are probably needed next. The results are the same without it. */
+    private static final class Ahead {
+        private final SeedSearch.World world;
+        private final int[] places = new int[SeedSearch.World.PREPARED * 2];
+        private int count;
+
+        private Ahead(SeedSearch.World world) {
+            this.world = world;
+        }
+
+        private void add(int x, int z) {
+            if (this.count < SeedSearch.World.PREPARED) {
+                this.places[this.count] = x;
+                this.places[SeedSearch.World.PREPARED + this.count++] = z;
+            }
+        }
+
+        private void prepare(int group) {
+            if (this.count > 1) {
+                for (int i = this.count; i < SeedSearch.World.PREPARED; i++) {
+                    this.places[i] = this.places[0];
+                    this.places[SeedSearch.World.PREPARED + i] = this.places[SeedSearch.World.PREPARED];
+                }
+
+                this.world.prepare(group, this.places);
+            }
+
+            this.count = 0;
+        }
+
+        private void middles(List<Dot> dots, int from, int moveX, int moveZ) {
+            if (from % SeedSearch.World.PREPARED == 0) {
+                for (Dot dot : dots.subList(from, Math.min(dots.size(), from + SeedSearch.World.PREPARED))) {
+                    this.add((int) (dot.point.x() + moveX), (int) (dot.point.z() + moveZ));
+                }
+
+                this.prepare(0);
+            }
+        }
+
+        /** Every kind looks at other places. */
+        private void across(Section section, int moveX, int moveZ) {
+            double radius = section.radius;
+            double reach = Math.max(radius, RIVER_TOLERANCE);
+            double edge = section.stroke.shape().edge();
+            double[] offsets = switch (section.stroke.kind()) {
+                case MOUNTAINS -> new double[]{0.0, -radius * 0.5, -radius * 1.2, radius * 0.5, radius * 1.2};
+                case RIVER -> new double[]{0.0, -0.5 * reach, 0.5 * reach, -reach, reach, -(reach + edge), reach + edge};
+                case CANYON -> new double[]{0.0, -(radius + edge), radius + edge};
+                case HILLS, LAND, SEA, BIOME -> new double[]{0.0, -0.7 * radius, 0.7 * radius};
+                case STRUCTURE -> new double[0];
+            };
+
+            double x = section.point.x() + moveX;
+            double z = section.point.z() + moveZ;
+
+            if (section.stroke.kind() == StrokeKind.CANYON) {
+                x = (int) x;
+                z = (int) z;
+            }
+
+            for (double offset : offsets) {
+                this.add((int) (x + section.side[0] * offset), (int) (z + section.side[1] * offset));
+            }
+
+            this.prepare(2);
+        }
     }
 
     /** @param right whether it is within everything that the point allows */

@@ -3,6 +3,7 @@
 use crate::noise::{LANES, lerp};
 use crate::program::{Compiler, Id, Program, Spot, Step};
 use crate::world::World;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const STEP: i32 = 16;
@@ -325,7 +326,7 @@ impl Generator {
     /// The two ways to leave out octaves: at single places, or everywhere at once. Those are often the same.
     fn ways(&self) -> Vec<Influences> {
         let single = self.influences();
-        let whole = self.table_influences();
+        let whole = self.table_influences(&single);
         if single.len() == whole.len() { vec![single] } else { vec![single, whole] }
     }
 
@@ -339,9 +340,11 @@ impl Generator {
         let first = self.without(&ways[0], half(&ways[0])).0;
 
         // Only better than the first when the ground stays about right.
+        let real = self.heights_at(&self.glimpse, &self.places());
+
         for influences in &ways[1..] {
             for count in (1..=half(influences)).rev() {
-                let (program, error) = self.without(influences, count);
+                let (program, error) = self.without_of(&real, influences, count);
 
                 if error <= LARGEST_ERROR {
                     return if program.work_per_seed() < first.work_per_seed() { program } else { first };
@@ -359,15 +362,16 @@ impl Generator {
 
         // Estimates that are not exact anyway hardly get worse from a change of half as many blocks.
         for allowed in std::iter::once(error / 2).filter(|&more| more > TRIMMED_ERRORS[0]).chain(TRIMMED_ERRORS) {
+            let real = self.heights_at(&self.glimpse, &self.places());
             let less = ways.iter().map(|influences| {
                 let (mut low, mut high) = (0, influences.len());
 
                 while low < high {
                     let middle = (low + high).div_ceil(2);
-                    if self.without(influences, middle).1 <= allowed { low = middle } else { high = middle - 1 }
+                    if self.without_of(&real, influences, middle).1 <= allowed { low = middle } else { high = middle - 1 }
                 }
 
-                self.without(influences, low).0
+                self.without_of(&real, influences, low).0
             }).min_by_key(Program::work_per_seed);
             let Some(less) = less else { return };
             self.glimpse = less;
@@ -400,16 +404,16 @@ impl Generator {
             }
         }
 
-        self.influences_of(together.into_iter().map(|group| (self.glimpse.noises[group.0].len() as u32 / 2, group.4)).chain(self.fast_groups()))
+        self.influences_of(together.into_iter().map(|group| (self.glimpse.noises[group.0].len() as u32 / 2, group.4)).chain(self.fast_groups()), &Vec::new())
     }
 
     /// The same for every octave of a noise at all places that read it. Only without all of those, it does not have to be
     /// shuffled for every seed.
-    fn table_influences(&self) -> Influences {
+    fn table_influences(&self, known: &Influences) -> Influences {
         let needed = self.glimpse.needed(self.depth);
         self.influences_of((0..self.glimpse.noises.len()).map(|noise| {
             (self.glimpse.noises[noise].len() as u32 / 2, (0..self.glimpse.nodes.len()).filter(|&id| needed[id] && matches!(self.glimpse.nodes[id].step, Step::Noise { noise: other, .. } if other == noise)).collect())
-        }).chain(self.fast_groups()))
+        }).chain(self.fast_groups()), known)
     }
 
     /// Noises without tables do not have to lose the same octaves, because they are never read again nearby.
@@ -421,9 +425,11 @@ impl Generator {
         })
     }
 
-    fn influences_of(&self, groups: impl Iterator<Item = (u32, Vec<usize>)>) -> Influences {
+    /// Those that are already known do not have to be found again, which saves half of the work for many mods.
+    fn influences_of(&self, groups: impl Iterator<Item = (u32, Vec<usize>)>, known: &Influences) -> Influences {
         let places = self.places();
         let whole = self.heights_at(&self.glimpse, &places);
+        let known: HashMap<(&[usize], u32), f32> = known.iter().map(|(ids, octave, change)| ((ids.as_slice(), *octave), *change)).collect();
         let jobs: Vec<(Vec<usize>, u32)> = groups.flat_map(|(octaves, ids)| (0..octaves).map(move |octave| (ids.clone(), octave))).collect();
         let next = AtomicUsize::new(0);
         let work = || {
@@ -431,6 +437,11 @@ impl Generator {
             let mut found = Vec::new();
 
             while let Some((ids, octave)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if let Some(&change) = known.get(&(ids.as_slice(), *octave)) {
+                    found.push((ids.clone(), *octave, change));
+                    continue;
+                }
+
                 ids.iter().for_each(|&id| masks[id] = !(1 << octave));
                 let without = self.heights_at(&self.glimpse.trimmed(self.depth, &masks), &places);
                 let change = whole.iter().zip(&without).map(|(a, b)| (a - b).pow(2) as f32).sum::<f32>() / whole.len() as f32;
@@ -453,15 +464,19 @@ impl Generator {
 
     /// The program without so many of the octaves that matter the least, and how far that is off for most places.
     pub fn without(&self, influences: &[Influence], count: usize) -> (Program, i32) {
+        self.without_of(&self.heights_at(&self.glimpse, &self.places()), influences, count)
+    }
+
+    /// The same when the heights with all octaves are already known.
+    fn without_of(&self, whole: &[i32], influences: &[Influence], count: usize) -> (Program, i32) {
         let mut masks = vec![u32::MAX; self.glimpse.nodes.len()];
 
         for (ids, octave, _) in &influences[..count] {
             ids.iter().for_each(|&id| masks[id] &= !(1 << octave));
         }
 
-        let places = self.places();
         let program = self.glimpse.trimmed(self.depth, &masks);
-        let (whole, less) = (self.heights_at(&self.glimpse, &places), self.heights_at(&program, &places));
+        let less = self.heights_at(&program, &self.places());
         let mut errors: Vec<i32> = whole.iter().zip(&less).map(|(a, b)| (a - b).abs()).collect();
         errors.sort_unstable();
         (program, errors[errors.len() * 3 / 4])
@@ -537,6 +552,21 @@ impl Generator {
     /// The highest solid block of a column.
     pub fn height(&self, world: &mut World, x: i32, z: i32) -> i32 {
         world.go_to(&[x; LANES], self.sea_level, &[z; LANES]);
+        self.height_here(world)
+    }
+
+    /// Says which eight columns will probably be needed soon. That costs nothing, but makes them faster.
+    pub fn prepare(&self, world: &mut World, group: usize, x: &[i32; LANES], z: &[i32; LANES]) {
+        world.prepare_columns(group, x, self.sea_level, z);
+    }
+
+    /// The same as [`Self::height`], for one of the columns that were prepared for this seed.
+    pub fn prepared_height(&self, world: &mut World, group: usize, lane: usize) -> i32 {
+        world.choose(group, lane);
+        self.height_here(world)
+    }
+
+    fn height_here(&self, world: &mut World) -> i32 {
         let mut solid = |heights: &[i32; LANES]| {
             world.climb_to(heights);
             let above = world.is_positive(self.density);

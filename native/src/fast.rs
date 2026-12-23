@@ -131,6 +131,138 @@ fn slopes(seed: i32, corner: [Ints; 3], at: [Lanes; 3]) -> Lanes {
 /// is faster for eight places than deciding for each of them.
 #[inline(always)]
 fn simplex(seed: i32, place: &[Places; 3]) -> Lanes {
+    #[cfg(target_arch = "x86_64")]
+    if cfg!(target_feature = "avx2") {
+        return unsafe { simplex_avx2(seed, place) };
+    }
+
+    simplex_plain(seed, place)
+}
+
+/// The same as [`simplex_plain`], with the instructions written out. That is several times as fast.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+unsafe fn simplex_avx2(seed: i32, place: &[Places; 3]) -> Lanes {
+    use std::arch::x86_64::*;
+
+    unsafe {
+        let ints = |value: i32| _mm256_set1_epi32(value);
+        let number = |value: f32| _mm256_set1_ps(value);
+        let mut at = [_mm256_setzero_ps(); 3];
+        let mut low = [_mm256_setzero_si256(); 3];
+
+        for axis in 0..3 {
+            let (first, second) = (_mm256_loadu_pd(place[axis].as_ptr()), _mm256_loadu_pd(place[axis].as_ptr().add(4)));
+            let (floor_first, floor_second) = (_mm256_floor_pd(first), _mm256_floor_pd(second));
+            at[axis] = _mm256_set_m128(_mm256_cvtpd_ps(_mm256_sub_pd(second, floor_second)), _mm256_cvtpd_ps(_mm256_sub_pd(first, floor_first)));
+            let cell = _mm256_set_m128i(_mm256_cvttpd_epi32(floor_second), _mm256_cvttpd_epi32(floor_first));
+            low[axis] = _mm256_mullo_epi32(cell, ints(PRIMES[axis]));
+        }
+
+        let half = at.map(|at| _mm256_sub_ps(at, number(0.5)));
+        // All bits are set on the far side of the middle.
+        let far = at.map(|at| _mm256_cmp_ps::<_CMP_GE_OQ>(at, number(0.5)));
+        let near: [__m256; 3] = std::array::from_fn(|axis| _mm256_sub_ps(at[axis], _mm256_and_ps(far[axis], number(1.0))));
+        let side = far.map(|far| _mm256_blendv_ps(number(1.0), number(-1.0), far));
+        let reach = |at: &[__m256; 3]| {
+            let left = _mm256_sub_ps(number(0.75), _mm256_mul_ps(at[0], at[0]));
+            _mm256_sub_ps(_mm256_sub_ps(left, _mm256_mul_ps(at[1], at[1])), _mm256_mul_ps(at[2], at[2]))
+        };
+        let (a0, a1) = (reach(&near), reach(&half));
+        let flip: [__m256; 3] = std::array::from_fn(|axis| _mm256_mul_ps(_mm256_mul_ps(side[axis], number(2.0)), half[axis]));
+        let flip_second: [__m256; 3] = std::array::from_fn(|axis| _mm256_sub_ps(_mm256_mul_ps(_mm256_mul_ps(side[axis], number(-2.0)), half[axis]), number(1.0)));
+        // Everything about a corner that depends on one axis: where it is, and how far away. For both grids and both sides.
+        let corner = |axis: usize, is_second: bool, other: bool| {
+            let far = _mm256_castps_si256(far[axis]);
+            let prime = ints(PRIMES[axis]);
+            let step = match (is_second, other) {
+                (false, false) => _mm256_and_si256(far, prime),
+                (false, true) => _mm256_andnot_si256(far, prime),
+                (true, false) => prime,
+                (true, true) => _mm256_and_si256(far, ints(PRIMES[axis].wrapping_mul(2))),
+            };
+            let at = match (is_second, other) {
+                (false, false) => near[axis],
+                (false, true) => _mm256_sub_ps(near[axis], side[axis]),
+                (true, false) => half[axis],
+                (true, true) => _mm256_add_ps(side[axis], half[axis]),
+            };
+            (_mm256_add_epi32(low[axis], step), at)
+        };
+        let corners: [[[(__m256i, __m256); 2]; 2]; 3] = std::array::from_fn(|axis| [false, true].map(|is_second| [false, true].map(|other| corner(axis, is_second, other))));
+        let seeds = [ints(seed), ints(seed.wrapping_add(SECOND))];
+        // Three numbers for each of the 64 directions, as bits: which axis comes first and second, and which way they go.
+        let first_is_y = _mm256_setr_epi32(DIRECTIONS[0] as i32, DIRECTIONS[1] as i32, DIRECTIONS[2] as i32, DIRECTIONS[3] as i32, DIRECTIONS[4] as i32, DIRECTIONS[5] as i32, DIRECTIONS[6] as i32, DIRECTIONS[7] as i32);
+        let mut value = _mm256_setzero_ps();
+        let mut add = |a: __m256, counts: __m256, is_second: bool, other: [bool; 3]| {
+            let [(x, dx), (y, dy), (z, dz)] = std::array::from_fn(|axis| corners[axis][usize::from(is_second)][usize::from(other[axis])]);
+            let hash = _mm256_xor_si256(_mm256_xor_si256(seeds[usize::from(is_second)], x), _mm256_xor_si256(y, z));
+            let hash = _mm256_mullo_epi32(hash, ints(HASH));
+            let index = _mm256_srli_epi32::<2>(_mm256_xor_si256(hash, _mm256_srai_epi32::<15>(hash)));
+            // Eight directions share a number with four bits for each, and the lowest three bits say which of those.
+            let word = _mm256_permutevar8x32_epi32(first_is_y, _mm256_srli_epi32::<3>(_mm256_and_si256(index, ints(63))));
+            let bits = _mm256_srlv_epi32(word, _mm256_slli_epi32::<2>(_mm256_and_si256(index, ints(7))));
+            let bit = |place: __m256i| _mm256_castsi256_ps(place);
+            let first = _mm256_blendv_ps(dx, dy, bit(_mm256_slli_epi32::<31>(bits)));
+            let second = _mm256_blendv_ps(dz, dy, bit(_mm256_slli_epi32::<30>(bits)));
+            let sign = ints(i32::MIN);
+            let first = _mm256_xor_ps(first, bit(_mm256_and_si256(_mm256_slli_epi32::<29>(bits), sign)));
+            let second = _mm256_xor_ps(second, bit(_mm256_and_si256(_mm256_slli_epi32::<28>(bits), sign)));
+            let square = _mm256_mul_ps(a, a);
+            let part = _mm256_mul_ps(_mm256_mul_ps(square, square), _mm256_add_ps(first, second));
+            value = _mm256_add_ps(value, _mm256_and_ps(part, counts));
+        };
+        let all = _mm256_castsi256_ps(ints(-1));
+        let is_positive = |a: __m256| _mm256_cmp_ps::<_CMP_GT_OQ>(a, _mm256_setzero_ps());
+        add(a0, all, false, [false; 3]);
+        add(a1, all, true, [false; 3]);
+        let mut skip = [all; 3];
+
+        for axis in 0..3 {
+            let own: [bool; 3] = std::array::from_fn(|other| other == axis);
+            let (b, c) = OTHERS[axis];
+            let a = _mm256_add_ps(flip[axis], a0);
+            let is_near = is_positive(a);
+            add(a, is_near, false, own);
+            let a = _mm256_add_ps(_mm256_add_ps(flip[b], flip[c]), a0);
+            add(a, _mm256_andnot_ps(is_near, is_positive(a)), false, own.map(|own| !own));
+            let a = _mm256_add_ps(flip_second[axis], a1);
+            skip[axis] = _mm256_andnot_ps(is_near, is_positive(a));
+            add(a, skip[axis], true, own);
+        }
+
+        for axis in 0..3 {
+            let (b, c) = OTHERS[axis];
+            let a = _mm256_add_ps(_mm256_add_ps(flip_second[b], flip_second[c]), a1);
+            add(a, _mm256_andnot_ps(skip[axis], is_positive(a)), true, std::array::from_fn(|other| other != axis));
+        }
+
+        let mut result = [0.0; LANES];
+        _mm256_storeu_ps(result.as_mut_ptr(), _mm256_mul_ps(value, number(9.046_026)));
+        result
+    }
+}
+
+/// Four bits for each of the 64 directions: whether the first number is the one for y instead of x, whether the second one
+/// is that instead of z, and whether each of them counts backwards.
+#[cfg(target_arch = "x86_64")]
+const DIRECTIONS: [u32; 8] = {
+    let mut words = [0; 8];
+    let mut index = 0;
+
+    while index < 64 {
+        // The last row is x + y, z - y, y - x and -y - z.
+        let (first, second) = if index >= 60 { (index & 1 != 0, index & 1 == 0) } else { (index / 4 % 3 == 0, index / 4 % 3 == 2) };
+        let signs = if index == 62 { 1 } else { index as u32 & 3 };
+        words[index / 8] |= (first as u32 | (second as u32) << 1 | signs << 2) << (index % 8 * 4);
+        index += 1;
+    }
+
+    words
+};
+
+#[inline(always)]
+fn simplex_plain(seed: i32, place: &[Places; 3]) -> Lanes {
     let cell: [Places; 3] = place.map(|axis| axis.map(f64::floor));
     let at: [Lanes; 3] = std::array::from_fn(|axis| each(|lane| (place[axis][lane] - cell[axis][lane]) as f32));
     let low: [Ints; 3] = std::array::from_fn(|axis| cell[axis].map(|cell| (cell as i32).wrapping_mul(PRIMES[axis])));
@@ -435,6 +567,14 @@ mod tests {
         for &(kind, fractal, frequency, octaves, lacunarity, gain, seed, place, result) in EXAMPLES {
             let shape = FastShape { kind, fractal, frequency, salt: 0, octaves, lacunarity, gain };
             assert_eq!(shape.at(seed, &place.map(|axis| [axis; LANES]), u32::MAX), [f32::from_bits(result); LANES], "{shape:?}");
+        }
+    }
+
+    #[test]
+    fn is_the_same_with_and_without_special_instructions() {
+        for i in 0..20_000 {
+            let place = [1.37, 0.91, -2.13].map(|step| std::array::from_fn(|lane| step * f64::from(i * 8 + lane as i32) * 0.173 - 900.0));
+            assert_eq!(simplex(i, &place), simplex_plain(i, &place));
         }
     }
 }

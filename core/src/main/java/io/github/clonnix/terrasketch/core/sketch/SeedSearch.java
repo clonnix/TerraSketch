@@ -25,6 +25,10 @@ public final class SeedSearch implements AutoCloseable {
     private static final int SMALLEST_MOVE = 8;
     /** Scouts already move the sketch to about the right place, so this is how far it can still be off. */
     private static final int SETTLED = 16;
+    /** Moving the sketch by up to {@link #SETTLED} and then by less gains no more than this for 99 of 100 worlds. */
+    private static final double GAIN = 0.15;
+    /** The same for only moving it by up to half of that. */
+    private static final double LAST_GAIN = 0.08;
 
     private final Sketch sketch;
     private final Worlds worlds;
@@ -235,13 +239,13 @@ public final class SeedSearch implements AutoCloseable {
         int moveX = rough.moveX;
         int moveZ = rough.moveZ;
         // Moving it a little usually helps, so places that are nearly as good as the record get a chance.
-        double score = this.wishes.score(world, moveX, moveZ, record * 0.75, false, true);
-
-        if (score < record * 0.75) {
-            return;
-        }
+        double score = this.wishes.score(world, moveX, moveZ, neededFor(record, distance), false, true);
 
         for (int step = distance; step >= SMALLEST_MOVE && !this.stopped.get(); step /= 2) {
+            if (score < neededFor(record, step)) {
+                return;
+            }
+
             for (int direction = 0; direction < 4; direction++) {
                 int nextX = moveX + (direction == 0 ? step : direction == 1 ? -step : 0);
                 int nextZ = moveZ + (direction == 2 ? step : direction == 3 ? -step : 0);
@@ -251,16 +255,28 @@ public final class SeedSearch implements AutoCloseable {
                     score = next;
                     moveX = nextX;
                     moveZ = nextZ;
+                    // The opposite direction would only go back to where it was. Both of them follow each other.
+                    direction |= 1;
                 }
             }
+        }
+
+        if (score < record) {
+            return;
         }
 
         Match match = this.judge(world, rough.seed, moveX, moveZ, score, false);
 
         // Caves and making sure that structures are there take long, so only for worlds that would be the new best one.
-        if ((this.needsStructures || world != whole) && !this.stopped.get() && match.isBetterThan(this.best.get())) {
-            score = this.wishes.score(whole, moveX, moveZ, 0.0, this.needsStructures, true);
-            match = this.judge(whole, rough.seed, moveX, moveZ, score, this.needsStructures);
+        if (world != whole && !this.stopped.get() && match.isBetterThan(this.best.get())) {
+            score = this.wishes.score(whole, moveX, moveZ, 0.0, false, true);
+            match = this.judge(whole, rough.seed, moveX, moveZ, score, false);
+        }
+
+        // Structures take by far the longest, so they come last.
+        if (this.needsStructures && !this.stopped.get() && match.isBetterThan(this.best.get())) {
+            score = this.wishes.score(whole, moveX, moveZ, 0.0, true, true);
+            match = this.judge(whole, rough.seed, moveX, moveZ, score, true);
         }
 
         if (this.stopped.get() || !match.isBetterThan(this.best.get())) {
@@ -272,6 +288,11 @@ public final class SeedSearch implements AutoCloseable {
         if (winner.complete && winner.score >= this.cutoff - 1.0e-9) {
             this.stopped.set(true);
         }
+    }
+
+    /** The score that a world needs before the sketch is moved by a step and by everything below it. */
+    private static double neededFor(double record, int step) {
+        return step > SETTLED ? record * 0.75 : record - (step > SETTLED / 2 ? GAIN : LAST_GAIN);
     }
 
     private Match judge(World world, long seed, int moveX, int moveZ, double score, boolean confirmed) {
@@ -374,6 +395,18 @@ public final class SeedSearch implements AutoCloseable {
     public interface World {
         /** The highest solid block. */
         int height(int blockX, int blockZ);
+
+        /** How many places are prepared at once. */
+        int PREPARED = 8;
+
+        /**
+         * Says for which places the height will probably be asked next. Some worlds are faster when they know.
+         *
+         * @param group  0, 1 or 2. Preparing a group again forgets what it was before.
+         * @param places first {@link #PREPARED} numbers from west to east, then as many from north to south
+         */
+        default void prepare(int group, int[] places) {
+        }
 
         /**
          * The same world for everything that can be seen from above. Its heights are faster and miss a few entrances of

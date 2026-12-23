@@ -72,6 +72,8 @@ final class Native {
 
     static native int height(long world, int x, int z);
 
+    static native void prepare(long world, boolean surface, int group, int[] places);
+
     static native boolean hasSurface(long generator);
 
     static native int surface(long world, int x, int z);

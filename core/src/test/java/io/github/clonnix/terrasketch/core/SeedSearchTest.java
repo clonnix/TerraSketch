@@ -9,7 +9,10 @@ import io.github.clonnix.terrasketch.core.sketch.StrokeKind;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.LongAdder;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -113,6 +116,61 @@ class SeedSearchTest {
         @Override
         public double structureDistance(String id, int x, int z, double largest, boolean confirmed) {
             return largest;
+        }
+    }
+
+    @Test
+    void tellsWorldsWhatItWillAskFor() throws InterruptedException {
+        LongAdder asked = new LongAdder();
+        LongAdder expected = new LongAdder();
+        Sketch sketch = new Sketch(List.of(
+                new Stroke(StrokeKind.MOUNTAINS, StrokeKind.MOUNTAINS.standard(), List.of(new Stroke.Point(0, 0, 180, Strictness.CLOSE), new Stroke.Point(2400, 300, 180, Strictness.CLOSE))),
+                new Stroke(StrokeKind.RIVER, StrokeKind.RIVER.standard(), List.of(new Stroke.Point(0, 900, 56, Strictness.CLOSE), new Stroke.Point(2400, 900, 56, Strictness.CLOSE)))));
+
+        try (SeedSearch search = search(sketch, 1.0, seed -> new Listening(new FakeWorld(seed), asked, expected))) {
+            while (asked.sum() < 5000 && !search.isDone()) {
+                Thread.sleep(5);
+            }
+        }
+
+        assertTrue(expected.sum() > asked.sum() * 0.8, () -> expected + " of " + asked);
+    }
+
+    /** Counts for how many heights it was told before that they will be needed. */
+    private record Listening(SeedSearch.World world, LongAdder asked, LongAdder expected, Set<Long> places) implements SeedSearch.World {
+        private Listening(SeedSearch.World world, LongAdder asked, LongAdder expected) {
+            this(world, asked, expected, new HashSet<>());
+        }
+
+        @Override
+        public void prepare(int group, int[] places) {
+            assertEquals(PREPARED * 2, places.length);
+
+            for (int i = 0; i < PREPARED; i++) {
+                this.places.add((long) places[i] << 32 ^ places[PREPARED + i]);
+            }
+        }
+
+        @Override
+        public int height(int x, int z) {
+            this.asked.increment();
+            this.expected.add(this.places.contains((long) x << 32 ^ z) ? 1 : 0);
+            return this.world.height(x, z);
+        }
+
+        @Override
+        public int roughHeight(int x, int z) {
+            return this.world.roughHeight(x, z);
+        }
+
+        @Override
+        public String biome(int x, int y, int z) {
+            return this.world.biome(x, y, z);
+        }
+
+        @Override
+        public double structureDistance(String id, int x, int z, double largest, boolean confirmed) {
+            return this.world.structureDistance(id, x, z, largest, confirmed);
         }
     }
 
