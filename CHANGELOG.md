@@ -21,6 +21,7 @@
 - Lithosphere is searched by the native code and the graphics card, too, which is more than ten times faster
 - The islands of Tectonic 3.1 are searched by the native code and the graphics card, too
 - Caves are only calculated for worlds that would be the new best one, so twice as many worlds get compared exactly
+- The sieve also remembers where in a seed the drawing fitted best, and the graphics card only looks closer at those places. Drawings with many points find about a third more good seeds in the same time with most terrain mods
 - Exact comparisons are about two to nine times faster with every terrain mod: noise stops as soon as it is certain whether a block is solid, places are prepared eight at a time, and the drawing is only moved where that can still make the world the best one
 - Without a graphics card, up to twice as many seeds get checked
 - The search is ready sooner with large terrain mods
