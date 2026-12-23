@@ -12,23 +12,25 @@ layout(location = 3) uniform ivec2 size;
 layout(location = 4) uniform ivec2 origin;
 layout(location = 5) uniform int step_size;
 layout(location = 6) uniform uint most;
-layout(location = 7) uniform uint octaves;
 // Moves that are this much worse than the best one still get a look.
 layout(location = 8) uniform float margin;
-layout(std140, binding = 0) uniform Numbers { vec4 numbers[255]; };
+layout(std140, binding = 0) uniform Numbers { vec4 numbers[284]; };
 shared float heights[512];
 shared float parts[128];
 shared uint best;
 shared uint close[2];
 const float SEA = 63.0;
 uint start;
-// The tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
-uint four(int octave, int index) { return shuffled[start + uint(octave * 196 + index)]; }
+// Whole tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
+uint four(int octave, int index) { return shuffled[start + 2048u + uint(octave * 196 + index)]; }
 // Where each of them starts is needed every time, and is only a few numbers.
-shared vec4 offsets[10];
-void fetch_offsets(uint thread) {
-    for (uint i = thread; i < 10u; i += 128u) {
-        uint at = start + i * 196u + 192u;
+shared vec4 offsets[1];
+shared uint near_words[2048];
+uint window(int at) { return near_words[at]; }
+void fetch(uint thread) {
+    for (uint i = thread; i < 2048u; i += 128u) near_words[i] = shuffled[start + i];
+    for (uint i = thread; i < 1u; i += 128u) {
+        uint at = start + 2048u + i * 196u + 192u;
         offsets[i] = uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
     }
 }
@@ -44,11 +46,6 @@ float slope(int hash, float x, float y, float z) {
     float u = hash < 8 ? x : y;
     float v = hash < 4 ? y : hash == 12 || hash == 14 ? x : z;
     return ((hash & 1) == 0 ? u : -u) + ((hash & 2) == 0 ? v : -v);
-}
-float bend(float at, float from, float to, float a, float b, float slope_a, float slope_b) {
-    float width = to - from;
-    float t = (at - from) / width;
-    return mix(a, b, t) + t * (1.0 - t) * mix(slope_a * width - (b - a), (b - a) - slope_b * width, t);
 }
 // Noise at height 0. The first two of three lookups are prepared, and the last one always needs two neighbours.
 float flat_perlin(int octave, vec2 place) {
@@ -92,20 +89,55 @@ vec3 sloped_perlin(int octave, vec2 place) {
     vec2 slopes = mix(mix(corner.xz, east.xz, s.x), mix(south.xz, both.xz, s.x), s.y);
     return vec3(mix(near, far, s.y), slopes + change * vec2(mix(all.y - all.x, all.w - all.z, s.y), far - near));
 }
+
+// Which cell of the lattice this is, for layers that have one number for each of those.
+int lattice;
+struct Window { vec2 at; vec3 corner, east, south, both; };
+Window window_of(int code, vec2 place) {
+    int first = code >> 6, cells = code & 63;
+    place += uintBitsToFloat(uvec2(window(first), window(first + 1)));
+    vec2 cell = floor(place);
+    if (cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
+    ivec2 c = ivec2(cell);
+    int all = int(window(first + 4 + (cells == 0 ? lattice : c.y * cells + c.x)));
+    vec2 height = uintBitsToFloat(uvec2(window(first + 2), window(first + 3)));
+    vec3 under = vec3(1.0, height.x, 1.0) * (1.0 - height.y), over = vec3(1.0, height.x - 1.0, 1.0) * height.y;
+    return Window(place - cell, way(all) * under + way(all >> 4) * over, way(all >> 8) * under + way(all >> 12) * over,
+        way(all >> 16) * under + way(all >> 20) * over, way(all >> 24) * under + way(all >> 28) * over);
+}
+vec4 ends_of(Window w) {
+    return vec4(dot(w.corner.xz, w.at) + w.corner.y, dot(w.east.xz, w.at - vec2(1.0, 0.0)) + w.east.y,
+        dot(w.south.xz, w.at - vec2(0.0, 1.0)) + w.south.y, dot(w.both.xz, w.at - 1.0) + w.both.y);
+}
+float window_perlin(int code, vec2 place) {
+    Window w = window_of(code, place);
+    vec2 s = w.at * w.at * w.at * (w.at * (w.at * 6.0 - 15.0) + 10.0);
+    vec4 all = ends_of(w);
+    return mix(mix(all.x, all.y, s.x), mix(all.z, all.w, s.x), s.y);
+}
+vec3 sloped_window(int code, vec2 place) {
+    Window w = window_of(code, place);
+    vec2 s = w.at * w.at * w.at * (w.at * (w.at * 6.0 - 15.0) + 10.0);
+    vec2 change = 30.0 * w.at * w.at * (w.at * (w.at - 2.0) + 1.0);
+    vec4 all = ends_of(w);
+    float near = mix(all.x, all.y, s.x), far = mix(all.z, all.w, s.x);
+    vec2 slopes = mix(mix(w.corner.xz, w.east.xz, s.x), mix(w.south.xz, w.both.xz, s.x), s.y);
+    return vec3(mix(near, far, s.y), slopes + change * vec2(mix(all.y - all.x, all.w - all.z, s.y), far - near));
+}
 // The octaves of a noise: the frequency and the weight of each, and where its table is.
 float flat_noise(int first, int end, vec2 p) {
     float sum = 0.0;
     for (int i = first; i < end; i++) {
-        vec3 layer = numbers[i].xyz;
-        sum += layer.y * flat_perlin(int(layer.z), p * layer.x);
+        vec4 layer = numbers[i];
+        sum += layer.y * window_perlin(int(layer.w), p * layer.x);
     }
     return sum;
 }
 vec3 sloped_noise(int first, int end, vec2 p) {
     vec3 sum = vec3(0.0);
     for (int i = first; i < end; i++) {
-        vec3 layer = numbers[i].xyz;
-        sum += layer.y * vec3(1.0, layer.xx) * sloped_perlin(int(layer.z), p * layer.x);
+        vec4 layer = numbers[i];
+        sum += layer.y * vec3(1.0, layer.xx) * sloped_window(int(layer.w), p * layer.x);
     }
     return sum;
 }
@@ -116,296 +148,361 @@ float rarity(float value, bool wide) {
 
 float v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31, v32, v33, v34, v35, v36, v37, v38, v39, v40, v41, v42, v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v62, v63, v64, v65, v66, v67, v68, v69, v70, v71, v72, v73, v74, v75, v76, v77, v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88;
 float spline_0() {
-    float at = v0;
-    int i = -1;
-    while (i < 0 && numbers[0 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[0 + low], to = numbers[0 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v0, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[0 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_1() {
-    float at = v3;
-    int i = -1;
-    while (i < 0 && numbers[1 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[1 + low], to = numbers[1 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v3, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[2 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_2() {
-    float at = v0;
-    int i = -1;
-    while (i < 3 && numbers[2 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 3);
-    vec4 from = numbers[2 + low], to = numbers[2 + high];
-    if (low == 0 || high == 0) { float value = spline_0(); if (low == 0) from.z = value; if (high == 0) to.z = value; }
-    if (low == 1 || high == 1) { float value = spline_1(); if (low == 1) from.z = value; if (high == 1) to.z = value; }
-    if (low == 2 || high == 2) { float value = spline_1(); if (low == 2) from.z = value; if (high == 2) to.z = value; }
-    if (low == 3 || high == 3) { float value = spline_0(); if (low == 3) from.z = value; if (high == 3) to.z = value; }
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v0, from = -0.35;
+    int i = 0;
+    if (at >= -0.35) { i = 1; from = -0.35; }
+    if (at >= -0.2) { i = 2; from = -0.2; }
+    if (at >= 0.2) { i = 3; from = 0.2; }
+    if (at >= 0.35) { i = 4; from = 0.35; }
+    int low = max(i - 1, 0), high = min(i, 3);
+    vec2 ends = vec2(0.0);
+    if (low == 0 || high == 0) { float value = spline_0(); if (low == 0) ends.x = value; if (high == 0) ends.y = value; }
+    if (low == 1 || high == 1) { float value = spline_1(); if (low == 1) ends.x = value; if (high == 1) ends.y = value; }
+    if (low == 2 || high == 2) { float value = spline_1(); if (low == 2) ends.x = value; if (high == 2) ends.y = value; }
+    if (low == 3 || high == 3) { float value = spline_0(); if (low == 3) ends.x = value; if (high == 3) ends.y = value; }
+    vec4 parts = numbers[4 + i];
+    float far = at - from, t = far * parts.x;
+    return mix(ends.x, ends.y, t * t * (3.0 - 2.0 * t)) + t * (1.0 - t) * ((1.0 - t) * parts.y - t * parts.z) + far * parts.w;
 }
 float spline_3() {
-    float at = v18;
-    int i = -1;
-    while (i < 16 && numbers[6 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 16);
-    vec4 from = numbers[6 + low], to = numbers[6 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v18, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    if (at >= 0.05) { i = 2; from = 0.05; }
+    if (at >= 0.1) { i = 3; from = 0.1; }
+    if (at >= 0.2) { i = 4; from = 0.2; }
+    if (at >= 0.3) { i = 5; from = 0.3; }
+    if (at >= 0.4) { i = 6; from = 0.4; }
+    if (at >= 0.5) { i = 7; from = 0.5; }
+    if (at >= 0.6) { i = 8; from = 0.6; }
+    if (at >= 0.7) { i = 9; from = 0.7; }
+    if (at >= 0.8) { i = 10; from = 0.8; }
+    if (at >= 0.9) { i = 11; from = 0.9; }
+    if (at >= 1.0) { i = 12; from = 1.0; }
+    if (at >= 1.1) { i = 13; from = 1.1; }
+    if (at >= 1.2) { i = 14; from = 1.2; }
+    if (at >= 1.3) { i = 15; from = 1.3; }
+    if (at >= 1.4) { i = 16; from = 1.4; }
+    if (at >= 1.5) { i = 17; from = 1.5; }
+    vec4 parts = numbers[9 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_4() {
-    float at = v22;
-    int i = -1;
-    while (i < 0 && numbers[23 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[23 + low], to = numbers[23 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v22, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[27 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_5() {
-    float at = v22;
-    int i = -1;
-    while (i < 0 && numbers[24 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[24 + low], to = numbers[24 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v22, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[29 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_6() {
-    float at = v8;
-    int i = -1;
-    while (i < 1 && numbers[25 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 1);
-    vec4 from = numbers[25 + low], to = numbers[25 + high];
-    if (low == 0 || high == 0) { float value = spline_4(); if (low == 0) from.z = value; if (high == 0) to.z = value; }
-    if (low == 1 || high == 1) { float value = spline_5(); if (low == 1) from.z = value; if (high == 1) to.z = value; }
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v8, from = -0.3;
+    int i = 0;
+    if (at >= -0.3) { i = 1; from = -0.3; }
+    if (at >= 0.3) { i = 2; from = 0.3; }
+    int low = max(i - 1, 0), high = min(i, 1);
+    vec2 ends = vec2(0.0);
+    if (low == 0 || high == 0) { float value = spline_4(); if (low == 0) ends.x = value; if (high == 0) ends.y = value; }
+    if (low == 1 || high == 1) { float value = spline_5(); if (low == 1) ends.x = value; if (high == 1) ends.y = value; }
+    vec4 parts = numbers[31 + i];
+    float far = at - from, t = far * parts.x;
+    return mix(ends.x, ends.y, t * t * (3.0 - 2.0 * t)) + t * (1.0 - t) * ((1.0 - t) * parts.y - t * parts.z) + far * parts.w;
 }
 float spline_7() {
-    float at = v37;
-    int i = -1;
-    while (i < 16 && numbers[27 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 16);
-    vec4 from = numbers[27 + low], to = numbers[27 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v37, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    if (at >= 0.05) { i = 2; from = 0.05; }
+    if (at >= 0.1) { i = 3; from = 0.1; }
+    if (at >= 0.2) { i = 4; from = 0.2; }
+    if (at >= 0.3) { i = 5; from = 0.3; }
+    if (at >= 0.4) { i = 6; from = 0.4; }
+    if (at >= 0.5) { i = 7; from = 0.5; }
+    if (at >= 0.6) { i = 8; from = 0.6; }
+    if (at >= 0.7) { i = 9; from = 0.7; }
+    if (at >= 0.8) { i = 10; from = 0.8; }
+    if (at >= 0.9) { i = 11; from = 0.9; }
+    if (at >= 1.0) { i = 12; from = 1.0; }
+    if (at >= 1.1) { i = 13; from = 1.1; }
+    if (at >= 1.2) { i = 14; from = 1.2; }
+    if (at >= 1.3) { i = 15; from = 1.3; }
+    if (at >= 1.4) { i = 16; from = 1.4; }
+    if (at >= 1.5) { i = 17; from = 1.5; }
+    vec4 parts = numbers[34 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_8() {
-    float at = v41;
-    int i = -1;
-    while (i < 0 && numbers[44 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[44 + low], to = numbers[44 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v41, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[52 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_9() {
-    float at = v41;
-    int i = -1;
-    while (i < 0 && numbers[45 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[45 + low], to = numbers[45 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v41, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[54 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_10() {
-    float at = v28;
-    int i = -1;
-    while (i < 1 && numbers[46 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 1);
-    vec4 from = numbers[46 + low], to = numbers[46 + high];
-    if (low == 0 || high == 0) { float value = spline_8(); if (low == 0) from.z = value; if (high == 0) to.z = value; }
-    if (low == 1 || high == 1) { float value = spline_9(); if (low == 1) from.z = value; if (high == 1) to.z = value; }
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v28, from = -0.3;
+    int i = 0;
+    if (at >= -0.3) { i = 1; from = -0.3; }
+    if (at >= 0.3) { i = 2; from = 0.3; }
+    int low = max(i - 1, 0), high = min(i, 1);
+    vec2 ends = vec2(0.0);
+    if (low == 0 || high == 0) { float value = spline_8(); if (low == 0) ends.x = value; if (high == 0) ends.y = value; }
+    if (low == 1 || high == 1) { float value = spline_9(); if (low == 1) ends.x = value; if (high == 1) ends.y = value; }
+    vec4 parts = numbers[56 + i];
+    float far = at - from, t = far * parts.x;
+    return mix(ends.x, ends.y, t * t * (3.0 - 2.0 * t)) + t * (1.0 - t) * ((1.0 - t) * parts.y - t * parts.z) + far * parts.w;
 }
 float spline_11() {
-    float at = v56;
-    int i = -1;
-    while (i < 19 && numbers[48 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 19);
-    vec4 from = numbers[48 + low], to = numbers[48 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v56, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    if (at >= 0.1) { i = 2; from = 0.1; }
+    if (at >= 0.2) { i = 3; from = 0.2; }
+    if (at >= 0.3) { i = 4; from = 0.3; }
+    if (at >= 0.4) { i = 5; from = 0.4; }
+    if (at >= 0.5) { i = 6; from = 0.5; }
+    if (at >= 0.6) { i = 7; from = 0.6; }
+    if (at >= 0.7) { i = 8; from = 0.7; }
+    if (at >= 0.8) { i = 9; from = 0.8; }
+    if (at >= 0.9) { i = 10; from = 0.9; }
+    if (at >= 1.0) { i = 11; from = 1.0; }
+    if (at >= 2.0) { i = 12; from = 2.0; }
+    if (at >= 3.0) { i = 13; from = 3.0; }
+    if (at >= 4.0) { i = 14; from = 4.0; }
+    if (at >= 5.0) { i = 15; from = 5.0; }
+    if (at >= 6.0) { i = 16; from = 6.0; }
+    if (at >= 7.0) { i = 17; from = 7.0; }
+    if (at >= 8.0) { i = 18; from = 8.0; }
+    if (at >= 9.0) { i = 19; from = 9.0; }
+    if (at >= 10.0) { i = 20; from = 10.0; }
+    vec4 parts = numbers[59 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_12() {
-    float at = v58;
-    int i = -1;
-    while (i < 16 && numbers[68 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 16);
-    vec4 from = numbers[68 + low], to = numbers[68 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v58, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    if (at >= 0.05) { i = 2; from = 0.05; }
+    if (at >= 0.1) { i = 3; from = 0.1; }
+    if (at >= 0.2) { i = 4; from = 0.2; }
+    if (at >= 0.3) { i = 5; from = 0.3; }
+    if (at >= 0.4) { i = 6; from = 0.4; }
+    if (at >= 0.5) { i = 7; from = 0.5; }
+    if (at >= 0.6) { i = 8; from = 0.6; }
+    if (at >= 0.7) { i = 9; from = 0.7; }
+    if (at >= 0.8) { i = 10; from = 0.8; }
+    if (at >= 0.9) { i = 11; from = 0.9; }
+    if (at >= 1.0) { i = 12; from = 1.0; }
+    if (at >= 1.1) { i = 13; from = 1.1; }
+    if (at >= 1.2) { i = 14; from = 1.2; }
+    if (at >= 1.3) { i = 15; from = 1.3; }
+    if (at >= 1.4) { i = 16; from = 1.4; }
+    if (at >= 1.5) { i = 17; from = 1.5; }
+    vec4 parts = numbers[80 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_13() {
-    float at = v47;
-    int i = -1;
-    while (i < 0 && numbers[85 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[85 + low], to = numbers[85 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v47, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[98 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_14() {
-    float at = v61;
-    int i = -1;
-    while (i < 0 && numbers[86 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[86 + low], to = numbers[86 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v61, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[100 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_15() {
-    float at = v47;
-    int i = -1;
-    while (i < 1 && numbers[87 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 1);
-    vec4 from = numbers[87 + low], to = numbers[87 + high];
-    if (low == 0 || high == 0) { float value = spline_13(); if (low == 0) from.z = value; if (high == 0) to.z = value; }
-    if (low == 1 || high == 1) { float value = spline_14(); if (low == 1) from.z = value; if (high == 1) to.z = value; }
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v47, from = -0.2;
+    int i = 0;
+    if (at >= -0.2) { i = 1; from = -0.2; }
+    if (at >= 0.2) { i = 2; from = 0.2; }
+    int low = max(i - 1, 0), high = min(i, 1);
+    vec2 ends = vec2(0.0);
+    if (low == 0 || high == 0) { float value = spline_13(); if (low == 0) ends.x = value; if (high == 0) ends.y = value; }
+    if (low == 1 || high == 1) { float value = spline_14(); if (low == 1) ends.x = value; if (high == 1) ends.y = value; }
+    vec4 parts = numbers[102 + i];
+    float far = at - from, t = far * parts.x;
+    return mix(ends.x, ends.y, t * t * (3.0 - 2.0 * t)) + t * (1.0 - t) * ((1.0 - t) * parts.y - t * parts.z) + far * parts.w;
 }
 float spline_16() {
-    float at = v64;
-    int i = -1;
-    while (i < 0 && numbers[89 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[89 + low], to = numbers[89 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v64, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[105 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_17() {
-    float at = v64;
-    int i = -1;
-    while (i < 0 && numbers[90 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[90 + low], to = numbers[90 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v64, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[107 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_18() {
-    float at = v47;
-    int i = -1;
-    while (i < 1 && numbers[91 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 1);
-    vec4 from = numbers[91 + low], to = numbers[91 + high];
-    if (low == 0 || high == 0) { float value = spline_16(); if (low == 0) from.z = value; if (high == 0) to.z = value; }
-    if (low == 1 || high == 1) { float value = spline_17(); if (low == 1) from.z = value; if (high == 1) to.z = value; }
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v47, from = -0.3;
+    int i = 0;
+    if (at >= -0.3) { i = 1; from = -0.3; }
+    if (at >= 0.3) { i = 2; from = 0.3; }
+    int low = max(i - 1, 0), high = min(i, 1);
+    vec2 ends = vec2(0.0);
+    if (low == 0 || high == 0) { float value = spline_16(); if (low == 0) ends.x = value; if (high == 0) ends.y = value; }
+    if (low == 1 || high == 1) { float value = spline_17(); if (low == 1) ends.x = value; if (high == 1) ends.y = value; }
+    vec4 parts = numbers[109 + i];
+    float far = at - from, t = far * parts.x;
+    return mix(ends.x, ends.y, t * t * (3.0 - 2.0 * t)) + t * (1.0 - t) * ((1.0 - t) * parts.y - t * parts.z) + far * parts.w;
 }
 float spline_19() {
-    float at = v72;
-    int i = -1;
-    while (i < 0 && numbers[93 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[93 + low], to = numbers[93 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v72, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[112 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_20() {
-    float at = v72;
-    int i = -1;
-    while (i < 0 && numbers[94 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[94 + low], to = numbers[94 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v72, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[114 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_21() {
-    float at = v71;
-    int i = -1;
-    while (i < 1 && numbers[95 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 1);
-    vec4 from = numbers[95 + low], to = numbers[95 + high];
-    if (low == 0 || high == 0) { float value = spline_19(); if (low == 0) from.z = value; if (high == 0) to.z = value; }
-    if (low == 1 || high == 1) { float value = spline_20(); if (low == 1) from.z = value; if (high == 1) to.z = value; }
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v71, from = -0.3;
+    int i = 0;
+    if (at >= -0.3) { i = 1; from = -0.3; }
+    if (at >= 0.3) { i = 2; from = 0.3; }
+    int low = max(i - 1, 0), high = min(i, 1);
+    vec2 ends = vec2(0.0);
+    if (low == 0 || high == 0) { float value = spline_19(); if (low == 0) ends.x = value; if (high == 0) ends.y = value; }
+    if (low == 1 || high == 1) { float value = spline_20(); if (low == 1) ends.x = value; if (high == 1) ends.y = value; }
+    vec4 parts = numbers[116 + i];
+    float far = at - from, t = far * parts.x;
+    return mix(ends.x, ends.y, t * t * (3.0 - 2.0 * t)) + t * (1.0 - t) * ((1.0 - t) * parts.y - t * parts.z) + far * parts.w;
 }
 float spline_22() {
-    float at = v25;
-    int i = -1;
-    while (i < 0 && numbers[97 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[97 + low], to = numbers[97 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v25, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[119 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_23() {
-    float at = v44;
-    int i = -1;
-    while (i < 0 && numbers[98 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[98 + low], to = numbers[98 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v44, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[121 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_24() {
-    float at = v67;
-    int i = -1;
-    while (i < 0 && numbers[99 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[99 + low], to = numbers[99 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v67, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[123 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_25() {
-    float at = v75;
-    int i = -1;
-    while (i < 0 && numbers[100 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[100 + low], to = numbers[100 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v75, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[125 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_26() {
-    float at = v80;
-    int i = -1;
-    while (i < 0 && numbers[101 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[101 + low], to = numbers[101 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v80, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[127 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_27() {
-    float at = v87;
-    int i = -1;
-    while (i < 0 && numbers[102 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 0);
-    vec4 from = numbers[102 + low], to = numbers[102 + high];
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v87, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    vec4 parts = numbers[129 + i];
+    float t = at - from;
+    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
 float spline_28() {
-    float at = v5;
-    int i = -1;
-    while (i < 5 && numbers[103 + i + 1].x <= at) i++;
-    int low = max(i, 0), high = min(i + 1, 5);
-    vec4 from = numbers[103 + low], to = numbers[103 + high];
-    if (low == 0 || high == 0) { float value = spline_22(); if (low == 0) from.z = value; if (high == 0) to.z = value; }
-    if (low == 1 || high == 1) { float value = spline_23(); if (low == 1) from.z = value; if (high == 1) to.z = value; }
-    if (low == 2 || high == 2) { float value = spline_24(); if (low == 2) from.z = value; if (high == 2) to.z = value; }
-    if (low == 3 || high == 3) { float value = spline_25(); if (low == 3) from.z = value; if (high == 3) to.z = value; }
-    if (low == 4 || high == 4) { float value = spline_26(); if (low == 4) from.z = value; if (high == 4) to.z = value; }
-    if (low == 5 || high == 5) { float value = spline_27(); if (low == 5) from.z = value; if (high == 5) to.z = value; }
-    if (low == high || i < 0) return from.z + from.y * (at - from.x);
-    return bend(at, from.x, to.x, from.z, to.z, from.y, to.y);
+    float at = v5, from = 0.0;
+    int i = 0;
+    if (at >= 0.0) { i = 1; from = 0.0; }
+    if (at >= 0.075) { i = 2; from = 0.075; }
+    if (at >= 0.15) { i = 3; from = 0.15; }
+    if (at >= 0.225) { i = 4; from = 0.225; }
+    if (at >= 0.3) { i = 5; from = 0.3; }
+    if (at >= 0.4) { i = 6; from = 0.4; }
+    int low = max(i - 1, 0), high = min(i, 5);
+    vec2 ends = vec2(0.0);
+    if (low == 0 || high == 0) { float value = spline_22(); if (low == 0) ends.x = value; if (high == 0) ends.y = value; }
+    if (low == 1 || high == 1) { float value = spline_23(); if (low == 1) ends.x = value; if (high == 1) ends.y = value; }
+    if (low == 2 || high == 2) { float value = spline_24(); if (low == 2) ends.x = value; if (high == 2) ends.y = value; }
+    if (low == 3 || high == 3) { float value = spline_25(); if (low == 3) ends.x = value; if (high == 3) ends.y = value; }
+    if (low == 4 || high == 4) { float value = spline_26(); if (low == 4) ends.x = value; if (high == 4) ends.y = value; }
+    if (low == 5 || high == 5) { float value = spline_27(); if (low == 5) ends.x = value; if (high == 5) ends.y = value; }
+    vec4 parts = numbers[131 + i];
+    float far = at - from, t = far * parts.x;
+    return mix(ends.x, ends.y, t * t * (3.0 - 2.0 * t)) + t * (1.0 - t) * ((1.0 - t) * parts.y - t * parts.z) + far * parts.w;
 }
 float depth(ivec2 place) {
     vec3 here = vec3(place.x, 63, place.y), column = vec3(place.x & ~3, 0, place.y & ~3);
     float sums[15];
     for (int n = 0; n < 15; n++) {
-        vec4 what = numbers[143 + n];
+        vec4 what = numbers[172 + n];
         sums[n] = flat_noise(int(what.x), int(what.y), (n < 15 ? column : here).xz + what.zw);
     }
     vec3 slopes[3];
     for (int n = 0; n < 3; n++) {
-        vec4 what = numbers[158 + n];
+        vec4 what = numbers[187 + n];
         slopes[n] = sloped_noise(int(what.x), int(what.y), (n < 3 ? column : here).xz + what.zw);
     }
     v0 = sums[0];
@@ -505,11 +602,11 @@ int estimate(ivec2 place) {
     int low = 0, high = 94;
     while (low < high) {
         int middle = (low + high) / 2;
-        if (numbers[161 + middle].x <= at) low = middle + 1; else high = middle;
+        if (numbers[190 + middle].x <= at) low = middle + 1; else high = middle;
     }
-    vec2 from = numbers[161 + max(low - 1, 0)].xy;
+    vec2 from = numbers[190 + max(low - 1, 0)].xy;
     if (low == 0 || low == 94) return int(from.y);
-    vec2 to = numbers[161 + low].xy;
+    vec2 to = numbers[190 + low].xy;
     return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
 }
 
@@ -523,11 +620,14 @@ void main() {
     uint thread = gl_LocalInvocationID.x;
     uint seed = gl_WorkGroupID.x;
     if (seed >= count) return;
-    start = seed * 10u * 196u;
+    start = seed * 2048u;
     
-    fetch_offsets(thread);
+    fetch(thread);
     barrier();
-    for (int i = int(thread); i < size.x * size.y; i += 128) heights[i] = float(estimate(origin + ivec2(i % size.x, i / size.x) * step_size));
+    for (int i = int(thread); i < size.x * size.y; i += 128) {
+        lattice = i;
+        heights[i] = float(estimate(origin + ivec2(i % size.x, i / size.x) * step_size));
+    }
     if (thread == 0u) { best = 0u; close[0] = 0u; close[1] = 0u; }
     barrier();
     // Half of the threads take the even probes, and the others take the odd ones.
@@ -560,7 +660,7 @@ void main() {
         chosen[slot * 3u] = seed | best << 16;
         chosen[slot * 3u + 1u] = close[0];
         chosen[slot * 3u + 2u] = close[1];
-        atomicMax(shuffles[0], ((slot + 1u) * octaves + 64u - 1u) / 64u);
+        atomicMax(shuffles[0], (slot + 64u) / 64u);
         atomicMax(looks[0], slot + 1u);
     }
 }
