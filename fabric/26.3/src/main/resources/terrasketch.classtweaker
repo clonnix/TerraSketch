@@ -1,0 +1,17 @@
+classTweaker	v1	official
+
+# Needed to choose data packs without leaving the map, and to load the ones that were chosen.
+accessible	method	net/minecraft/client/gui/screens/worldselection/CreateWorldScreen	openDataPackSelectionScreen	(Lnet/minecraft/world/level/WorldDataConfiguration;)V
+accessible	method	net/minecraft/client/gui/screens/worldselection/CreateWorldScreen	getDataPackSelectionSettings	(Lnet/minecraft/world/level/WorldDataConfiguration;)Lcom/mojang/datafixers/util/Pair;
+
+# Needed to find the biomes that other mods add to a seed.
+accessible	class	net/minecraft/world/level/biome/Climate$RTree
+accessible	class	net/minecraft/world/level/biome/Climate$RTree$Node
+accessible	class	net/minecraft/world/level/biome/Climate$DistanceMetric
+accessible	method	net/minecraft/world/level/biome/Climate$RTree	search	(Lnet/minecraft/world/level/biome/Climate$TargetPoint;Lnet/minecraft/world/level/biome/Climate$DistanceMetric;)Ljava/lang/Object;
+accessible	method	net/minecraft/world/level/biome/Climate$RTree$Node	distance	([J)J
+accessible	method	net/minecraft/world/level/biome/MultiNoiseBiomeSource	parameters	()Lnet/minecraft/world/level/biome/Climate$ParameterList;
+
+# Needed to use formulas for another seed than the one of the running world.
+accessible	field	net/minecraft/world/level/levelgen/RandomState	densityFunctionCompiler	Lnet/minecraft/world/level/levelgen/densityfunction/DensityFunctionCompiler;
+accessible	field	net/minecraft/world/level/levelgen/densityfunction/DensityFunctionCompiler	samplers	Ljava/util/Map;

@@ -172,8 +172,8 @@ final class StructurePlaces {
                 total -= entry.weight();
                 Structure structure = entry.structure().value();
 
-                if (structure.findValidGenerationPoint(new Structure.GenerationContext(places.registries, this.generator, this.biomes, this.state,
-                        places.templates, this.seed, chunk, places.bounds, structure.biomes()::contains)).isPresent()) {
+                if (structure.findValidGenerationPoint(Formulas.context(places.registries, this.generator, this.biomes, this.state,
+                        places.templates, this.seed, chunk, places.bounds, structure)).isPresent()) {
                     return id(entry.structure());
                 }
             }

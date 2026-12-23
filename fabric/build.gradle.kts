@@ -16,6 +16,7 @@ val reused = listOf(
     "worldgen/PointFormula",
     "worldgen/SearchWorlds",
     "worldgen/SeededBiomes",
+    "worldgen/StructurePlaces",
 )
 
 /** The same for the version before Mojang rewrote world generation. */
@@ -28,9 +29,9 @@ val reusedUntil262 = listOf(
     "worldgen/NoiseWiring",
     "worldgen/OriginalFormulas",
     "worldgen/PointReading",
+    "worldgen/SeedBiomeSource",
     "worldgen/SeededCells",
     "worldgen/SeededInjectors",
-    "worldgen/StructurePlaces",
 )
 
 /** What Mojang renamed between 1.21.1 and 26.2. */
@@ -72,6 +73,13 @@ val renamesFor262 = movedIn263 + listOf(
     "datapackWorldRegistries()" to "datapackWorldgen()",
 )
 
+/** The same for what changed in 26.4. */
+val renamesFor264 = listOf(
+    "world.level.biome.BiomeResolver;" to "world.level.biome.NoiseBiomeResolver;",
+    "BiomeResolver createResolver(" to "NoiseBiomeResolver createResolver(",
+    "new NotificationManager())" to "new NotificationManager(), DEFAULT_MIN_REKEY_TIME_MS)",
+)
+
 fun rename(line: String, names: List<Pair<String, String>>): String = names.fold(line) { text, (from, to) -> text.replace(from, to) }
 
 subprojects {
@@ -80,6 +88,7 @@ subprojects {
 
     val minecraft = name
     val isOld = minecraft == "26.2"
+    val isNewest = minecraft == "26.4"
     version = BuildConfig.createVersionString(project, minecraft)
 
     extensions.configure<BasePluginExtension> {
@@ -110,7 +119,7 @@ subprojects {
 
     val sources = tasks.register<Sync>("renameSources") {
         into(layout.buildDirectory.dir("renamed"))
-        inputs.property("names", (renames + renamesFor262).toString())
+        inputs.property("names", (renames + renamesFor262 + renamesFor264).toString())
 
         val files = if (isOld) reused + reusedUntil262 else reused
         val names = renames
@@ -120,15 +129,15 @@ subprojects {
             filter { line -> rename(line, names).replace(place, "$1$2.$3()") }
         }
 
-        val moved = if (isOld) renamesFor262 else listOf()
-        from(rootProject.file("fabric/shared/src/main/java")) {
+        val moved = if (isOld) renamesFor262 else if (isNewest) renamesFor264 else listOf()
+        from(listOfNotNull("shared", if (isNewest) null else "until-26.3", if (isOld) null else "since-26.3").map { rootProject.file("fabric/$it/src/main/java") }) {
             filter { line -> rename(line, moved) }
         }
     }
 
     val smokeTestSources = tasks.register<Sync>("renameSmokeTestSources") {
         into(layout.buildDirectory.dir("renamedSmokeTest"))
-        inputs.property("names", renamesFor262.toString())
+        inputs.property("names", (renamesFor262 + renamesFor264).toString())
 
         val names = renames
         val place = chunkPlace
@@ -137,7 +146,7 @@ subprojects {
             filter { line -> rename(line, names).replace(place, "$1$2.$3()") }
         }
 
-        val moved = if (isOld) renamesFor262 else listOf()
+        val moved = if (isOld) renamesFor262 else if (isNewest) renamesFor264 else listOf()
         from(rootProject.file("fabric/shared/src/smokeTest/java")) {
             filter { line -> rename(line, moved) }
         }
@@ -148,11 +157,6 @@ subprojects {
     main.java.srcDir(sources)
     main.resources.srcDir("../shared/src/main/resources")
     main.resources.srcDir(rootProject.file("common/src/main/resources"))
-
-    if (!isOld) {
-        main.java.srcDir("../since-26.3/src/main/java")
-        main.resources.srcDir("../since-26.3/src/main/resources")
-    }
 
     // A second mod that plays through the first one. Never released.
     val smokeTest = sets.create("smokeTest") {

@@ -10,6 +10,7 @@ import net.minecraft.core.HolderGetter;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
@@ -20,6 +21,8 @@ import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.NoiseRouter;
 import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 
 import java.util.List;
@@ -121,6 +124,12 @@ final class Formulas {
 
     static Holder<Biome> biome(BiomeSource source, int x, int y, int z, Climate.Sampler climate) {
         return source.getNoiseBiome(x >> 2, y >> 2, z >> 2, climate);
+    }
+
+    /** What a structure wants to know before it says whether it starts in a chunk. */
+    static Structure.GenerationContext context(RegistryAccess registries, ChunkGenerator generator, BiomeSource biomes, RandomState state,
+                                               StructureTemplateManager templates, long seed, ChunkPos chunk, LevelHeightAccessor bounds, Structure structure) {
+        return new Structure.GenerationContext(registries, generator, biomes, state, templates, seed, chunk, bounds, structure.biomes()::contains);
     }
 
     /** Written down for the native search. */

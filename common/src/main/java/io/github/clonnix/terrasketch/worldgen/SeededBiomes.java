@@ -1,6 +1,5 @@
 package io.github.clonnix.terrasketch.worldgen;
 
-import com.mojang.serialization.MapCodec;
 import net.minecraft.core.Holder;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.world.level.biome.Biome;
@@ -97,7 +96,7 @@ interface SeededBiomes {
     }
 
     /** Can be handed to the game wherever it wants to know the biomes of a world. */
-    final class Source extends BiomeSource {
+    final class Source extends SeedBiomeSource {
         private final Regions regions;
         private final Object area;
 
@@ -114,11 +113,6 @@ interface SeededBiomes {
         @Override
         protected Stream<Holder<Biome>> collectPossibleBiomes() {
             return this.regions.source.possibleBiomes().stream();
-        }
-
-        @Override
-        protected MapCodec<? extends BiomeSource> codec() {
-            throw new UnsupportedOperationException("Only exists while seeds are searched");
         }
     }
 }

@@ -264,7 +264,7 @@ public final class GeneratorTerrain implements Terrain {
                 throw new CancellationException();
             }
 
-            return terrain.generator.getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, terrain.bounds, terrain.random) - 1;
+            return terrain.generator.getFirstOccupiedHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, terrain.bounds, terrain.random);
         }
 
         @Override

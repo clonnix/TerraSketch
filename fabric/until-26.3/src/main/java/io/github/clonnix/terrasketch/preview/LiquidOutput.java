@@ -86,6 +86,11 @@ final class LiquidOutput implements FluidRenderer.Output, VertexConsumer {
         return this;
     }
 
+    /** Only exists since 26.3. */
+    public VertexConsumer setUv3(float u, float v) {
+        return this;
+    }
+
     @Override
     public VertexConsumer setNormal(float x, float y, float z) {
         return this;
