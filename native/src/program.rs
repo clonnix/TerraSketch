@@ -439,6 +439,37 @@ impl<'a> Compiler<'a> {
         self.part(object, names.iter().find(|&&name| object.contains_key(name)).unwrap_or(&names[0]), spot)
     }
 
+    /// Gradients to the side, and ones that start again. Zero is where they start, and one where they end.
+    fn gradient(&mut self, object: &Map<String, Value>, spot: Spot) -> Result<Id> {
+        let axis = object.get("axis").and_then(Value::as_str).and_then(|axis| "xyz".find(axis)).ok_or("unknown axis")?;
+        let (start, end) = (number(object, "from_coordinate")?, number(object, "to_coordinate")?);
+        let (from, to) = (number(object, "from_value")? as f32, number(object, "to_value")? as f32);
+        let place = self.push(Step::Coordinate { axis: axis as u8, spot });
+        let place = self.push(Step::Linear(place, 1.0, -start as f32));
+        let part = self.push(Step::Linear(place, (1.0 / (end - start)) as f32, 0.0));
+
+        let part = match object.get("tiling").and_then(Value::as_str).unwrap_or("clamp_to_edge") {
+            "clamp_to_edge" => self.push(Step::Clamp(part, 0.0, 1.0)),
+            "repeat" => self.fraction(part),
+            "mirrored_repeat" => {
+                let half = self.push(Step::Linear(part, 0.5, 0.0));
+                let half = self.fraction(half);
+                let middle = self.push(Step::Linear(half, 2.0, -1.0));
+                let middle = self.push(Step::Absolute(middle));
+                self.push(Step::Linear(middle, -1.0, 1.0))
+            }
+            other => return Err(format!("gradients of the kind {other} are not supported").into()),
+        };
+
+        Ok(self.push(Step::Linear(part, to - from, from)))
+    }
+
+    fn fraction(&mut self, id: Id) -> Id {
+        let whole = self.push(Step::Floor(id));
+        let less = self.push(Step::Linear(whole, -1.0, 0.0));
+        self.push(Step::Add(id, less))
+    }
+
     fn object(&mut self, kind: &str, object: &Map<String, Value>, spot: Spot) -> Result<Id> {
         let short = kind.strip_prefix("minecraft:").unwrap_or(kind);
 
@@ -500,7 +531,7 @@ impl<'a> Compiler<'a> {
                 Step::Coordinate { axis: axis as u8, spot }
             }
             "gradient" if !is_text(object, "axis", "y") || object.contains_key("tiling") && !is_text(object, "tiling", "clamp_to_edge") => {
-                return Err("only gradients from the bottom to the top are supported".into());
+                return self.gradient(object, spot);
             }
             "y_clamped_gradient" | "gradient" => {
                 let (from_y, to_y) = if short == "gradient" { ("from_coordinate", "to_coordinate") } else { ("from_y", "to_y") };

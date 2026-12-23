@@ -130,7 +130,20 @@ final class Formulas {
 
     /** What the game itself would use for a seed. */
     RandomState open(long seed) {
-        return Versions.open(this.noises, seed, this.generator, this.bounds);
+        RandomState state = Versions.open(this.noises, seed, this.generator, this.bounds);
+
+        if (Lithostitched.isInstalled() && this.exist()) {
+            Stream.of(this.router.temperature(), this.router.vegetation(), this.router.continents(), this.router.erosion(), this.router.depth(),
+                    this.router.ridges(), this.router.chunkSurfaceLevel()).forEach(function -> {
+                DensityFunction changed = Tectonic.withGameNoises(function);
+
+                if (changed != function) {
+                    Versions.teach(state, function, changed);
+                }
+            });
+        }
+
+        return state;
     }
 
     private static SamplerContext remembering() {
@@ -158,7 +171,7 @@ final class Formulas {
 
                 return done;
             }
-        }.rewrite(this.router.finalDensity());
+        }.rewrite(Tectonic.withGameNoises(this.router.finalDensity()));
 
         DensitySampler sampler = Versions.compile(state, smooth);
         SamplerContext context = remembering();

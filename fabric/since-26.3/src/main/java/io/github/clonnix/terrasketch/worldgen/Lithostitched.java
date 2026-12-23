@@ -62,7 +62,8 @@ public final class Lithostitched {
                 DensityFunction done = known.get(part);
 
                 if (done == null) {
-                    done = replace(part.rewriteChildren(this), seed, noises);
+                    DensityFunction game = Tectonic.withGameNoise(part);
+                    done = replace((game == null ? part : game).rewriteChildren(this), seed, noises);
                     known.put(part, done);
                 }
 

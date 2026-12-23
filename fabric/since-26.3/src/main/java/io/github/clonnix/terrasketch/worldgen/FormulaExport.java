@@ -33,7 +33,8 @@ final class FormulaExport {
     private static final DfRewriteRule WITH_NAMES = new DfRewriteRule() {
         @Override
         public DensityFunction rewrite(DensityFunction function) {
-            return !(function instanceof DensityFunctions.HolderHolder named) ? function.rewriteChildren(this)
+            DensityFunction game = Tectonic.withGameNoise(function);
+            return !(function instanceof DensityFunctions.HolderHolder named) ? (game == null ? function : game).rewriteChildren(this)
                     : named.function().unwrapKey().isPresent() ? function : this.rewrite(named.function().value());
         }
     };

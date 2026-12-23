@@ -51,15 +51,29 @@ final class SeededCells implements DensityFunction {
         this.fallback = limits == null ? 0.0F : (float) Lithostitched.read(limits, "fallbackValue");
     }
 
+    private SeededCells(SeededCells from, DensityFunction condition) {
+        this.original = from.original;
+        this.seed = from.seed;
+        this.width = from.width;
+        this.height = from.height;
+        this.metric = from.metric;
+        this.jitter = from.jitter;
+        this.result = from.result;
+        this.salt = from.salt;
+        this.condition = condition;
+        this.allowed = from.allowed;
+        this.fallback = from.fallback;
+    }
+
     @Override
     public DensitySampler compileSampler(CompileContext context) {
         return new Sampler(this.condition == null ? null : this.condition.compileSampler(context));
     }
 
-    /** Its parts have their seed already. */
     @Override
     public DensityFunction rewriteChildren(DfRewriteRule rule) {
-        return this;
+        DensityFunction changed = this.condition == null ? null : rule.rewrite(this.condition);
+        return changed == this.condition ? this : new SeededCells(this, changed);
     }
 
     @Override
