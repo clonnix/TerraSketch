@@ -129,7 +129,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
             GL43C.glBufferData(GL43C.GL_SHADER_STORAGE_BUFFER, words, GL43C.GL_STATIC_DRAW);
 
             for (int i = 0; i < TURNS_AHEAD; i++) {
-                this.fill(this.seedBuffers[i], this.mostSeeds * 16L);
+                this.fill(this.seedBuffers[i], (this.mostSeeds + 1L) * FastGenerator.SEED_WORDS * Integer.BYTES);
                 this.fill(this.resultBuffers[i], 16L + MOST_RESULTS * 16L);
             }
 
@@ -318,7 +318,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
 
     private void submit(long random, double needed, boolean lenient, int count, Way way) {
         long[] seeds = new long[count];
-        int[] words = new int[count * 4];
+        int[] words = new int[count * FastGenerator.SEED_WORDS];
         FastGenerator.makeSeeds(random, seeds, words);
         int slot = this.nextSlot;
         this.nextSlot = (slot + 1) % TURNS_AHEAD;

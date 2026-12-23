@@ -23,6 +23,7 @@ val reused = listOf(
 val reusedUntil262 = listOf(
     "client/graphics/GraphicsCard",
     "worldgen/FastClimate",
+    "worldgen/FastNoises",
     "worldgen/FormulaExport",
     "worldgen/Formulas",
     "worldgen/Lithostitched",
@@ -83,7 +84,13 @@ val renamesSince263 = renames + listOf(
 /** What only the smoke test needs in 26.4, where chunks remember the biomes that noise chose for a while next to the final ones. */
 val testRenamesFor264 = listOf(
     "var biome = level.getChunk(chunkX, chunkZ, ChunkStatus.BIOMES).getNoiseBiome(x >> 2, 100 >> 2, z >> 2);" to
-        "var part = level.getChunk(chunkX, chunkZ, ChunkStatus.NOISE_BIOMES);\n            var biome = part instanceof net.minecraft.world.level.chunk.ProtoChunk proto && !(part instanceof net.minecraft.world.level.chunk.ImposterProtoChunk) ? proto.getNoiseBiomeChunk().getNoiseBiome(x >> 2, 100 >> 2, z >> 2) : part.getBiome(x, 100, z);",
+"""var source = level.getChunkSource();
+            var part = level.getChunk(chunkX, chunkZ, ChunkStatus.NOISE_BIOMES);
+            // Finished chunks only have the final ones.
+            var noiseBiomes = part instanceof net.minecraft.world.level.chunk.ProtoChunk proto && proto.getNoiseBiomeChunk() != null ? proto.getNoiseBiomeChunk()
+                    : source.getGenerator().getBiomeSource().createResolver(source.randomState().createClimateSampler(
+                            net.minecraft.world.level.levelgen.densityfunction.SamplerContext.EMPTY_UNCACHED));
+            var biome = noiseBiomes.getNoiseBiome(x >> 2, 100 >> 2, z >> 2);""",
     "entry.getValue().isValid()" to "entry.getValue() != null",
     ", 0, 0))" to ", 0, 0, false))",
 )

@@ -1,7 +1,9 @@
 //! Writes the first look at a seed as programs for the graphics card, out of the same formulas.
 
+use crate::cells::{CellShape, Metric, Wanted, X_STEP, Z_STEP};
+use crate::fast::{FastKind, FastMetric, FastShape, Fractal, HASH, POINTS, PRIME_X, PRIME_Y, PRIME_Z, SECOND};
 use crate::program::{Id, Program, SplineValue, Spot, Step};
-use crate::random::Name;
+use crate::random::{JavaRandom, Name};
 use crate::search::{RANGE, SIEVE_CELLS, SIEVE_MOVES, Sketch};
 use crate::terrain::Generator;
 use std::cell::Cell;
@@ -199,6 +201,207 @@ float noise(int first, int count, vec3 p) {
 }
 ";
 
+/// Only for formulas that have cells with random points: the random numbers of Java, and the closest two points.
+const CELLS: &str = "
+uvec2 java_state;
+uvec2 plus(uvec2 a, uvec2 b) { uint carry; uint low = uaddCarry(a.x, b.x, carry); return uvec2(low, a.y + b.y + carry); }
+// The lower 64 bits of a whole number times one with 64 bits.
+uvec2 times(int a, uvec2 b) {
+    uint high, low;
+    umulExtended(uint(a), b.x, high, low);
+    return uvec2(low, high + uint(a) * b.y + (a < 0 ? 0u - b.x : 0u));
+}
+int java_next(int bits) {
+    uint high, low;
+    umulExtended(java_state.x, FACTOR_LOW, high, low);
+    java_state = plus(uvec2(low, high + java_state.x * FACTOR_HIGH + java_state.y * FACTOR_LOW), uvec2(11u, 0u));
+    java_state.y &= 65535u;
+    return int(java_state.y << (bits - 16) | java_state.x >> (48 - bits));
+}
+int java_below(int bound) {
+    if ((bound & bound - 1) == 0) return java_next(31) >> 31 - findMSB(bound);
+    // The last numbers would make some results more likely, so they are thrown away.
+    int number = java_next(31), result = number % bound;
+    while (number - result > 2147483647 - (bound - 1)) { number = java_next(31); result = number % bound; }
+    return result;
+}
+struct Nearest { float first, second, value; ivec2 one, two; };
+Nearest nearest(ivec2 place, int width, int reach, int metric, uvec2 salt) {
+    Nearest found = Nearest(1e30, 1e30, 0.0, ivec2(0), ivec2(0));
+    ivec2 cell = ivec2(floor(vec2(place) / float(width)));
+    // Large numbers with a fraction are not exact.
+    cell += ivec2(greaterThanEqual(place, (cell + 1) * width)) - ivec2(lessThan(place, cell * width));
+    for (int i = 0; i < 9; i++) {
+        ivec2 at = cell + ivec2(i % 3, i / 3) - 1;
+        uvec2 seed = plus(plus(plus(times(at.x, X_STEP), times(at.y, Z_STEP)), world), salt);
+        java_state = uvec2(seed.x ^ FACTOR_LOW, (seed.y ^ FACTOR_HIGH) & 65535u);
+        ivec2 point = at * width;
+        point.x += java_below(reach + 1);
+        point.y += java_below(reach + 1);
+        float value = float(java_next(24)) * 5.9604645e-8;
+        vec2 far = vec2(point - place);
+        float distance = metric == 0 ? length(far) : metric == 1 ? dot(far, far) : metric == 2 ? abs(far.x) + abs(far.y) : max(abs(far.x), abs(far.y));
+        // The game goes through them in another order, which only matters when two are equally far away.
+        if (distance < found.first) {
+            found.second = found.first; found.two = found.one;
+            found.first = distance; found.one = point; found.value = value;
+        } else if (distance < found.second) {
+            found.second = distance; found.two = point;
+        }
+    }
+    return found;
+}
+";
+
+/// Only for formulas with noise of the FastNoiseLite library. MIT License, Copyright (c) 2023 Jordan Peck and contributors.
+const FAST: &str = "
+int fast_hash(int seed, ivec3 corner) { return (seed ^ corner.x ^ corner.y ^ corner.z) * HASH; }
+float fast_slope(int seed, ivec3 corner, vec3 at) {
+    int hash = fast_hash(seed, corner);
+    int index = (hash ^ hash >> 15) >> 2 & 63;
+    if (index >= 60) return index == 60 ? at.x + at.y : index == 61 ? at.z - at.y : index == 62 ? at.y - at.x : -at.y - at.z;
+    int kind = index / 4 % 3;
+    float first = kind == 0 ? at.y : at.x, second = kind == 2 ? at.y : at.z;
+    return ((index & 1) == 0 ? first : -first) + ((index & 2) == 0 ? second : -second);
+}
+float fast_perlin(int seed, vec3 place) {
+    vec3 cell = floor(place), at = place - cell;
+    ivec3 low = ivec3(cell) * PRIMES, high = low + PRIMES;
+    vec3 far = at - 1.0, s = at * at * at * (at * (at * 6.0 - 15.0) + 10.0);
+    vec4 all = mix(
+        vec4(fast_slope(seed, low, at), fast_slope(seed, ivec3(low.x, high.y, low.z), vec3(at.x, far.y, at.z)),
+            fast_slope(seed, ivec3(low.xy, high.z), vec3(at.xy, far.z)), fast_slope(seed, ivec3(low.x, high.yz), vec3(at.x, far.yz))),
+        vec4(fast_slope(seed, ivec3(high.x, low.yz), vec3(far.x, at.yz)), fast_slope(seed, ivec3(high.xy, low.z), vec3(far.xy, at.z)),
+            fast_slope(seed, ivec3(high.x, low.y, high.z), vec3(far.x, at.y, far.z)), fast_slope(seed, high, far)), s.x);
+    return mix(mix(all.x, all.y, s.y), mix(all.z, all.w, s.y), s.z) * 0.9649214;
+}
+float fast_part(float a, int seed, ivec3 corner, vec3 at) { return a > 0.0 ? a * a * a * a * fast_slope(seed, corner, at) : 0.0; }
+ivec3 fast_choose(ivec3 a, ivec3 b, bvec3 which) { return a + ivec3(which) * (b - a); }
+float fast_simplex(int seed, vec3 place) {
+    vec3 cell = floor(place), at = place - cell, halfway = at - 0.5;
+    ivec3 low = ivec3(cell) * PRIMES;
+    bvec3 is_far = greaterThanEqual(at, vec3(0.5));
+    ivec3 far = -ivec3(is_far);
+    vec3 near = at + vec3(far), side = mix(vec3(1.0), vec3(-1.0), is_far);
+    float a0 = 0.75 - dot(near, near), a1 = 0.75 - dot(halfway, halfway);
+    vec3 flip = 2.0 * side * halfway, other = -flip - 1.0;
+    ivec3 one = low + (far & PRIMES), one_far = low + (~far & PRIMES), two = low + PRIMES, two_far = low + (far & PRIMES * 2);
+    int second = seed + SECOND;
+    float value = a0 * a0 * a0 * a0 * fast_slope(seed, one, near) + a1 * a1 * a1 * a1 * fast_slope(second, two, halfway);
+    for (int axis = 0; axis < 3; axis++) {
+        bvec3 own = equal(ivec3(axis), ivec3(0, 1, 2)), others = not(own);
+        float a = flip[axis] + a0;
+        bool skip = false;
+        if (a > 0.0) {
+            value += fast_part(a, seed, fast_choose(one, one_far, own), near - side * vec3(own));
+        } else {
+            value += fast_part(dot(flip, vec3(others)) + a0, seed, fast_choose(one, one_far, others), near - side * vec3(others));
+            a = other[axis] + a1;
+            skip = a > 0.0;
+            value += fast_part(a, second, fast_choose(two, two_far, own), halfway + side * vec3(own));
+        }
+        if (!skip) value += fast_part(dot(other, vec3(others)) + a1, second, fast_choose(two, two_far, others), halfway + side * vec3(others));
+    }
+    return value * 9.046026;
+}
+";
+
+/// The same for its cells, which need a list of directions.
+const FAST_CELLS: &str = "
+vec3 fast_cells(int seed, vec3 place, int metric, float jitter) {
+    vec3 middle = sign(place) * floor(abs(place) + 0.5);
+    vec3 found = vec3(1e30, 1e30, 0.0);
+    for (int i = 0; i < 27; i++) {
+        vec3 cell = middle + vec3(i / 9, i / 3 % 3, i % 3) - 1.0;
+        int hash = fast_hash(seed, ivec3(cell) * PRIMES);
+        vec3 far = cell - place + numbers[POINTS + (hash >> 2 & 255)].xyz * jitter;
+        float distance = metric == 2 ? dot(abs(far), vec3(1.0)) : metric == 3 ? dot(abs(far), vec3(1.0)) + dot(far, far) : dot(far, far);
+        found.y = max(min(found.y, distance), found.x);
+        if (distance < found.x) { found.x = distance; found.z = float(hash) / 2147483648.0; }
+    }
+    return metric == 0 ? vec3(sqrt(found.xy), found.z) : found;
+}
+";
+
+/// A function for one of these noises, with everything about it written out.
+fn fast_function(index: usize, shape: &FastShape, mask: u32) -> String {
+    let single = match shape.kind {
+        FastKind::Perlin => "fast_perlin(seed, place)".into(),
+        FastKind::Simplex => "fast_simplex(seed, place)".into(),
+        FastKind::Cells { metric, wanted, jitter } => {
+            let metric = match metric {
+                FastMetric::Straight => 0,
+                FastMetric::Squared => 1,
+                FastMetric::Manhattan => 2,
+                FastMetric::Hybrid => 3,
+            };
+            let found = format!("fast_cells(seed, place, {metric}, {})", float(0.396_143_53 * jitter));
+            match wanted {
+                Wanted::Value => format!("{found}.z"),
+                Wanted::First => format!("{found}.x - 1.0"),
+                Wanted::Second => format!("{found}.y - 1.0"),
+                Wanted::Sum => format!("dot({found}.xy, vec2(0.5)) - 1.0"),
+                Wanted::Difference => format!("dot({found}.xy, vec2(-1.0, 1.0)) - 1.0"),
+                Wanted::Product => format!("fast_times({found}.xy) * 0.5 - 1.0"),
+                Wanted::Quotient => format!("fast_share({found}.xy) - 1.0"),
+            }
+        }
+    };
+    let turn = if shape.kind == FastKind::Simplex { "    place = dot(place, vec3(2.0 / 3.0)) - place;\n" } else { "" };
+    let each = match shape.fractal {
+        Fractal::None | Fractal::Sum => "noise",
+        Fractal::Ridged => "(1.0 - 2.0 * abs(noise))",
+        Fractal::PingPong => "(1.0 - 2.0 * abs(mod((noise + 1.0) * 2.0, 2.0) - 1.0))",
+    };
+    let mask = mask & (1 << shape.octaves) - 1;
+    let last = 32 - mask.leading_zeros();
+    let weight = if shape.fractal == Fractal::None { 1.0 } else { shape.weight() };
+    format!("float fast_{index}_{mask}(vec3 place) {{
+    int seed = int(world.x) + {};
+    place *= {};
+{turn}    float sum = 0.0, weight = {};
+    for (int i = 0; i < {last}; i++) {{
+        if (({mask}u >> i & 1u) != 0u) {{ float noise = {single}; sum += {each} * weight; }}
+        seed++;
+        place *= {};
+        weight *= {};
+    }}
+    return sum;
+}}
+", shape.salt, float(shape.frequency), float(weight), float(shape.lacunarity), float(shape.gain))
+}
+
+/// Everything for the noises of this library that a program reads.
+fn fast_functions(program: &Program, needed: &[bool], numbers: &mut Vec<[f32; 4]>) -> String {
+    let mut used: Vec<(usize, u32)> = program.nodes.iter().zip(needed).filter_map(|(node, needed)| match node.step {
+        Step::Fast { noise, mask, .. } if *needed => Some((noise, mask & (1 << program.fast[noise].octaves) - 1)),
+        _ => None,
+    }).collect();
+    used.sort_unstable();
+    used.dedup();
+
+    if used.is_empty() {
+        return String::new();
+    }
+
+    let mut code = FAST.to_owned();
+
+    if used.iter().any(|&(index, _)| matches!(program.fast[index].kind, FastKind::Cells { .. })) {
+        code += "float fast_times(vec2 two) { return two.x * two.y; }\nfloat fast_share(vec2 two) { return two.x / two.y; }\n";
+        code += &FAST_CELLS.replace("POINTS", &numbers.len().to_string());
+        numbers.extend(POINTS.iter().map(|&[x, y, z]| [x, y, z, 0.0]));
+    }
+
+    let code = code.replace("PRIMES", &format!("ivec3({PRIME_X}, {PRIME_Y}, {PRIME_Z})")).replace("HASH", &HASH.to_string()).replace("SECOND", &SECOND.to_string());
+    used.into_iter().fold(code, |code, (index, mask)| code + &fast_function(index, &program.fast[index], mask))
+}
+
+/// Where the graphics card finds the seeds themselves: behind the numbers that noise is made from.
+const WORLD: &str = "layout(std430, binding = 0) readonly buffer Seeds { uvec4 seeds[]; };
+uvec2 world;
+void find_world(uint seed) { uvec4 two = seeds[count + (seed >> 1)]; world = (seed & 1u) == 0u ? two.xy : two.zw; }
+";
+
 /// The directions of the noise of the game as numbers with 2 bits for each: how much they go to the east, up, and to the south.
 fn ways() -> String {
     let axes = |hash: u32| (if hash < 8 { 0 } else { 1 }, if hash < 4 { 1 } else if hash == 12 || hash == 14 { 0 } else { 2 });
@@ -232,6 +435,7 @@ fn sieve(generator: &Generator) -> Result<Sieve, String> {
     let mut numbers = Vec::new();
     let (ground, table) = ground(generator, program, &mut numbers)?;
     let (shuffle, names) = shuffle(program, table, false);
+    let (world, find) = world_of(program, "seed");
     let moves = SIEVE_MOVES * SIEVE_MOVES;
     let sift = format!("#version 430 core
 layout(local_size_x = {THREADS}) in;
@@ -240,7 +444,7 @@ layout(std430, binding = 1) readonly buffer Tables {{ uint shuffled[]; }};
 layout(std430, binding = 5) buffer Chosen {{ uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[{SIEVE_SCORES}]; uint chosen[]; }};
 layout(std430, binding = 6) readonly buffer Probes {{ Probe probes[]; }};
 layout(location = 0) uniform uint count;
-layout(location = 1) uniform int probe_count;
+{world}layout(location = 1) uniform int probe_count;
 layout(location = 2) uniform uint needed;
 // The columns and rows of the lattice.
 layout(location = 3) uniform ivec2 size;
@@ -266,6 +470,7 @@ void main() {{
     uint seed = gl_WorkGroupID.x;
     if (seed >= count) return;
     start = seed * {}u * {table}u;
+    {find}
     for (int i = int(thread); i < size.x * size.y; i += {THREADS}) heights[i] = float(estimate(origin + ivec2(i % size.x, i / size.x) * step_size));
     if (thread == 0u) best = 0u;
     barrier();
@@ -396,6 +601,8 @@ struct Writer<'a> {
     /// What follows from the slope of another noise: the step, which of the sloped noises, and how many blocks further.
     nearby: Vec<(usize, usize, [f32; 2])>,
     solid: Cell<bool>,
+    /// Whether this is for places that others are moved to, which can be at any height.
+    is_elsewhere: bool,
 }
 
 #[derive(Clone)]
@@ -565,6 +772,9 @@ impl Writer<'_> {
             Step::Floor(a) => format!("floor(v{a})"),
             Step::Ceiling(a) => format!("ceil(v{a})"),
             Step::Coordinate { axis, spot } => format!("{}.{}", self.place(spot), ["x", "y", "z"][axis as usize]),
+            Step::Gradient { from_y, to_y, from, to } if self.is_elsewhere => {
+                format!("mix({}, {}, clamp((here.y - {}) * {}, 0.0, 1.0))", float(from as f32), float(to as f32), float(from_y as f32), float((1.0 / (to_y - from_y)) as f32))
+            }
             Step::Gradient { from_y, to_y, from, to } => {
                 let t = ((f64::from(self.sea_level) - from_y) / (to_y - from_y)).clamp(0.0, 1.0);
                 float((from + t * (to - from)) as f32)
@@ -589,41 +799,181 @@ impl Writer<'_> {
             Step::Range { input, low, high, inside, outside } => format!("v{input} >= {} && v{input} < {} ? v{inside} : v{outside}", float(low), float(high)),
             Step::Spline { spline } => format!("spline_{spline}()"),
             Step::Blended { .. } => return Err("the oldest noise is only for the processor".into()),
+            Step::Cells { cells, wanted, otherwise } => {
+                let n = format!("n{cells}");
+                let value = match wanted {
+                    Wanted::Value => format!("{n}.value"),
+                    Wanted::First => format!("{n}.first"),
+                    Wanted::Second => format!("{n}.second"),
+                    Wanted::Sum => format!("({n}.second + {n}.first) * 0.5"),
+                    Wanted::Difference => format!("{n}.second - {n}.first"),
+                    Wanted::Product => format!("{n}.second * {n}.first * 0.5"),
+                    Wanted::Quotient => format!("{n}.first / {n}.second"),
+                };
+                match self.program.cells[cells].condition {
+                    Some((id, low, high)) => {
+                        let points = [(wanted.needs_first(), "one"), (wanted.needs_second(), "two")];
+                        let tests: Vec<String> = points.iter().filter(|point| point.0)
+                            .map(|(_, point)| format!("is_within(at_{id}(vec3({n}.{point}.x, 0.0, {n}.{point}.y)), {}, {})", float(low), float(high))).collect();
+                        format!("{} ? {value} : {}", tests.join(" && "), float(otherwise))
+                    }
+                    None => value,
+                }
+            }
+            Step::Fast { noise, scale_xz, scale_y, shift, spot, mask } => {
+                let [x, y, z] = shift.map(|id| id.map_or("0.0".into(), v));
+                let (xz, up) = (float(scale_xz as f32), float(scale_y as f32));
+                let mask = mask & (1 << self.program.fast[noise].octaves) - 1;
+                format!("fast_{noise}_{mask}({} * vec3({xz}, {up}, {xz}) + vec3({x}, {y}, {z}))", self.place(spot))
+            }
+            Step::Moved { input, by: [x, y, z], spot } => format!("at_{input}({} + trunc(vec3(v{x}, v{y}, v{z})))", self.place(spot)),
         })
     }
 }
 
+/// What a program needs to know the seeds, and what it does with the number of one.
+fn world_of(program: &Program, seed: &str) -> (&'static str, String) {
+    let has_fast = program.nodes.iter().any(|node| matches!(node.step, Step::Fast { .. }));
+    if program.cells.is_empty() && !has_fast { ("", String::new()) } else { (WORLD, format!("find_world({seed});")) }
+}
+
+/// Gives all variables and splines of a function names of their own.
+fn renamed(code: &str, prefix: &str) -> String {
+    let mut result = String::with_capacity(code.len() + code.len() / 4);
+    let bytes = code.as_bytes();
+
+    for (i, letter) in code.char_indices() {
+        let starts = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'.');
+        let is_variable = matches!(letter, 'v' | 'n') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit);
+
+        if starts && (is_variable || code[i..].starts_with("spline_")) {
+            result += prefix;
+        }
+
+        result.push(letter);
+    }
+
+    result
+}
+
+/// Everything that is needed to write one formula after another.
+struct Functions<'a> {
+    program: &'a Program,
+    sea_level: i32,
+    code: String,
+    known: Vec<Id>,
+    has_solid: bool,
+}
+
+impl Functions<'_> {
+    /// Writes a function for one formula: at any place, or for estimates.
+    fn write(&mut self, root: Id, is_elsewhere: bool, numbers: &mut Vec<[f32; 4]>) -> Result<(), String> {
+        let program = self.program;
+        let needed = program.needed_here(root);
+
+        // Functions only know the ones before them.
+        for (_, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id]) {
+            let inner = match node.step {
+                Step::Moved { input, .. } => Some(input),
+                Step::Cells { cells, .. } => program.cells[cells].condition.map(|condition| condition.0),
+                _ => None,
+            };
+
+            if let Some(inner) = inner.filter(|inner| !self.known.contains(inner)) {
+                self.known.push(inner);
+                self.write(inner, true, numbers)?;
+            }
+        }
+
+        let mut writer = Writer { program, sea_level: self.sea_level, plain: Vec::new(), sloped: Vec::new(), nearby: Vec::new(), solid: Cell::new(false), is_elsewhere };
+        let mut code = String::new();
+        let used: Vec<String> = needed.iter().enumerate().filter(|(_, needed)| **needed).map(|(id, _)| format!("v{id}")).collect();
+
+        // Splines read their coordinates from here.
+        let _ = writeln!(code, "float {};", used.join(", "));
+
+        let mut splines = vec![false; program.splines.len()];
+
+        for (_, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id]) {
+            if let Step::Spline { spline } = node.step {
+                program.mark_splines(spline, &mut splines);
+            }
+        }
+
+        for index in (0..program.splines.len()).filter(|&index| splines[index]) {
+            code += &writer.spline(index, numbers);
+        }
+
+        writer.collect(&needed, numbers);
+
+        if is_elsewhere {
+            let _ = writeln!(code, "float at_{root}(vec3 here) {{\n    vec3 column = vec3(floor(here.x * 0.25) * 4.0, 0.0, floor(here.z * 0.25) * 4.0);");
+        } else {
+            let _ = writeln!(code, "float depth(ivec2 place) {{\n    vec3 here = vec3(place.x, {}, place.y), column = vec3(place.x & ~3, 0, place.y & ~3);", self.sea_level);
+        }
+
+        let places = writer.read_plain(&mut code, numbers);
+        let mut cells_known = vec![false; program.cells.len()];
+
+        for (id, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id]) {
+            if let Step::Cells { cells, .. } = node.step {
+                if !std::mem::replace(&mut cells_known[cells], true) {
+                    let _ = writeln!(code, "    Nearest n{cells} = {};", nearest(&program.cells[cells])?);
+                }
+            }
+
+            let value = match places.get(&id) {
+                Some(place) => place.clone(),
+                None => writer.step(&node.step, numbers)?,
+            };
+            let _ = writeln!(code, "    v{id} = {value};");
+        }
+
+        let _ = writeln!(code, "    return v{root};\n}}");
+        self.has_solid |= writer.solid.get();
+        self.code += &if is_elsewhere { renamed(&code, &format!("p{root}_")) } else { code };
+        Ok(())
+    }
+}
+
+/// Code that finds the closest points of a grid.
+fn nearest(shape: &CellShape) -> Result<String, String> {
+    if shape.height != 0 {
+        return Err("cells that are different at every height are only for the processor".into());
+    }
+
+    let place = if shape.spot == Spot::Column { "column" } else { "here" };
+    let metric = match shape.metric {
+        Metric::Straight => 0,
+        Metric::Squared => 1,
+        Metric::Manhattan => 2,
+        Metric::Chebyshev => 3,
+    };
+    Ok(format!("nearest(ivec2({place}.xz), {}, {}, {metric}, {})", shape.width, shape.reach(shape.width), halves(i64::from(shape.salt))))
+}
+
+fn halves(number: i64) -> String {
+    format!("uvec2({}u, {}u)", number as u32, (number as u64 >> 32) as u32)
+}
+
 /// Code that estimates the height of the ground, and how many numbers it needs for each octave.
 fn ground(generator: &Generator, program: &Program, numbers: &mut Vec<[f32; 4]>) -> Result<(String, usize), String> {
-    let mut writer = Writer { program, sea_level: generator.sea_level, plain: Vec::new(), sloped: Vec::new(), nearby: Vec::new(), solid: Cell::new(false) };
-    let mut code = String::new();
-    let needed = program.needed(generator.depth);
-
-    // Splines read their coordinates from here.
-    let _ = writeln!(code, "vec3 here, column;\nfloat {};", (0..program.nodes.len()).map(|id| format!("v{id}")).collect::<Vec<_>>().join(", "));
-
-    for index in 0..program.splines.len() {
-        code += &writer.spline(index, numbers);
-    }
-
-    writer.collect(&needed, numbers);
-    let _ = writeln!(code, "float depth(ivec2 place) {{\n    here = vec3(place.x, {}, place.y);\n    column = vec3(place.x & ~3, 0, place.y & ~3);", generator.sea_level);
-    let places = writer.read_plain(&mut code, numbers);
-
-    for (id, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id]) {
-        let value = match places.get(&id) {
-            Some(place) => place.clone(),
-            None => writer.step(&node.step, numbers)?,
-        };
-        let _ = writeln!(code, "    v{id} = {value};");
-    }
-
-    let _ = writeln!(code, "    return v{};\n}}", generator.depth);
+    let mut functions = Functions { program, sea_level: generator.sea_level, code: String::new(), known: Vec::new(), has_solid: false };
+    functions.write(generator.depth, false, numbers)?;
+    let Functions { code, has_solid, .. } = functions;
+    let fast = fast_functions(program, &program.needed(generator.depth), numbers);
+    let cells = fast + &if program.cells.is_empty() {
+        String::new()
+    } else {
+        CELLS.replace("FACTOR_LOW", &format!("{}u", JavaRandom::FACTOR as u32)).replace("FACTOR_HIGH", &format!("{}u", (JavaRandom::FACTOR >> 32) as u32))
+            .replace("X_STEP", &halves(X_STEP)).replace("Z_STEP", &halves(Z_STEP))
+            + "bool is_within(float value, float low, float high) { return value >= low && value <= high; }\n"
+    };
     let steps = generator.steps.len();
     let first_step = numbers.len();
     numbers.extend(generator.steps.iter().map(|step| [step.0, step.1, 0.0, 0.0]));
-    let size = if writer.solid.get() { SOLID_SIZE } else { FLAT_SIZE };
-    let noise = NOISE.replace("WAYS", &ways()) + &if writer.solid.get() { SOLID_NOISE.replace("FLAT_SIZE", &FLAT_SIZE.to_string()) } else { String::new() };
+    let size = if has_solid { SOLID_SIZE } else { FLAT_SIZE };
+    let noise = NOISE.replace("WAYS", &ways()) + &if has_solid { SOLID_NOISE.replace("FLAT_SIZE", &FLAT_SIZE.to_string()) } else { String::new() };
     let code = format!("// The tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
 uint four(int octave, int index) {{ return shuffled[start + uint(octave * {size} + index)]; }}
 vec4 offset(int octave) {{
@@ -636,7 +986,7 @@ int ends(int octave, int index) {{
 }}
 int pairs(int octave, int index) {{ return int(four(octave, 64 + (index >> 1)) >> ((index & 1) << 4) & 65535u); }}
 {noise}
-{code}
+{cells}{code}
 int estimate(ivec2 place) {{
     float at = depth(place);
     int low = 0, high = {steps};
@@ -668,6 +1018,7 @@ fn look(generator: &Generator, cells: usize) -> Result<(String, Vec<f32>, usize)
         return Err("the drawing is so large that only the processor can search".into());
     }
 
+    let (world, find) = world_of(&generator.glimpse, "seed_at(seed)");
     let look = format!("#version 430 core
 layout(local_size_x = {THREADS}) in;
 struct Probe {{ ivec4 what; ivec4 cells; ivec4 weight_depth; }};
@@ -675,7 +1026,7 @@ layout(std430, binding = 1) readonly buffer Tables {{ uint shuffled[]; }};
 layout(std430, binding = 2) readonly buffer Probes {{ Probe probes[]; }};
 layout(std430, binding = 3) buffer Results {{ uint found; uint passed; uint space[2]; uvec4 results[]; }};
 layout(location = 0) uniform uint count;
-layout(location = 1) uniform int probe_count;
+{world}layout(location = 1) uniform int probe_count;
 layout(location = 2) uniform int step_size;
 layout(location = 3) uniform float needed;
 layout(location = 4) uniform bool lenient;
@@ -733,6 +1084,7 @@ void main() {{
     uint seed = gl_WorkGroupID.x;
     if (seed >= seed_count()) return;
     start = seed * {octaves}u * {size}u;
+    {find}
     for (int i = int(thread); i < {moves}; i += {THREADS}) {{ moves[0][i] = i; scores[0][i] = 0.0; }}
     for (uint i = thread; i < {}u; i += {THREADS}u) heights[i] = 0u;
     uint alive = {moves}u;

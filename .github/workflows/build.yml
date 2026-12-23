@@ -317,7 +317,7 @@ jobs:
         run: for i in $(seq 1 10); do ./gradlew $MODULE:smokeTestClasses -Pminecraft=$MINECRAFT && break || sleep $((45 + RANDOM % 60)); done
 
       - name: Play through the mod
-        timeout-minutes: 25
+        timeout-minutes: 40
         env:
           SMOKE_TEST_DRAWING: ${{ matrix.drawing || false }}
           SMOKE_TEST_GRAPHICS: ${{ matrix.graphics || false }}
