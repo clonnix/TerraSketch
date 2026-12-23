@@ -115,8 +115,8 @@ Window window_of(int code, vec2 place) {
     int all = int(window(first + 4 + (cells == 0 ? lattice : c.x * cells + c.y)));
     vec2 height = uintBitsToFloat(uvec2(window(first + 2), window(first + 3)));
     vec3 under = vec3(1.0, height.x, 1.0) * (1.0 - height.y), over = vec3(1.0, height.x - 1.0, 1.0) * height.y;
-    return Window(place - cell, way(all) * under + way(all >> 4) * over, way(all >> 8) * under + way(all >> 12) * over,
-        way(all >> 16) * under + way(all >> 20) * over, way(all >> 24) * under + way(all >> 28) * over);
+    return Window(place - cell, way(all) * under + way(all >> 8) * over, way(all >> 16) * under + way(all >> 24) * over,
+        way(all >> 4) * under + way(all >> 12) * over, way(all >> 20) * under + way(all >> 28) * over);
 }
 vec4 ends_of(Window w) {
     return vec4(dot(w.corner.xz, w.at) + w.corner.y, dot(w.east.xz, w.at - vec2(1.0, 0.0)) + w.east.y,

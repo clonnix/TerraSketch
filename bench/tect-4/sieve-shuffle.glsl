@@ -48,9 +48,32 @@ uint two_pairs(uint i) {
     int a = entry(int(i)) + up, b = entry(int(i) + 1) + up;
     return uint(entry(a) | entry(a + 1) << 8 | entry(b) << 16 | entry(b + 1) << 24);
 }
-// The directions of two corners above each other.
-int corner(ivec2 at, int z) { return entry(at.x + z) & 15 | (entry(at.y + z) & 15) << 4; }
 ivec2 above(int x) { int at = entry(x) + up; return ivec2(entry(at), entry(at + 1)); }
+// The directions of 16 corners behind each other, with 4 bits for each. Those are next to each other in the table.
+uvec2 line(int from, int count) {
+    uvec2 all = uvec2(0u);
+    int shift = (from & 3) << 3;
+    uint word = four(uint(from >> 2 & 63));
+    for (int i = 0; i < count; i += 4) {
+        uint after = four(uint((from + i + 4) >> 2 & 63));
+        uint some = (shift == 0 ? word : word >> shift | after << (32 - shift)) & 0x0f0f0f0fu;
+        some = (some | some >> 4) & 0x00ff00ffu;
+        some = (some | some >> 8) & 0xffffu;
+        if (i < 8) all.x |= some << (i << 2); else all.y |= some << (i - 8 << 2);
+        word = after;
+    }
+    return all;
+}
+// Two of them that are next to each other.
+uint two_of(uvec2 line, int at) { return (at < 7 ? line.x >> (at << 2) : at == 7 ? line.x >> 28 | line.y << 4 : line.y >> (at - 8 << 2)) & 255u; }
+uint two_at(int at) { return uint(entry(at) & 15 | (entry(at + 1) & 15) << 4); }
+uvec4 ready;
+uint ready_count, ready_place;
+void put(uint word) {
+    ready = uvec4(ready.yzw, word);
+    ready_count++;
+    if ((ready_count & 3u) == 0u) result[ready_place++] = ready;
+}
 void main() {
     uint octave = gl_WorkGroupID.y;
     own = gl_LocalInvocationID.x;
@@ -84,40 +107,35 @@ void main() {
         uint start = seed * 64u + what.x;
         int cells = int(what.y);
         ivec2 clear = what.z == 1u ? ivec2(~3) : ivec2(~0);
-        uvec4 four_cells = uvec4(0u);
+        ready_count = 0u;
+        ready_place = start + 1u;
         if (cells == 0) {
             // One cell for each place of the lattice.
             result[start] = floatBitsToUint(vec4(offset.xz, height, blend));
-            int i = 0, last = region.z * region.w - 1;
             for (int column = 0; column < region.z; column++) {
                 int x = int(floor((float(region.x + column * step_size & clear.x) + layout_of.y) * layout_of.x + offset.x));
                 ivec2 west = above(x), east = above(x + 1);
                 for (int row = 0; row < region.w; row++) {
                     int z = int(floor((float(region.y + row * step_size & clear.y) + layout_of.z) * layout_of.x + offset.z));
-                    four_cells[i & 3] = uint(corner(west, z) | corner(east, z) << 8 | corner(west, z + 1) << 16 | corner(east, z + 1) << 24);
-                    if ((i & 3) == 3 || i == last) result[start + 1u + uint(i >> 2)] = four_cells;
-                    i++;
+                    put(two_at(west.x + z) | two_at(west.y + z) << 8 | two_at(east.x + z) << 16 | two_at(east.y + z) << 24);
                 }
             }
+            while ((ready_count & 3u) != 0u) put(0u);
             continue;
         }
         vec2 place = vec2((layout_of.x < 0.0 ? region.xy + (region.zw - 1) * step_size : region.xy) & clear) + layout_of.yz;
         vec2 cell = floor(place * layout_of.x + offset.xz);
         ivec2 base = ivec2(cell);
         result[start] = floatBitsToUint(vec4(offset.xz - cell, height, blend));
-        int i = 0, last = cells * cells - 1;
-        ivec2 west = above(base.x);
+        ivec2 at = above(base.x) + base.y;
+        uvec2 west_low = line(at.x, cells + 1), west_high = line(at.y, cells + 1);
         for (int x = 1; x <= cells; x++) {
-            ivec2 east = above(base.x + x);
-            int ends = corner(west, base.y) | corner(east, base.y) << 8;
-            for (int z = 1; z <= cells; z++) {
-                int next_ends = corner(west, base.y + z) | corner(east, base.y + z) << 8;
-                four_cells[i & 3] = uint(ends | next_ends << 16);
-                if ((i & 3) == 3 || i == last) result[start + 1u + uint(i >> 2)] = four_cells;
-                ends = next_ends;
-                i++;
-            }
-            west = east;
+            at = above(base.x + x) + base.y;
+            uvec2 east_low = line(at.x, cells + 1), east_high = line(at.y, cells + 1);
+            for (int z = 0; z < cells; z++) put(two_of(west_low, z) | two_of(west_high, z) << 8 | two_of(east_low, z) << 16 | two_of(east_high, z) << 24);
+            west_low = east_low;
+            west_high = east_high;
         }
+        while ((ready_count & 3u) != 0u) put(0u);
     }
 }
