@@ -7,9 +7,7 @@ import io.github.clonnix.terrasketch.core.view.Camera;
 import io.github.clonnix.terrasketch.preview.PreviewWorld;
 import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
 import net.minecraft.Util;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
-import net.minecraft.client.renderer.ItemBlockRenderTypes;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.dimension.LevelStem;
 
@@ -146,8 +144,6 @@ final class WorldPreview implements AutoCloseable {
         }
 
         if (this.world == null && this.closing == null && Util.getMillis() >= this.startAt) {
-            // The game only does this once a world is opened. Without it, leaves have no holes.
-            ItemBlockRenderTypes.setFancy(Minecraft.useFancyGraphics());
             this.world = new PreviewWorld(this.parent, this.seed, this.renderer::removeChunk);
         }
     }

@@ -61,7 +61,7 @@ public final class GraphicsCard {
         }
 
         try {
-            return new GraphicsScout(window, generator, layout);
+            return new GraphicsScout(generator, layout);
         } catch (SlowCardException error) {
             usable = false;
             TerraSketch.LOGGER.info("The graphics card does not help with searching: {}", error.getMessage());
@@ -70,6 +70,19 @@ public final class GraphicsCard {
         }
 
         return null;
+    }
+
+    /** Connects the current thread, which only one can be at a time. */
+    static void makeCurrent() {
+        GLFW.glfwMakeContextCurrent(window);
+    }
+
+    static boolean isCurrent() {
+        return GLFW.glfwGetCurrentContext() != 0L;
+    }
+
+    static void leave() {
+        GLFW.glfwMakeContextCurrent(0L);
     }
 
     static final class SlowCardException extends RuntimeException {

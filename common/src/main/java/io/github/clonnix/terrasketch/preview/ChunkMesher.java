@@ -37,6 +37,12 @@ final class ChunkMesher {
         this.chunk = chunk;
     }
 
+    /** Has to be called on the render thread before anything is built. */
+    static void prepare() {
+        // The game only does this once a world is opened. Without it, leaves have no holes.
+        ItemBlockRenderTypes.setFancy(Minecraft.useFancyGraphics());
+    }
+
     static BuiltChunk build(SnapshotLevel level, ChunkSnapshot[] chunks) {
         int lowest = Integer.MAX_VALUE;
 

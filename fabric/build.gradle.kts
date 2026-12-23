@@ -3,6 +3,14 @@ import net.fabricmc.loom.api.LoomGradleExtensionAPI
 /** Files of the 1.21.1 version that only need other names to work here. */
 val reused = listOf(
     "TerraSketch",
+    "client/ScreenButtons",
+    "client/Settings",
+    "client/graphics/GraphicsScout",
+    "client/gui/TerraSketchScreen",
+    "client/gui/WorldPreview",
+    "preview/ChunkSnapshot",
+    "preview/PreviewWorld",
+    "preview/Rings",
     "worldgen/BiomeSurfaces",
     "worldgen/Lithostitched",
     "worldgen/SeededBiomes",
@@ -10,6 +18,7 @@ val reused = listOf(
 
 /** The same for the version before Mojang rewrote world generation. */
 val reusedUntil262 = listOf(
+    "client/graphics/GraphicsCard",
     "worldgen/FastClimate",
     "worldgen/FormulaExport",
     "worldgen/GeneratorTerrain",
@@ -34,10 +43,22 @@ val renames = listOf(
     "getMaxBuildHeight()" to "getMaxY() + 1",
     "DensityFunction.HOLDER_HELPER_CODEC" to "DensityFunction.CODEC",
     "initialDensityWithoutJaggedness()" to "preliminarySurfaceLevel()",
-    "chunk.x" to "chunk.x()",
-    "chunk.z" to "chunk.z()",
-    "chunk.toLong()" to "chunk.pack()",
+    ".dimensions().getOrThrow(" to ".dimensions().getValueOrThrow(",
+    // Only decides from which height on the map shows snow.
+    "coldEnoughToSnow(pos)" to "coldEnoughToSnow(pos, 63)",
+    "ChunkPos.asLong(" to "ChunkPos.pack(",
+    ".toLong()" to ".pack()",
+    "chunk.getMinSection()" to "chunk.getMinSectionY()",
+    "net.minecraft.client.gui.GuiGraphics;" to "net.minecraft.client.gui.GuiGraphicsExtractor;",
+    "GuiGraphics graphics" to "GuiGraphicsExtractor graphics",
+    "minecraft.setScreen(" to "minecraft.gui.setScreen(",
+    "Minecraft.getInstance().setScreen(" to "Minecraft.getInstance().gui.setScreen(",
+    "Minecraft.getInstance().tell(" to "Minecraft.getInstance().schedule(",
+    "openFresh(Minecraft.getInstance(), title)" to "openFresh(Minecraft.getInstance(), () -> Minecraft.getInstance().gui.setScreen(title))",
 )
+
+/** The place of a chunk became a record. */
+val chunkPlace = Regex("""\b(pos|center|chunk)(\(\))?\.([xz])\b(?!\()""")
 
 /** The drawing library moved out of the game in 26.3. The shared files use the new places. */
 val movedIn263 = file("moved-in-26.3.txt").readLines().map { it.split(" ") }.map { it[0] to it[1] }
@@ -85,8 +106,9 @@ subprojects {
         val files = if (isOld) reused + reusedUntil262 else reused
         val names = renames
         from(rootProject.file("common/src/main/java")) {
+            val place = chunkPlace
             include(files.map { "io/github/clonnix/terrasketch/$it.java" })
-            filter { line -> rename(line, names) }
+            filter { line -> rename(line, names).replace(place, "$1$2.$3()") }
         }
 
         val moved = if (isOld) movedIn263 else listOf()

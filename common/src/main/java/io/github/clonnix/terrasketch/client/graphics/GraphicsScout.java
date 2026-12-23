@@ -9,7 +9,6 @@ import io.github.clonnix.terrasketch.core.sketch.BatchSize;
 import io.github.clonnix.terrasketch.core.sketch.RoughLayout;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 import io.github.clonnix.terrasketch.core.sketch.SieveShare;
-import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL43C;
 
@@ -84,7 +83,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     private boolean told;
 
     /** Has to be used and closed by the thread that opens it. */
-    GraphicsScout(long window, FastGenerator generator, RoughLayout layout) {
+    GraphicsScout(FastGenerator generator, RoughLayout layout) {
         FastGenerator.Scout scout = generator.openScout(layout);
         this.shaders = scout.shaders();
         this.grid = layout.grid();
@@ -93,7 +92,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
 
         try {
             Settings.setSearching(true);
-            GLFW.glfwMakeContextCurrent(window);
+            GraphicsCard.makeCurrent();
             GL.createCapabilities();
             String name = GL43C.glGetString(GL43C.GL_RENDERER);
 
@@ -463,7 +462,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         this.tellSpeed();
 
         try {
-            if (GLFW.glfwGetCurrentContext() != 0L) {
+            if (GraphicsCard.isCurrent()) {
                 GL43C.glUseProgram(0);
                 GL43C.glDeleteProgram(this.shuffle);
                 GL43C.glDeleteProgram(this.look);
@@ -476,7 +475,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
                 GL43C.glDeleteBuffers(this.seedBuffers);
                 GL43C.glDeleteBuffers(this.resultBuffers);
                 GL.setCapabilities(null);
-                GLFW.glfwMakeContextCurrent(0L);
+                GraphicsCard.leave();
             }
             Settings.setSearching(false);
         } finally {
