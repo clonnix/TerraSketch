@@ -77,6 +77,15 @@ val renamesFor262 = movedIn263 + listOf(
 /** What the files of 1.21.1 need in addition since 26.3. */
 val renamesSince263 = renames + listOf(
     "getServer().getStructureManager()" to "getServer().getStructureTemplateManager()",
+    "ChunkStatus.NOISE" to "ChunkStatus.TERRAIN",
+)
+
+/** What only the smoke test needs in 26.4, where chunks remember the biomes that noise chose for a while next to the final ones. */
+val testRenamesFor264 = listOf(
+    "var biome = level.getChunk(chunkX, chunkZ, ChunkStatus.BIOMES).getNoiseBiome(x >> 2, 100 >> 2, z >> 2);" to
+        "var part = level.getChunk(chunkX, chunkZ, ChunkStatus.NOISE_BIOMES);\n            var biome = part instanceof net.minecraft.world.level.chunk.ProtoChunk proto && !(part instanceof net.minecraft.world.level.chunk.ImposterProtoChunk) ? proto.getNoiseBiomeChunk().getNoiseBiome(x >> 2, 100 >> 2, z >> 2) : part.getBiome(x, 100, z);",
+    "entry.getValue().isValid()" to "entry.getValue() != null",
+    ", 0, 0))" to ", 0, 0, false))",
 )
 
 /** The same for what changed in 26.4. */
@@ -145,16 +154,16 @@ subprojects {
 
     val smokeTestSources = tasks.register<Sync>("renameSmokeTestSources") {
         into(layout.buildDirectory.dir("renamedSmokeTest"))
-        inputs.property("names", (renamesSince263 + renamesFor262 + renamesFor264).toString())
+        inputs.property("names", (renamesSince263 + renamesFor262 + renamesFor264 + testRenamesFor264).toString())
 
-        val names = if (isOld) renames else renamesSince263
+        val names = (if (isOld) renames else renamesSince263) + (if (isNewest) testRenamesFor264 else listOf())
         val place = chunkPlace
         from(rootProject.file("neoforge/src/smokeTest/java")) {
             include("**/SmokeTest.java", "**/TestPack.java")
             filter { line -> rename(line, names).replace(place, "$1$2.$3()") }
         }
 
-        val moved = if (isOld) renamesFor262 else if (isNewest) renamesFor264 else listOf()
+        val moved = if (isOld) renamesFor262 else if (isNewest) renamesFor264 + testRenamesFor264 else listOf()
         from(rootProject.file("fabric/shared/src/smokeTest/java")) {
             filter { line -> rename(line, moved) }
         }

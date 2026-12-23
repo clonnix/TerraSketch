@@ -480,8 +480,8 @@ final class SmokeTest {
             for (int column = 0; column < 256; column++) {
                 // The game's own way of reading the height, which makes the same blocks as new chunks. Chunks that were
                 // finished before also have trees, and those would count as ground.
-                int height = level.getChunkSource().getGenerator().getBaseHeight((chunkX << 4) + (column & 15),
-                        (chunkZ << 4) + (column >> 4), Heightmap.Types.OCEAN_FLOOR_WG, level, level.getChunkSource().randomState()) - 1;
+                int height = level.getChunkSource().getGenerator().getFirstOccupiedHeight((chunkX << 4) + (column & 15),
+                        (chunkZ << 4) + (column >> 4), Heightmap.Types.OCEAN_FLOOR_WG, level, level.getChunkSource().randomState());
                 int expected = sampler.exact((chunkX << 4) + (column & 15), (chunkZ << 4) + (column >> 4));
                 boolean equal = height == expected;
 
@@ -537,7 +537,7 @@ final class SmokeTest {
             modded += expected.startsWith("minecraft:") ? 0 : 1;
             int height = world.height(x, z);
             close += Math.abs(world.roughHeight(x, z) - height) <= 20 ? 1 : 0;
-            int real = level.getChunkSource().getGenerator().getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level, level.getChunkSource().randomState()) - 1;
+            int real = level.getChunkSource().getGenerator().getFirstOccupiedHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level, level.getChunkSource().randomState());
 
             // The floor of deep water can be further off, because the search leaves out flooded caves.
             if (Math.max(real, height) >= this.searched.seaLevel()) {
