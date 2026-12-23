@@ -36,10 +36,15 @@ const int SEA = 63;
 uint start;
 // The tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
 uint four(int octave, int index) { return shuffled[start + uint(octave * 196 + index)]; }
-vec4 offset(int octave) {
-    uint at = start + uint(octave * 196 + 192);
-    return uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
+// Where each of them starts is needed every time, and is only a few numbers.
+shared vec4 offsets[12];
+void fetch_offsets(uint thread) {
+    for (uint i = thread; i < 12u; i += 128u) {
+        uint at = start + i * 196u + 192u;
+        offsets[i] = uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
+    }
 }
+vec4 offset(int octave) { return offsets[octave]; }
 int ends(int octave, int index) {
     index &= 255;
     return int(four(octave, index >> 2) >> ((index & 3) << 3) & 255u);
@@ -574,6 +579,7 @@ void main() {
     start = seed * 12u * 196u;
     
     uvec2 close = close_at(seed);
+    fetch_offsets(thread);
     for (uint i = thread; i < 1024u; i += 128u) heights[i] = 0u;
     float possible = 1.0;
     if (thread == 0u) { left = 0u; best = 0u; queued = 0u; }
@@ -634,6 +640,9 @@ void main() {
         int kind = probe.what.x;
         float weight = intBitsToFloat(probe.weight_depth.x);
         possible -= weight;
+        // A move that is far behind never gets enough from what is left, even if that is not impossible yet.
+        float limit = coarse ? coarse_needed : needed;
+        float hope = possible * mix(limit, 1.0, 0.5);
         for (uint i = thread; i < alive; i += 128u) {
             int number = moves[now][i];
             float score = scores[now][i];
@@ -646,7 +655,7 @@ void main() {
                 if (sides_of(probe) == 3) sides = max(ground(move + probe.cells.y), ground(move + probe.cells.z));
                 score += weight * rate(kind, height, sides, probe.what.y, probe.what.z, intBitsToFloat(probe.weight_depth.y));
             }
-            if (score + possible > (coarse ? coarse_needed : needed)) {
+            if (score + hope > limit) {
                 uint slot = atomicAdd(left, 1u);
                 moves[1 - now][slot] = number;
                 scores[1 - now][slot] = score;

@@ -24,10 +24,15 @@ const float SEA = 63.0;
 uint start;
 // The tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
 uint four(int octave, int index) { return shuffled[start + uint(octave * 196 + index)]; }
-vec4 offset(int octave) {
-    uint at = start + uint(octave * 196 + 192);
-    return uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
+// Where each of them starts is needed every time, and is only a few numbers.
+shared vec4 offsets[8];
+void fetch_offsets(uint thread) {
+    for (uint i = thread; i < 8u; i += 128u) {
+        uint at = start + i * 196u + 192u;
+        offsets[i] = uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
+    }
 }
+vec4 offset(int octave) { return offsets[octave]; }
 int ends(int octave, int index) {
     index &= 255;
     return int(four(octave, index >> 2) >> ((index & 3) << 3) & 255u);
@@ -460,6 +465,8 @@ void main() {
     if (seed >= count) return;
     start = seed * 8u * 196u;
     
+    fetch_offsets(thread);
+    barrier();
     for (int i = int(thread); i < size.x * size.y; i += 128) heights[i] = float(estimate(origin + ivec2(i % size.x, i / size.x) * step_size));
     if (thread == 0u) { best = 0u; close[0] = 0u; close[1] = 0u; }
     barrier();
