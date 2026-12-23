@@ -327,9 +327,22 @@ impl Generator {
     }
 
     fn sieve(&self) -> Program {
-        let mut programs = self.ways().into_iter().map(|influences| self.without(&influences, influences.len() * SIEVE_WITHOUT / 100));
-        let first = programs.next().unwrap_or_default().0;
-        programs.filter(|(program, error)| *error <= LARGEST_ERROR && program.work_per_seed() < first.work_per_seed()).map(|(program, _)| program).next().unwrap_or(first)
+        let ways = self.ways();
+        let half = |influences: &Influences| influences.len() * SIEVE_WITHOUT / 100;
+        let first = self.without(&ways[0], half(&ways[0])).0;
+
+        // Only better than the first when the ground stays about right.
+        for influences in &ways[1..] {
+            for count in (1..=half(influences)).rev() {
+                let (program, error) = self.without(influences, count);
+
+                if error <= LARGEST_ERROR {
+                    return if program.work_per_seed() < first.work_per_seed() { program } else { first };
+                }
+            }
+        }
+
+        first
     }
 
     /// Leaves out as many octaves as possible while the ground stays about the same.
