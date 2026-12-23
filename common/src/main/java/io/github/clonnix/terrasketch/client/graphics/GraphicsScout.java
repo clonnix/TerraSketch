@@ -453,7 +453,8 @@ final class GraphicsScout implements SeedSearch.BulkScout {
                     String.format(Locale.ROOT, "%.2f", this.sieveTime / 1.0e3 / this.allSeeds), String.format(Locale.ROOT, "%.2f", this.lookTime / 1.0e3 / this.allSeeds),
                     this.passedSeeds == 0L ? "There was no coarse look" : String.format(Locale.ROOT, "%.1f%% passed the coarse look, which now needs %.2f", this.passedSeeds * 100.0 / this.allSeeds, this.coarseNeeded),
                     this.share == null ? "There is no sieve" : !this.share.helps() ? "The sieve does not help here"
-                            : String.format(Locale.ROOT, "The sieve lets %.1f%% through, with about %.0f%% of the good seeds", this.share.share() * 100.0, this.share.kept() * 100.0));
+                            : String.format(Locale.ROOT, "The sieve lets %.1f%% through, with ", this.share.share() * 100.0)
+                            + (this.share.isKnown() ? String.format(Locale.ROOT, "about %.0f%%", this.share.kept() * 100.0) : "an unknown part") + " of the good seeds");
         }
     }
 

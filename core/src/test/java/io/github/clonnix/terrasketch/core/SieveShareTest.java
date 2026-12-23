@@ -40,7 +40,8 @@ class SieveShareTest {
                 share.addFind(i < 4 ? 0.9 : random.nextDouble() * 0.8, (int) ((0.8 - rank * 0.3) * SieveShare.SCORES) - 1);
             }
 
-            share.add(counts, 2000 * SIFTING, through, through * LOOKING);
+            // Starting again takes a moment, which says nothing about the seeds.
+            share.add(counts, 2000 * SIFTING * (whole ? 4.0 : 1.0), through, through * LOOKING);
         }
 
         return share;

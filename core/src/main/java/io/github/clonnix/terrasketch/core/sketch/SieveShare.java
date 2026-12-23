@@ -26,6 +26,8 @@ public final class SieveShare {
     private static final int MOST_FINDS = 400;
     /** What older batches are still worth after a new one. */
     private static final double MEMORY = 0.98;
+    /** How much slower the sieve may get with every batch. */
+    private static final double SLOWER = 1.01;
     /** One in this many batches goes through whole, and fewer as soon as enough is known. */
     private static final int OFTEN = 8;
     private static final int RARELY = 128;
@@ -36,11 +38,16 @@ public final class SieveShare {
     private long wholeSeeds;
     private int findCount;
     private double siftedSeeds;
-    private double siftedTime;
+    /**
+     * What the sieve costs for a seed. The time hardly depends on the seed, but a card can take a while to start when it did
+     * not run for a moment. So this is the best time lately.
+     */
+    private double siftCost = Double.POSITIVE_INFINITY;
     private double lookedSeeds;
     private double lookedTime;
     private double share = FIRST;
     private double kept = 1.0;
+    private boolean known;
     private int turn;
 
     /** Whether the next batch should go through whole, to learn from it. */
@@ -63,7 +70,7 @@ public final class SieveShare {
         }
 
         this.siftedSeeds = this.siftedSeeds * MEMORY + seeds;
-        this.siftedTime = this.siftedTime * MEMORY + sifting;
+        this.siftCost = Math.min(this.siftCost * SLOWER, sifting / Math.max(1.0, seeds));
         this.lookedSeeds = this.lookedSeeds * MEMORY + looked;
         this.lookedTime = this.lookedTime * MEMORY + looking;
         this.choose();
@@ -100,11 +107,11 @@ public final class SieveShare {
             return;
         }
 
-        double sift = this.siftedTime / this.siftedSeeds;
         double look = this.lookedTime / this.lookedSeeds;
         // The part of all seeds that has to get through for each find to be one of them.
         double[] ranks = this.finds.stream().limit(good).mapToDouble(find -> this.partAbove(find.sieve)).sorted().toArray();
         double best = 1.0 / Math.max(1.0e-12, look);
+        this.known = true;
         this.share = 1.0;
         this.kept = 1.0;
 
@@ -116,7 +123,7 @@ public final class SieveShare {
             }
 
             double part = (double) through / ranks.length;
-            double value = part / (sift + next * look);
+            double value = part / (this.siftCost + next * look);
 
             if (value > best) {
                 best = value;
@@ -163,7 +170,12 @@ public final class SieveShare {
         return this.share;
     }
 
-    /** How many of the good seeds get through, as far as it is known. */
+    /** Whether it has seen enough good seeds to know what it does. */
+    public boolean isKnown() {
+        return this.known;
+    }
+
+    /** How many of the good seeds get through, as soon as it is known. */
     public double kept() {
         return this.kept;
     }
