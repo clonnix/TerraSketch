@@ -3,7 +3,7 @@ layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer Seeds { uvec4 seeds[]; };
 // Written four at a time, because every single write is a lot of work for the memory.
 layout(std430, binding = 1) writeonly buffer Tables { uvec4 result[]; };
-layout(std140, binding = 0) uniform Names { uvec4 names[352]; };
+layout(std140, binding = 0) uniform Names { uvec4 names[400]; };
 layout(location = 0) uniform uint count;
 // Which seeds are left if there was a sieve, with the score that they had there.
 layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
@@ -103,13 +103,13 @@ void main() {
         table[first] ^= (a ^ b) << ((i & 3u) << 3);
         table[second] ^= (a ^ b) << ((other & 3u) << 3);
     }
-    uvec4 own_layers = names[60u * 3u + octave];
-    ivec4 region = ivec4(names[60u * 4u]);
-    int step_size = int(names[60u * 4u + 1u].x);
+    uvec4 own_layers = names[68u * 3u + octave];
+    ivec4 region = ivec4(names[68u * 4u]);
+    int step_size = int(names[68u * 4u + 1u].x);
     for (uint layer = own_layers.x; layer < own_layers.y; layer++) {
-        uvec4 what = names[242u + layer * 2u];
-        vec3 layout_of = uintBitsToFloat(names[242u + layer * 2u + 1u].xyz);
-        uint start = seed * 629u + what.x;
+        uvec4 what = names[274u + layer * 2u];
+        vec3 layout_of = uintBitsToFloat(names[274u + layer * 2u + 1u].xyz);
+        uint start = seed * 757u + what.x;
         int cells = int(what.y);
         ivec2 clear = what.z == 1u ? ivec2(~3) : ivec2(~0);
         ready_count = 0u;
@@ -143,7 +143,7 @@ void main() {
         while ((ready_count & 3u) != 0u) put(0u);
     }
     if (own_layers.z != 0xffffffffu) {
-        uint start = seed * 629u + own_layers.z;
+        uint start = seed * 757u + own_layers.z;
         // The last lookup only decides between 16 directions, so those of two neighbours fit in one byte.
         for (uint i = 0u; i < 64u; i += 4u) result[start + (i >> 2)] = uvec4(two_ways(i), two_ways(i + 1u), two_ways(i + 2u), two_ways(i + 3u));
         // Most noise is read at height 0 only, where the first two of three lookups are always the same ones.

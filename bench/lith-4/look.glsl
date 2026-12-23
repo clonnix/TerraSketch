@@ -13,7 +13,7 @@ layout(location = 2) uniform int step_size;
 layout(location = 3) uniform float needed;
 layout(location = 4) uniform bool lenient;
 layout(location = 5) uniform uint most_results;
-layout(std140, binding = 0) uniform Numbers { vec4 numbers[503]; };
+layout(std140, binding = 0) uniform Numbers { vec4 numbers[1279]; };
 layout(location = 6) uniform ivec2 origin;
 layout(location = 7) uniform int columns;
 // The coarse probes come first, and only seeds with more than this go on to the others.
@@ -38,17 +38,21 @@ shared uint best;
 const int SEA = 63;
 uint start;
 // Whole tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
-uint four(int octave, int index) { return shuffled[start + 1536u + uint(octave * 196 + index)]; }
+uint four(int octave, int index) { return shuffled[start + 2048u + uint(octave * 196 + index)]; }
 // Where each of them starts is needed every time, and is only a few numbers.
 shared vec4 offsets[5];
-shared uvec2 near_words[768];
+shared uint corners[1536];
+shared uvec2 near_words[1024];
 uvec2 window(int at) { return near_words[at]; }
+void unpack_corners(uint thread);
 void fetch(uint thread) {
-    for (uint i = thread; i < 768u; i += 128u) near_words[i] = uvec2(shuffled[start + i * 2u], shuffled[start + i * 2u + 1u]);
+    for (uint i = thread; i < 1024u; i += 128u) near_words[i] = uvec2(shuffled[start + i * 2u], shuffled[start + i * 2u + 1u]);
     for (uint i = thread; i < 5u; i += 128u) {
-        uint at = start + 1536u + i * 196u + 192u;
+        uint at = start + 2048u + i * 196u + 192u;
         offsets[i] = uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
     }
+    barrier();
+    unpack_corners(thread);
 }
 vec4 offset(int octave) { return offsets[octave]; }
 int ends(int octave, int index) {
@@ -109,17 +113,40 @@ vec3 sloped_perlin(int octave, vec2 place) {
 // Which place of the lattice this is, for layers that have one number for each of those.
 int lattice;
 struct Window { vec2 at; vec3 corner, east, south, both; };
-Window window_of(int code, vec2 place) {
+// What a corner adds to the east, at itself, and to the south, in one number. Those become the digits of numbers between 1 and
+// 2, because a card needs much longer to turn a whole number into one with a fraction.
+uint packed(vec3 corner) {
+    uvec3 parts = uvec3(ivec3(round(corner * vec3(1023.0, 511.0, 1023.0))) + ivec3(1023, 511, 1023));
+    return parts.x << 21 | parts.z << 10 | parts.y;
+}
+vec3 unpacked(uint corner) {
+    return uintBitsToFloat(uvec3(corner >> 9 & 0x7ff000u, corner << 13 & 0x7fe000u, corner << 2 & 0x7ff000u) | 0x3f800000u)
+        * vec3(2048.0 / 1023.0, 1024.0 / 511.0, 2048.0 / 1023.0) - vec3(3071.0 / 1023.0, 1535.0 / 511.0, 3071.0 / 1023.0);
+}
+void unpack_corners(uint thread) {
+    for (uint i = thread; i < 1536u; i += 128u) {
+        vec4 two = numbers[417 + int(i >> 1)];
+        ivec2 what = ivec2((i & 1u) == 0u ? two.xy : two.zw);
+        ivec2 all = ivec2(window(what.x >> 3)) >> ((what.x & 7) << 2);
+        vec2 height = uintBitsToFloat(window(what.y));
+        corners[i] = packed(way(all.x) * vec3(1.0, height.x, 1.0) * (1.0 - height.y) + way(all.y) * vec3(1.0, height.x - 1.0, 1.0) * height.y);
+    }
+}
+Window window_of(int code, int corners_at, vec2 place) {
     int first = code >> 7, cells = code & 63;
     place += uintBitsToFloat(window(first));
-    vec2 height = uintBitsToFloat(window(first + 1));
     vec2 cell = floor(place);
+    if (cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
+    ivec2 c = ivec2(cell);
+    if ((code & 64) != 0) {
+        int at = corners_at + c.x * (cells + 1) + c.y;
+        return Window(place - cell, unpacked(corners[at]), unpacked(corners[at + cells + 1]), unpacked(corners[at + 1]), unpacked(corners[at + cells + 2]));
+    }
+    vec2 height = uintBitsToFloat(window(first + 1));
     ivec4 all;
     if (cells == 0) {
         all = ivec4(window(first + 2 + (lattice >> 1))[lattice & 1]) >> ivec4(0, 8, 16, 24);
     } else {
-        cell = clamp(cell, 0.0, float(cells - 1));
-        ivec2 c = ivec2(cell);
         int part = c.y / 7, parts = (cells + 7 - 1) / 7;
         int line = first + 2 + c.x * parts + part;
         all = ivec4(window(line), window(line + parts)) >> (c.y - part * 7 << 2);
@@ -132,14 +159,14 @@ vec4 ends_of(Window w) {
     return vec4(dot(w.corner.xz, w.at) + w.corner.y, dot(w.east.xz, w.at - vec2(1.0, 0.0)) + w.east.y,
         dot(w.south.xz, w.at - vec2(0.0, 1.0)) + w.south.y, dot(w.both.xz, w.at - 1.0) + w.both.y);
 }
-float window_perlin(int code, vec2 place) {
-    Window w = window_of(code, place);
+float window_perlin(int code, int corners_at, vec2 place) {
+    Window w = window_of(code, corners_at, place);
     vec2 s = w.at * w.at * w.at * (w.at * (w.at * 6.0 - 15.0) + 10.0);
     vec4 all = ends_of(w);
     return mix(mix(all.x, all.y, s.x), mix(all.z, all.w, s.x), s.y);
 }
-vec3 sloped_window(int code, vec2 place) {
-    Window w = window_of(code, place);
+vec3 sloped_window(int code, int corners_at, vec2 place) {
+    Window w = window_of(code, corners_at, place);
     vec2 s = w.at * w.at * w.at * (w.at * (w.at * 6.0 - 15.0) + 10.0);
     vec2 change = 30.0 * w.at * w.at * (w.at * (w.at - 2.0) + 1.0);
     vec4 all = ends_of(w);
@@ -152,7 +179,7 @@ float flat_noise(int first, int end, vec2 p) {
     float sum = 0.0;
     for (int i = first; i < end; i++) {
         vec4 layer = numbers[i];
-        sum += layer.y * (layer.w >= 0.0 ? window_perlin(int(layer.w), p * layer.x) : flat_perlin(int(layer.z), p * layer.x));
+        sum += layer.y * (layer.w >= 0.0 ? window_perlin(int(layer.w), int(layer.z), p * layer.x) : flat_perlin(int(layer.z), p * layer.x));
     }
     return sum;
 }
@@ -160,7 +187,7 @@ vec3 sloped_noise(int first, int end, vec2 p) {
     vec3 sum = vec3(0.0);
     for (int i = first; i < end; i++) {
         vec4 layer = numbers[i];
-        sum += layer.y * vec3(1.0, layer.xx) * (layer.w >= 0.0 ? sloped_window(int(layer.w), p * layer.x) : sloped_perlin(int(layer.z), p * layer.x));
+        sum += layer.y * vec3(1.0, layer.xx) * (layer.w >= 0.0 ? sloped_window(int(layer.w), int(layer.z), p * layer.x) : sloped_perlin(int(layer.z), p * layer.x));
     }
     return sum;
 }
@@ -232,13 +259,13 @@ float fast_0_0(vec3 place) {
     }
     return sum;
 }
-float fast_1_63(vec3 place) {
+float fast_1_15(vec3 place) {
     int seed = int(world.x) + 64209406;
     place *= 0.0014;
     place = dot(place, vec3(2.0 / 3.0)) - place;
     float sum = 0.0, weight = 0.27105558;
-    for (int i = 0; i < 6; i++) {
-        if ((63u >> i & 1u) != 0u) { float noise = fast_simplex(seed, place); sum += (1.0 - 2.0 * abs(noise)) * weight; }
+    for (int i = 0; i < 4; i++) {
+        if ((15u >> i & 1u) != 0u) { float noise = fast_simplex(seed, place); sum += (1.0 - 2.0 * abs(noise)) * weight; }
         seed++;
         place *= 1.2;
         weight *= 0.8;
@@ -258,26 +285,26 @@ float fast_2_0(vec3 place) {
     }
     return sum;
 }
-float fast_3_3(vec3 place) {
+float fast_3_0(vec3 place) {
     int seed = int(world.x) + 2663424;
     place *= 0.00325;
     place = dot(place, vec3(2.0 / 3.0)) - place;
     float sum = 0.0, weight = 0.4040721;
-    for (int i = 0; i < 2; i++) {
-        if ((3u >> i & 1u) != 0u) { float noise = fast_simplex(seed, place); sum += (1.0 - 2.0 * abs(noise)) * weight; }
+    for (int i = 0; i < 0; i++) {
+        if ((0u >> i & 1u) != 0u) { float noise = fast_simplex(seed, place); sum += (1.0 - 2.0 * abs(noise)) * weight; }
         seed++;
         place *= 1.6;
         weight *= 0.6;
     }
     return sum;
 }
-float fast_4_1(vec3 place) {
+float fast_4_0(vec3 place) {
     int seed = int(world.x) + 7264782;
     place *= 0.00325;
     place = dot(place, vec3(2.0 / 3.0)) - place;
     float sum = 0.0, weight = 0.4040721;
-    for (int i = 0; i < 1; i++) {
-        if ((1u >> i & 1u) != 0u) { float noise = fast_simplex(seed, place); sum += (1.0 - 2.0 * abs(noise)) * weight; }
+    for (int i = 0; i < 0; i++) {
+        if ((0u >> i & 1u) != 0u) { float noise = fast_simplex(seed, place); sum += (1.0 - 2.0 * abs(noise)) * weight; }
         seed++;
         place *= 1.6;
         weight *= 0.6;
@@ -1019,7 +1046,7 @@ float depth(ivec2 place) {
     vec3 here = vec3(place.x, 63, place.y), column = vec3(place.x & ~3, 0, place.y & ~3);
     float sums[40];
     for (int n = 0; n < 40; n++) {
-        vec4 what = numbers[369 + n];
+        vec4 what = numbers[377 + n];
         sums[n] = flat_noise(int(what.x), int(what.y), (n < 40 ? column : here).xz + what.zw);
     }
     v0 = 0.64600694;
@@ -1214,7 +1241,7 @@ float depth(ivec2 place) {
     v196 = v99 + v28;
     v197 = spline_40();
     v198 = 10000.0;
-    v199 = fast_1_63(column * vec3(0.35, 0.0, 0.35) + vec3(v198, 0.0, 0.0));
+    v199 = fast_1_15(column * vec3(0.35, 0.0, 0.35) + vec3(v198, 0.0, 0.0));
     v200 = fast_2_0(column * vec3(0.35, 0.0, 0.35) + vec3(0.0, 0.0, v198));
     v201 = v200 * 0.6 + 0.0;
     v202 = max(v199, v201);
@@ -1235,8 +1262,8 @@ float depth(ivec2 place) {
     v217 = v208 * v216;
     v218 = spline_43();
     v219 = -10000.0;
-    v220 = fast_3_3(column * vec3(0.35, 0.0, 0.35) + vec3(v219, 0.0, 0.0));
-    v221 = fast_4_1(column * vec3(0.35, 0.0, 0.35) + vec3(0.0, 0.0, v219));
+    v220 = fast_3_0(column * vec3(0.35, 0.0, 0.35) + vec3(v219, 0.0, 0.0));
+    v221 = fast_4_0(column * vec3(0.35, 0.0, 0.35) + vec3(0.0, 0.0, v219));
     v222 = v221 * 0.8 + 0.0;
     v223 = max(v220, v222);
     v224 = v218 * v223;
@@ -1366,11 +1393,11 @@ int estimate(ivec2 place) {
     int low = 0, high = 94;
     while (low < high) {
         int middle = (low + high) / 2;
-        if (numbers[409 + middle].x <= at) low = middle + 1; else high = middle;
+        if (numbers[1185 + middle].x <= at) low = middle + 1; else high = middle;
     }
-    vec2 from = numbers[409 + max(low - 1, 0)].xy;
+    vec2 from = numbers[1185 + max(low - 1, 0)].xy;
     if (low == 0 || low == 94) return int(from.y);
-    vec2 to = numbers[409 + low].xy;
+    vec2 to = numbers[1185 + low].xy;
     return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
 }
 
@@ -1425,7 +1452,7 @@ void main() {
     uint thread = gl_LocalInvocationID.x;
     uint seed = gl_WorkGroupID.x;
     if (seed >= seed_count()) return;
-    start = seed * 2516u;
+    start = seed * 3028u;
     find_world(seed_at(seed));
     uvec2 close = close_at(seed);
     fetch(thread);
