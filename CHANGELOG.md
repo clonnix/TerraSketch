@@ -18,6 +18,7 @@
 - The graphics card looks at about twice as many seeds, because more of them fit in its fast memory, and slopes follow from one reading of a noise instead of three
 - A sieve sorts out most seeds with a few very rough heights before the graphics card really looks at them. It learns how strict it can be for each drawing and terrain
 - Heights are estimated with the part of a mod's formulas that says the most about the ground, which makes searching with JJThunder To The Max faster, and more than ten times faster on Minecraft 26.2
+- Lithosphere is searched by the native code and the graphics card, too, which is more than ten times faster
 - The islands of Tectonic 3.1 are searched by the native code and the graphics card, too
 - Caves are only calculated for worlds that would be the new best one, so twice as many worlds get compared exactly
 - The game keeps running while slow terrain mods such as Sprez's Realistic Terrain Generator answer questions

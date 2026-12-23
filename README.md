@@ -87,7 +87,7 @@ more you draw, the rarer that is. A drawing with many details may never reach it
   uses the one that tells the most about it.
 - For the first look, TerraSketch measures how much every layer of noise changes the ground, and leaves out the ones that
   hardly do. That works for every terrain mod. The worlds that are left are compared with the exact heights.
-- Terrain with formulas that they do not know, like Lithosphere, is searched with the game's own code. That is slower.
+- Terrain with formulas that they do not know is searched with the game's own code. That is slower.
 
 ## Works with
 
@@ -145,6 +145,9 @@ Some ideas for the search come from other seed finders, all with the MIT License
 [Cubiomes](https://github.com/Cubitect/cubiomes) by Cubitect (noise at a single height),
 [MountainRangeFinder](https://github.com/Daveofthecave/MountainRangeFinder) by Daveofthecave (the largest noise first) and
 [JUNO](https://github.com/xu-shawn/JUNO-Project) by Justin Parker (no small shifts on the graphics card).
+
+The noise of Lithosphere and some other mods is a translation of [FastNoiseLite](https://github.com/Auburn/FastNoiseLite) by
+Jordan Peck and contributors (MIT License).
 
 The screen uses the font Hanken Grotesk (SIL Open Font License) and icons from Lucide (ISC License). Their licenses are
 in the mod file.
