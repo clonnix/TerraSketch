@@ -13,7 +13,7 @@ layout(location = 2) uniform int step_size;
 layout(location = 3) uniform float needed;
 layout(location = 4) uniform bool lenient;
 layout(location = 5) uniform uint most_results;
-layout(std140, binding = 0) uniform Numbers { vec4 numbers[578]; };
+layout(std140, binding = 0) uniform Numbers { vec4 numbers[503]; };
 layout(location = 6) uniform ivec2 origin;
 layout(location = 7) uniform int columns;
 // The coarse probes come first, and only seeds with more than this go on to the others.
@@ -40,12 +40,12 @@ uint start;
 // Whole tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
 uint four(int octave, int index) { return shuffled[start + 2048u + uint(octave * 196 + index)]; }
 // Where each of them starts is needed every time, and is only a few numbers.
-shared vec4 offsets[42];
+shared vec4 offsets[6];
 shared uint near_words[2048];
 uint window(int at) { return near_words[at]; }
 void fetch(uint thread) {
     for (uint i = thread; i < 2048u; i += 128u) near_words[i] = shuffled[start + i];
-    for (uint i = thread; i < 42u; i += 128u) {
+    for (uint i = thread; i < 6u; i += 128u) {
         uint at = start + 2048u + i * 196u + 192u;
         offsets[i] = uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
     }
@@ -115,7 +115,7 @@ Window window_of(int code, vec2 place) {
     vec2 cell = floor(place);
     if (cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
     ivec2 c = ivec2(cell);
-    int all = int(window(first + 4 + (cells == 0 ? lattice : c.y * cells + c.x)));
+    int all = int(window(first + 4 + (cells == 0 ? lattice : c.x * cells + c.y)));
     vec2 height = uintBitsToFloat(uvec2(window(first + 2), window(first + 3)));
     vec3 under = vec3(1.0, height.x, 1.0) * (1.0 - height.y), over = vec3(1.0, height.x - 1.0, 1.0) * height.y;
     return Window(place - cell, way(all) * under + way(all >> 4) * over, way(all >> 8) * under + way(all >> 12) * over,
@@ -290,174 +290,6 @@ float fast_5_0(vec3 place) {
     }
     return sum;
 }
-
-uvec2 java_state;
-uvec2 plus(uvec2 a, uvec2 b) { uint carry; uint low = uaddCarry(a.x, b.x, carry); return uvec2(low, a.y + b.y + carry); }
-// The lower 64 bits of a whole number times one with 64 bits.
-uvec2 times(int a, uvec2 b) {
-    uint high, low;
-    umulExtended(uint(a), b.x, high, low);
-    return uvec2(low, high + uint(a) * b.y + (a < 0 ? 0u - b.x : 0u));
-}
-int java_next(int bits) {
-    uint high, low;
-    umulExtended(java_state.x, 3740067437u, high, low);
-    java_state = plus(uvec2(low, high + java_state.x * 5u + java_state.y * 3740067437u), uvec2(11u, 0u));
-    java_state.y &= 65535u;
-    return int(java_state.y << (bits - 16) | java_state.x >> (48 - bits));
-}
-int java_below(int bound) {
-    if ((bound & bound - 1) == 0) return java_next(31) >> 31 - findMSB(bound);
-    // The last numbers would make some results more likely, so they are thrown away.
-    int number = java_next(31), result = number % bound;
-    while (number - result > 2147483647 - (bound - 1)) { number = java_next(31); result = number % bound; }
-    return result;
-}
-struct Nearest { float first, second, value; ivec2 one, two; };
-Nearest nearest(ivec2 place, int width, int reach, int metric, uvec2 salt) {
-    Nearest found = Nearest(1e30, 1e30, 0.0, ivec2(0), ivec2(0));
-    ivec2 cell = ivec2(floor(vec2(place) / float(width)));
-    // Large numbers with a fraction are not exact.
-    cell += ivec2(greaterThanEqual(place, (cell + 1) * width)) - ivec2(lessThan(place, cell * width));
-    for (int i = 0; i < 9; i++) {
-        ivec2 at = cell + ivec2(i % 3, i / 3) - 1;
-        uvec2 seed = plus(plus(plus(times(at.x, uvec2(2570712328u, 79u)), times(at.y, uvec2(4048968661u, 30u))), world), salt);
-        java_state = uvec2(seed.x ^ 3740067437u, (seed.y ^ 5u) & 65535u);
-        ivec2 point = at * width;
-        point.x += java_below(reach + 1);
-        point.y += java_below(reach + 1);
-        float value = float(java_next(24)) * 5.9604645e-8;
-        vec2 far = vec2(point - place);
-        float distance = metric == 0 ? length(far) : metric == 1 ? dot(far, far) : metric == 2 ? abs(far.x) + abs(far.y) : max(abs(far.x), abs(far.y));
-        // The game goes through them in another order, which only matters when two are equally far away.
-        if (distance < found.first) {
-            found.second = found.first; found.two = found.one;
-            found.first = distance; found.one = point; found.value = value;
-        } else if (distance < found.second) {
-            found.second = distance; found.two = point;
-        }
-    }
-    return found;
-}
-bool is_within(float value, float low, float high) { return value >= low && value <= high; }
-float p83_v2, p83_v3, p83_v4, p83_v18, p83_v19, p83_v20, p83_v21, p83_v22, p83_v23, p83_v24, p83_v25, p83_v26, p83_v27, p83_v28, p83_v31, p83_v32, p83_v33, p83_v34, p83_v35, p83_v36, p83_v37, p83_v38, p83_v39, p83_v40, p83_v41, p83_v42, p83_v43, p83_v44, p83_v45, p83_v46, p83_v47, p83_v48, p83_v49, p83_v50, p83_v51, p83_v52, p83_v53, p83_v76, p83_v78, p83_v79, p83_v80, p83_v81, p83_v82, p83_v83;
-float p83_spline_4() {
-    float at = p83_v21, from = -1.0;
-    int i = 0;
-    if (at >= -1.0) { i = 1; from = -1.0; }
-    if (at >= 1.999999) { i = 2; from = 1.999999; }
-    vec4 parts = numbers[0 + i];
-    float t = at - from;
-    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
-}
-float p83_spline_5() {
-    float at = p83_v27, from = -1.55;
-    int i = 0;
-    if (at >= -1.55) { i = 1; from = -1.55; }
-    if (at >= 0.0) { i = 2; from = 0.0; }
-    if (at >= 1.25) { i = 3; from = 1.25; }
-    if (at >= 2.5) { i = 4; from = 2.5; }
-    if (at >= 4.5) { i = 5; from = 4.5; }
-    vec4 parts = numbers[3 + i];
-    float t = at - from;
-    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
-}
-float p83_spline_7() {
-    float at = p83_v34, from = 0.0;
-    int i = 0;
-    if (at >= 0.0) { i = 1; from = 0.0; }
-    if (at >= 1.0) { i = 2; from = 1.0; }
-    vec4 parts = numbers[9 + i];
-    float t = at - from;
-    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
-}
-float p83_spline_8() {
-    float at = p83_v37, from = 0.0;
-    int i = 0;
-    if (at >= 0.0) { i = 1; from = 0.0; }
-    if (at >= 0.2) { i = 2; from = 0.2; }
-    if (at >= 0.201) { i = 3; from = 0.201; }
-    if (at >= 0.35) { i = 4; from = 0.35; }
-    if (at >= 1.1) { i = 5; from = 1.1; }
-    if (at >= 10.0) { i = 6; from = 10.0; }
-    vec4 parts = numbers[12 + i];
-    float t = at - from;
-    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
-}
-float p83_spline_9() {
-    float at = p83_v50, from = -0.1;
-    int i = 0;
-    if (at >= -0.1) { i = 1; from = -0.1; }
-    if (at >= -0.07) { i = 2; from = -0.07; }
-    if (at >= 0.05) { i = 3; from = 0.05; }
-    if (at >= 0.3) { i = 4; from = 0.3; }
-    if (at >= 1.0) { i = 5; from = 1.0; }
-    vec4 parts = numbers[19 + i];
-    float t = at - from;
-    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
-}
-float p83_spline_10() {
-    float at = p83_v52, from = -1.0;
-    int i = 0;
-    if (at >= -1.0) { i = 1; from = -1.0; }
-    if (at >= 1.0) { i = 2; from = 1.0; }
-    vec4 parts = numbers[25 + i];
-    float t = at - from;
-    return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
-}
-float at_83(vec3 here) {
-    vec3 column = vec3(floor(here.x * 0.25) * 4.0, 0.0, floor(here.z * 0.25) * 4.0);
-    float sums[9];
-    for (int n = 0; n < 9; n++) {
-        vec4 what = numbers[66 + n];
-        sums[n] = flat_noise(int(what.x), int(what.y), (n < 9 ? column : here).xz + what.zw);
-    }
-    p83_v2 = sums[0];
-    p83_v3 = abs(p83_v2);
-    p83_v4 = p83_v3 * 1.5 + 0.0;
-    p83_v18 = sums[1];
-    p83_v19 = p83_v18 * 0.9 + 0.0;
-    p83_v20 = abs(p83_v19);
-    p83_v21 = p83_v20 * 3.0 + -0.3;
-    p83_v22 = p83_spline_4();
-    p83_v23 = sums[2];
-    p83_v24 = abs(p83_v23);
-    p83_v25 = p83_v24 * 0.45 + -0.65250003;
-    p83_v26 = p83_v22 + p83_v25;
-    p83_v27 = p83_v26 * 3.3 + 0.1;
-    p83_v28 = p83_spline_5();
-    p83_v31 = sums[3];
-    p83_v32 = sums[4];
-    p83_v33 = p83_v32 * 0.75 + 0.0;
-    p83_v34 = abs(p83_v33);
-    p83_v35 = p83_spline_7();
-    p83_v36 = p83_v31 * p83_v35;
-    p83_v37 = p83_v36 * 1.0 + -0.01;
-    p83_v38 = p83_spline_8();
-    p83_v39 = sums[5];
-    p83_v40 = abs(p83_v39);
-    p83_v41 = sums[6];
-    p83_v42 = abs(p83_v41);
-    p83_v43 = min(p83_v40, p83_v42);
-    p83_v44 = p83_v43 * 0.7 + 0.0;
-    p83_v45 = sums[7];
-    p83_v46 = abs(p83_v45);
-    p83_v47 = p83_v46 * -0.2 + 0.0;
-    p83_v48 = p83_v44 + p83_v47;
-    p83_v49 = p83_v48 * 1.0 + -0.1;
-    p83_v50 = p83_v38 + p83_v49;
-    p83_v51 = p83_spline_9();
-    p83_v52 = p83_v51 * 1.75 + -0.75;
-    p83_v53 = p83_spline_10();
-    p83_v76 = 1.0;
-    p83_v78 = sums[8];
-    p83_v79 = 0.0;
-    p83_v80 = p83_v78 >= 0.1 && p83_v78 < 1000.0 ? p83_v76 : p83_v79;
-    p83_v81 = p83_v53 >= -0.35 && p83_v53 < 1000.0 ? p83_v80 : p83_v79;
-    p83_v82 = p83_v28 >= 1.9 && p83_v28 < 1000.0 ? p83_v81 : p83_v79;
-    p83_v83 = p83_v4 >= 1.4 && p83_v4 < 1000.0 ? p83_v82 : p83_v79;
-    return p83_v83;
-}
 float v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31, v32, v33, v34, v35, v36, v37, v38, v39, v40, v41, v42, v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v62, v63, v64, v65, v66, v67, v68, v69, v70, v71, v72, v73, v74, v75, v77, v84, v85, v86, v87, v88, v89, v90, v91, v92, v93, v94, v95, v96, v97, v98, v99, v100, v101, v102, v103, v104, v105, v106, v107, v108, v109, v110, v111, v112, v113, v114, v115, v116, v117, v118, v119, v120, v121, v122, v123, v124, v125, v126, v127, v128, v129, v130, v131, v132, v133, v134, v135, v136, v137, v138, v139, v140, v141, v142, v143, v144, v145, v146, v147, v148, v149, v150, v151, v152, v153, v154, v155, v156, v157, v158, v159, v160, v161, v162, v163, v164, v165, v166, v167, v168, v169, v170, v171, v172, v173, v174, v175, v176, v177, v178, v179, v180, v181, v182, v183, v184, v185, v186, v187, v188, v189, v190, v191, v192, v193, v194, v195, v196, v197, v198, v199, v200, v201, v202, v203, v204, v205, v206, v207, v208, v209, v210, v211, v212, v213, v214, v215, v216, v217, v218, v219, v220, v221, v222, v223, v224, v225, v226, v227, v228, v229, v230, v231, v232, v233, v234, v235, v236, v237, v238, v239, v240, v241, v242, v243, v244, v245, v246, v247, v248, v249, v250, v251, v252, v253, v254, v255, v256, v257, v258, v259, v260, v261, v262, v263, v264, v265, v266, v267, v268, v269, v270, v271, v272, v273, v274, v275, v276, v277, v278, v279, v280, v281, v282, v283, v284, v285, v286, v287, v288, v289, v290, v291, v292, v293, v294, v295, v296, v297, v298, v299, v300, v301, v302, v303, v304, v305, v306, v307, v308, v309, v310, v311, v312, v313, v314, v315, v316, v317, v318, v319, v320, v321, v322, v323, v324, v325, v326, v327, v328, v329, v330, v331, v332, v333, v334, v335, v336, v337, v338, v339, v340, v341, v342;
 float spline_0() {
     float at = v0, from = -0.001;
@@ -465,7 +297,7 @@ float spline_0() {
     if (at >= -0.001) { i = 1; from = -0.001; }
     if (at >= 0.001) { i = 2; from = 0.001; }
     if (at >= 1.0) { i = 3; from = 1.0; }
-    vec4 parts = numbers[75 + i];
+    vec4 parts = numbers[0 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -475,7 +307,7 @@ float spline_1() {
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 0.01) { i = 2; from = 0.01; }
     if (at >= 0.1) { i = 3; from = 0.1; }
-    vec4 parts = numbers[79 + i];
+    vec4 parts = numbers[4 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -484,7 +316,7 @@ float spline_2() {
     int i = 0;
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 0.9965217) { i = 2; from = 0.9965217; }
-    vec4 parts = numbers[83 + i];
+    vec4 parts = numbers[8 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -493,7 +325,7 @@ float spline_3() {
     int i = 0;
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 0.5) { i = 2; from = 0.5; }
-    vec4 parts = numbers[86 + i];
+    vec4 parts = numbers[11 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -502,7 +334,7 @@ float spline_4() {
     int i = 0;
     if (at >= -1.0) { i = 1; from = -1.0; }
     if (at >= 1.999999) { i = 2; from = 1.999999; }
-    vec4 parts = numbers[89 + i];
+    vec4 parts = numbers[14 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -514,7 +346,7 @@ float spline_5() {
     if (at >= 1.25) { i = 3; from = 1.25; }
     if (at >= 2.5) { i = 4; from = 2.5; }
     if (at >= 4.5) { i = 5; from = 4.5; }
-    vec4 parts = numbers[92 + i];
+    vec4 parts = numbers[17 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -523,7 +355,7 @@ float spline_6() {
     int i = 0;
     if (at >= 0.75) { i = 1; from = 0.75; }
     if (at >= 2.0) { i = 2; from = 2.0; }
-    vec4 parts = numbers[98 + i];
+    vec4 parts = numbers[23 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -532,7 +364,7 @@ float spline_7() {
     int i = 0;
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 1.0) { i = 2; from = 1.0; }
-    vec4 parts = numbers[101 + i];
+    vec4 parts = numbers[26 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -545,7 +377,7 @@ float spline_8() {
     if (at >= 0.35) { i = 4; from = 0.35; }
     if (at >= 1.1) { i = 5; from = 1.1; }
     if (at >= 10.0) { i = 6; from = 10.0; }
-    vec4 parts = numbers[104 + i];
+    vec4 parts = numbers[29 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -557,7 +389,7 @@ float spline_9() {
     if (at >= 0.05) { i = 3; from = 0.05; }
     if (at >= 0.3) { i = 4; from = 0.3; }
     if (at >= 1.0) { i = 5; from = 1.0; }
-    vec4 parts = numbers[111 + i];
+    vec4 parts = numbers[36 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -566,7 +398,7 @@ float spline_10() {
     int i = 0;
     if (at >= -1.0) { i = 1; from = -1.0; }
     if (at >= 1.0) { i = 2; from = 1.0; }
-    vec4 parts = numbers[117 + i];
+    vec4 parts = numbers[42 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -578,7 +410,7 @@ float spline_11() {
     if (at >= -0.049) { i = 3; from = -0.049; }
     if (at >= 3.0) { i = 4; from = 3.0; }
     if (at >= 3.001) { i = 5; from = 3.001; }
-    vec4 parts = numbers[120 + i];
+    vec4 parts = numbers[45 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -588,7 +420,7 @@ float spline_12() {
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 1.0) { i = 2; from = 1.0; }
     if (at >= 2.0) { i = 3; from = 2.0; }
-    vec4 parts = numbers[126 + i];
+    vec4 parts = numbers[51 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -600,7 +432,7 @@ float spline_13() {
     if (at >= 0.15) { i = 3; from = 0.15; }
     if (at >= 0.1505) { i = 4; from = 0.1505; }
     if (at >= 0.2) { i = 5; from = 0.2; }
-    vec4 parts = numbers[130 + i];
+    vec4 parts = numbers[55 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -609,7 +441,7 @@ float spline_14() {
     int i = 0;
     if (at >= 0.005) { i = 1; from = 0.005; }
     if (at >= 1.0) { i = 2; from = 1.0; }
-    vec4 parts = numbers[136 + i];
+    vec4 parts = numbers[61 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -618,7 +450,7 @@ float spline_15() {
     int i = 0;
     if (at >= -0.2) { i = 1; from = -0.2; }
     if (at >= 1.6) { i = 2; from = 1.6; }
-    vec4 parts = numbers[139 + i];
+    vec4 parts = numbers[64 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -629,7 +461,7 @@ float spline_16() {
     if (at >= 0.09) { i = 2; from = 0.09; }
     if (at >= 0.091) { i = 3; from = 0.091; }
     if (at >= 2.0) { i = 4; from = 2.0; }
-    vec4 parts = numbers[142 + i];
+    vec4 parts = numbers[67 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -638,7 +470,7 @@ float spline_17() {
     int i = 0;
     if (at >= -0.2) { i = 1; from = -0.2; }
     if (at >= -0.1) { i = 2; from = -0.1; }
-    vec4 parts = numbers[147 + i];
+    vec4 parts = numbers[72 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -649,7 +481,7 @@ float spline_18() {
     if (at >= 0.029203935) { i = 2; from = 0.029203935; }
     if (at >= 0.05765819) { i = 3; from = 0.05765819; }
     if (at >= 0.14971651) { i = 4; from = 0.14971651; }
-    vec4 parts = numbers[150 + i];
+    vec4 parts = numbers[75 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -670,7 +502,7 @@ float spline_19() {
     if (at >= 0.9535572) { i = 12; from = 0.9535572; }
     if (at >= 1.2366369) { i = 13; from = 1.2366369; }
     if (at >= 1.2744253) { i = 14; from = 1.2744253; }
-    vec4 parts = numbers[155 + i];
+    vec4 parts = numbers[80 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -683,7 +515,7 @@ float spline_20() {
     if (at >= 0.64) { i = 4; from = 0.64; }
     if (at >= 0.9) { i = 5; from = 0.9; }
     if (at >= 1.0) { i = 6; from = 1.0; }
-    vec4 parts = numbers[170 + i];
+    vec4 parts = numbers[95 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -694,7 +526,7 @@ float spline_21() {
     if (at >= -0.1) { i = 2; from = -0.1; }
     if (at >= 0.3) { i = 3; from = 0.3; }
     if (at >= 0.4) { i = 4; from = 0.4; }
-    vec4 parts = numbers[177 + i];
+    vec4 parts = numbers[102 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -709,7 +541,7 @@ float spline_22() {
     if (at >= 0.68145597) { i = 6; from = 0.68145597; }
     if (at >= 0.9642525) { i = 7; from = 0.9642525; }
     if (at >= 1.0118377) { i = 8; from = 1.0118377; }
-    vec4 parts = numbers[182 + i];
+    vec4 parts = numbers[107 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -718,7 +550,7 @@ float spline_23() {
     int i = 0;
     if (at >= 0.3) { i = 1; from = 0.3; }
     if (at >= 0.4) { i = 2; from = 0.4; }
-    vec4 parts = numbers[191 + i];
+    vec4 parts = numbers[116 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -727,7 +559,7 @@ float spline_24() {
     int i = 0;
     if (at >= 0.7) { i = 1; from = 0.7; }
     if (at >= 1.3) { i = 2; from = 1.3; }
-    vec4 parts = numbers[194 + i];
+    vec4 parts = numbers[119 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -737,7 +569,7 @@ float spline_25() {
     if (at >= 0.6) { i = 1; from = 0.6; }
     if (at >= 0.6001) { i = 2; from = 0.6001; }
     if (at >= 2.0) { i = 3; from = 2.0; }
-    vec4 parts = numbers[197 + i];
+    vec4 parts = numbers[122 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -746,7 +578,7 @@ float spline_26() {
     int i = 0;
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 3.0) { i = 2; from = 3.0; }
-    vec4 parts = numbers[201 + i];
+    vec4 parts = numbers[126 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -756,7 +588,7 @@ float spline_27() {
     if (at >= -0.5) { i = 1; from = -0.5; }
     if (at >= 0.0) { i = 2; from = 0.0; }
     if (at >= 0.5) { i = 3; from = 0.5; }
-    vec4 parts = numbers[204 + i];
+    vec4 parts = numbers[129 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -769,7 +601,7 @@ float spline_28() {
     if (at >= -0.18) { i = 4; from = -0.18; }
     if (at >= -0.075) { i = 5; from = -0.075; }
     if (at >= 0.3) { i = 6; from = 0.3; }
-    vec4 parts = numbers[208 + i];
+    vec4 parts = numbers[133 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -778,7 +610,7 @@ float spline_29() {
     int i = 0;
     if (at >= -0.1) { i = 1; from = -0.1; }
     if (at >= 0.0) { i = 2; from = 0.0; }
-    vec4 parts = numbers[215 + i];
+    vec4 parts = numbers[140 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -793,7 +625,7 @@ float spline_30() {
     if (at >= -0.13) { i = 6; from = -0.13; }
     if (at >= -0.1) { i = 7; from = -0.1; }
     if (at >= 0.3) { i = 8; from = 0.3; }
-    vec4 parts = numbers[218 + i];
+    vec4 parts = numbers[143 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -802,7 +634,7 @@ float spline_31() {
     int i = 0;
     if (at >= -0.1) { i = 1; from = -0.1; }
     if (at >= 0.0) { i = 2; from = 0.0; }
-    vec4 parts = numbers[227 + i];
+    vec4 parts = numbers[152 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -811,7 +643,7 @@ float spline_32() {
     int i = 0;
     if (at >= 0.6) { i = 1; from = 0.6; }
     if (at >= 2.0) { i = 2; from = 2.0; }
-    vec4 parts = numbers[230 + i];
+    vec4 parts = numbers[155 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -821,7 +653,7 @@ float spline_33() {
     if (at >= -1.0) { i = 1; from = -1.0; }
     if (at >= -0.8) { i = 2; from = -0.8; }
     if (at >= -0.2) { i = 3; from = -0.2; }
-    vec4 parts = numbers[233 + i];
+    vec4 parts = numbers[158 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -831,7 +663,7 @@ float spline_34() {
     if (at >= -0.7) { i = 1; from = -0.7; }
     if (at >= 0.5) { i = 2; from = 0.5; }
     if (at >= 0.75) { i = 3; from = 0.75; }
-    vec4 parts = numbers[237 + i];
+    vec4 parts = numbers[162 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -841,7 +673,7 @@ float spline_35() {
     if (at >= -0.1) { i = 1; from = -0.1; }
     if (at >= 0.5) { i = 2; from = 0.5; }
     if (at >= 0.8) { i = 3; from = 0.8; }
-    vec4 parts = numbers[241 + i];
+    vec4 parts = numbers[166 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -851,7 +683,7 @@ float spline_36() {
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 0.37) { i = 2; from = 0.37; }
     if (at >= 0.72) { i = 3; from = 0.72; }
-    vec4 parts = numbers[245 + i];
+    vec4 parts = numbers[170 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -860,7 +692,7 @@ float spline_37() {
     int i = 0;
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 0.95) { i = 2; from = 0.95; }
-    vec4 parts = numbers[249 + i];
+    vec4 parts = numbers[174 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -878,7 +710,7 @@ float spline_38() {
     if (at >= 0.2) { i = 9; from = 0.2; }
     if (at >= 0.576) { i = 10; from = 0.576; }
     if (at >= 2.9) { i = 11; from = 2.9; }
-    vec4 parts = numbers[252 + i];
+    vec4 parts = numbers[177 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -890,7 +722,7 @@ float spline_39() {
     if (at >= -0.01) { i = 3; from = -0.01; }
     if (at >= 0.55) { i = 4; from = 0.55; }
     if (at >= 1.5) { i = 5; from = 1.5; }
-    vec4 parts = numbers[264 + i];
+    vec4 parts = numbers[189 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -900,7 +732,7 @@ float spline_40() {
     if (at >= -0.7) { i = 1; from = -0.7; }
     if (at >= 0.0) { i = 2; from = 0.0; }
     if (at >= 2.0) { i = 3; from = 2.0; }
-    vec4 parts = numbers[270 + i];
+    vec4 parts = numbers[195 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -911,7 +743,7 @@ float spline_41() {
     if (at >= 0.7) { i = 2; from = 0.7; }
     if (at >= 1.3) { i = 3; from = 1.3; }
     if (at >= 1.6) { i = 4; from = 1.6; }
-    vec4 parts = numbers[274 + i];
+    vec4 parts = numbers[199 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -921,7 +753,7 @@ float spline_42() {
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 1.75) { i = 2; from = 1.75; }
     if (at >= 2.75) { i = 3; from = 2.75; }
-    vec4 parts = numbers[279 + i];
+    vec4 parts = numbers[204 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -932,7 +764,7 @@ float spline_43() {
     if (at >= -0.5) { i = 2; from = -0.5; }
     if (at >= 0.4) { i = 3; from = 0.4; }
     if (at >= 0.8) { i = 4; from = 0.8; }
-    vec4 parts = numbers[283 + i];
+    vec4 parts = numbers[208 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -941,7 +773,7 @@ float spline_44() {
     int i = 0;
     if (at >= -0.5) { i = 1; from = -0.5; }
     if (at >= 1.0) { i = 2; from = 1.0; }
-    vec4 parts = numbers[288 + i];
+    vec4 parts = numbers[213 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -953,7 +785,7 @@ float spline_45() {
     if (at >= 1.3) { i = 3; from = 1.3; }
     if (at >= 1.6) { i = 4; from = 1.6; }
     if (at >= 2.25) { i = 5; from = 2.25; }
-    vec4 parts = numbers[291 + i];
+    vec4 parts = numbers[216 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -964,7 +796,7 @@ float spline_46() {
     if (at >= -0.77) { i = 2; from = -0.77; }
     if (at >= 0.4) { i = 3; from = 0.4; }
     if (at >= 5.0) { i = 4; from = 5.0; }
-    vec4 parts = numbers[297 + i];
+    vec4 parts = numbers[222 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -973,7 +805,7 @@ float spline_47() {
     int i = 0;
     if (at >= -0.3) { i = 1; from = -0.3; }
     if (at >= 0.4) { i = 2; from = 0.4; }
-    vec4 parts = numbers[302 + i];
+    vec4 parts = numbers[227 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -982,7 +814,7 @@ float spline_48() {
     int i = 0;
     if (at >= -0.3) { i = 1; from = -0.3; }
     if (at >= 1.0) { i = 2; from = 1.0; }
-    vec4 parts = numbers[305 + i];
+    vec4 parts = numbers[230 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -991,7 +823,7 @@ float spline_49() {
     int i = 0;
     if (at >= 1.0) { i = 1; from = 1.0; }
     if (at >= 3.0) { i = 2; from = 3.0; }
-    vec4 parts = numbers[308 + i];
+    vec4 parts = numbers[233 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1003,7 +835,7 @@ float spline_50() {
     if (at >= -0.32) { i = 3; from = -0.32; }
     if (at >= 0.6) { i = 4; from = 0.6; }
     if (at >= 0.7) { i = 5; from = 0.7; }
-    vec4 parts = numbers[311 + i];
+    vec4 parts = numbers[236 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1013,7 +845,7 @@ float spline_51() {
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 0.3) { i = 2; from = 0.3; }
     if (at >= 1.1) { i = 3; from = 1.1; }
-    vec4 parts = numbers[317 + i];
+    vec4 parts = numbers[242 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1024,7 +856,7 @@ float spline_52() {
     if (at >= -0.75) { i = 2; from = -0.75; }
     if (at >= -0.3) { i = 3; from = -0.3; }
     if (at >= 0.0) { i = 4; from = 0.0; }
-    vec4 parts = numbers[321 + i];
+    vec4 parts = numbers[246 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1034,7 +866,7 @@ float spline_53() {
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 3.0) { i = 2; from = 3.0; }
     if (at >= 3.001) { i = 3; from = 3.001; }
-    vec4 parts = numbers[326 + i];
+    vec4 parts = numbers[251 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1043,7 +875,7 @@ float spline_54() {
     int i = 0;
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 0.3) { i = 2; from = 0.3; }
-    vec4 parts = numbers[330 + i];
+    vec4 parts = numbers[255 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1053,7 +885,7 @@ float spline_55() {
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 0.05) { i = 2; from = 0.05; }
     if (at >= 1.0) { i = 3; from = 1.0; }
-    vec4 parts = numbers[333 + i];
+    vec4 parts = numbers[258 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1063,7 +895,7 @@ float spline_56() {
     if (at >= 1.0) { i = 1; from = 1.0; }
     if (at >= 2.0) { i = 2; from = 2.0; }
     if (at >= 2.0001) { i = 3; from = 2.0001; }
-    vec4 parts = numbers[337 + i];
+    vec4 parts = numbers[262 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1073,7 +905,7 @@ float spline_57() {
     if (at >= -1.75) { i = 1; from = -1.75; }
     if (at >= 0.75) { i = 2; from = 0.75; }
     if (at >= 1.2) { i = 3; from = 1.2; }
-    vec4 parts = numbers[341 + i];
+    vec4 parts = numbers[266 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1082,7 +914,7 @@ float spline_58() {
     int i = 0;
     if (at >= -1.1) { i = 1; from = -1.1; }
     if (at >= 0.7) { i = 2; from = 0.7; }
-    vec4 parts = numbers[345 + i];
+    vec4 parts = numbers[270 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1091,7 +923,7 @@ float spline_59() {
     int i = 0;
     if (at >= -1.4) { i = 1; from = -1.4; }
     if (at >= 0.7) { i = 2; from = 0.7; }
-    vec4 parts = numbers[348 + i];
+    vec4 parts = numbers[273 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1101,7 +933,7 @@ float spline_60() {
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 0.75) { i = 2; from = 0.75; }
     if (at >= 1.0) { i = 3; from = 1.0; }
-    vec4 parts = numbers[351 + i];
+    vec4 parts = numbers[276 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1112,7 +944,7 @@ float spline_61() {
     if (at >= 0.05) { i = 2; from = 0.05; }
     if (at >= 0.12) { i = 3; from = 0.12; }
     if (at >= 0.32) { i = 4; from = 0.32; }
-    vec4 parts = numbers[355 + i];
+    vec4 parts = numbers[280 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1123,7 +955,7 @@ float spline_62() {
     if (at >= 0.05) { i = 2; from = 0.05; }
     if (at >= 0.1) { i = 3; from = 0.1; }
     if (at >= 0.3) { i = 4; from = 0.3; }
-    vec4 parts = numbers[360 + i];
+    vec4 parts = numbers[285 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1134,7 +966,7 @@ float spline_63() {
     if (at >= 0.050260868) { i = 2; from = 0.050260868; }
     if (at >= 0.104347825) { i = 3; from = 0.104347825; }
     if (at >= 0.30086955) { i = 4; from = 0.30086955; }
-    vec4 parts = numbers[365 + i];
+    vec4 parts = numbers[290 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1143,7 +975,7 @@ float spline_64() {
     int i = 0;
     if (at >= 0.5) { i = 1; from = 0.5; }
     if (at >= 1.0) { i = 2; from = 1.0; }
-    vec4 parts = numbers[370 + i];
+    vec4 parts = numbers[295 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1152,7 +984,7 @@ float spline_65() {
     int i = 0;
     if (at >= 0.55) { i = 1; from = 0.55; }
     if (at >= 1.5) { i = 2; from = 1.5; }
-    vec4 parts = numbers[373 + i];
+    vec4 parts = numbers[298 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1162,7 +994,7 @@ float spline_66() {
     if (at >= 0.0) { i = 1; from = 0.0; }
     if (at >= 1.5) { i = 2; from = 1.5; }
     if (at >= 4.0) { i = 3; from = 4.0; }
-    vec4 parts = numbers[376 + i];
+    vec4 parts = numbers[301 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1172,7 +1004,7 @@ float spline_67() {
     if (at >= -0.001) { i = 1; from = -0.001; }
     if (at >= 0.001) { i = 2; from = 0.001; }
     if (at >= 2.0) { i = 3; from = 2.0; }
-    vec4 parts = numbers[380 + i];
+    vec4 parts = numbers[305 + i];
     float t = at - from;
     return ((parts.w * t + parts.z) * t + parts.y) * t + parts.x;
 }
@@ -1180,7 +1012,7 @@ float depth(ivec2 place) {
     vec3 here = vec3(place.x, 63, place.y), column = vec3(place.x & ~3, 0, place.y & ~3);
     float sums[40];
     for (int n = 0; n < 40; n++) {
-        vec4 what = numbers[444 + n];
+        vec4 what = numbers[369 + n];
         sums[n] = flat_noise(int(what.x), int(what.y), (n < 40 ? column : here).xz + what.zw);
     }
     v0 = 0.64600694;
@@ -1260,8 +1092,7 @@ float depth(ivec2 place) {
     v74 = fast_0_0(column * vec3(0.8, 0.0, 0.8) + vec3(0.0, 0.0, 0.0));
     v75 = v74 * -0.6 + -0.3;
     v77 = v72 * -0.05 + 1.0;
-    Nearest n0 = nearest(ivec2(column.xz), 1900, 1330, 0, uvec2(23784927u, 0u));
-    v84 = is_within(at_83(vec3(n0.one.x, 0.0, n0.one.y)), 0.5, 2.0) ? n0.first : 4000.0;
+    v84 = 4000.0;
     v85 = v84 * 0.003 + 0.0;
     v86 = v77 * v85;
     v87 = spline_15();
@@ -1528,11 +1359,11 @@ int estimate(ivec2 place) {
     int low = 0, high = 94;
     while (low < high) {
         int middle = (low + high) / 2;
-        if (numbers[484 + middle].x <= at) low = middle + 1; else high = middle;
+        if (numbers[409 + middle].x <= at) low = middle + 1; else high = middle;
     }
-    vec2 from = numbers[484 + max(low - 1, 0)].xy;
+    vec2 from = numbers[409 + max(low - 1, 0)].xy;
     if (low == 0 || low == 94) return int(from.y);
-    vec2 to = numbers[484 + low].xy;
+    vec2 to = numbers[409 + low].xy;
     return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
 }
 
@@ -1587,7 +1418,7 @@ void main() {
     uint thread = gl_LocalInvocationID.x;
     uint seed = gl_WorkGroupID.x;
     if (seed >= seed_count()) return;
-    start = seed * 10280u;
+    start = seed * 3224u;
     find_world(seed_at(seed));
     uvec2 close = close_at(seed);
     fetch(thread);

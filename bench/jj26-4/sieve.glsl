@@ -99,7 +99,7 @@ Window window_of(int code, vec2 place) {
     vec2 cell = floor(place);
     if (cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
     ivec2 c = ivec2(cell);
-    int all = int(window(first + 4 + (cells == 0 ? lattice : c.y * cells + c.x)));
+    int all = int(window(first + 4 + (cells == 0 ? lattice : c.x * cells + c.y)));
     vec2 height = uintBitsToFloat(uvec2(window(first + 2), window(first + 3)));
     vec3 under = vec3(1.0, height.x, 1.0) * (1.0 - height.y), over = vec3(1.0, height.x - 1.0, 1.0) * height.y;
     return Window(place - cell, way(all) * under + way(all >> 4) * over, way(all >> 8) * under + way(all >> 12) * over,
@@ -689,7 +689,7 @@ void main() {
     fetch(thread);
     barrier();
     for (int i = int(thread); i < size.x * size.y; i += 128) {
-        lattice = i;
+        lattice = i % size.x * size.y + i / size.x;
         heights[i] = float(estimate(origin + ivec2(i % size.x, i / size.x) * step_size));
     }
     if (thread == 0u) { best = 0u; close[0] = 0u; close[1] = 0u; }

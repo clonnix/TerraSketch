@@ -22,15 +22,15 @@ shared uint close[2];
 const float SEA = 63.0;
 uint start;
 // Whole tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
-uint four(int octave, int index) { return shuffled[start + 768u + uint(octave * 196 + index)]; }
+uint four(int octave, int index) { return shuffled[start + 1024u + uint(octave * 196 + index)]; }
 // Where each of them starts is needed every time, and is only a few numbers.
 shared vec4 offsets[1];
-shared uint near_words[768];
+shared uint near_words[1024];
 uint window(int at) { return near_words[at]; }
 void fetch(uint thread) {
-    for (uint i = thread; i < 768u; i += 128u) near_words[i] = shuffled[start + i];
+    for (uint i = thread; i < 1024u; i += 128u) near_words[i] = shuffled[start + i];
     for (uint i = thread; i < 1u; i += 128u) {
-        uint at = start + 768u + i * 196u + 192u;
+        uint at = start + 1024u + i * 196u + 192u;
         offsets[i] = uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
     }
 }
@@ -99,7 +99,7 @@ Window window_of(int code, vec2 place) {
     vec2 cell = floor(place);
     if (cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
     ivec2 c = ivec2(cell);
-    int all = int(window(first + 4 + (cells == 0 ? lattice : c.y * cells + c.x)));
+    int all = int(window(first + 4 + (cells == 0 ? lattice : c.x * cells + c.y)));
     vec2 height = uintBitsToFloat(uvec2(window(first + 2), window(first + 3)));
     vec3 under = vec3(1.0, height.x, 1.0) * (1.0 - height.y), over = vec3(1.0, height.x - 1.0, 1.0) * height.y;
     return Window(place - cell, way(all) * under + way(all >> 4) * over, way(all >> 8) * under + way(all >> 12) * over,
@@ -616,12 +616,12 @@ void main() {
     uint thread = gl_LocalInvocationID.x;
     uint seed = gl_WorkGroupID.x;
     if (seed >= count) return;
-    start = seed * 768u;
+    start = seed * 1024u;
     
     fetch(thread);
     barrier();
     for (int i = int(thread); i < size.x * size.y; i += 128) {
-        lattice = i;
+        lattice = i % size.x * size.y + i / size.x;
         heights[i] = float(estimate(origin + ivec2(i % size.x, i / size.x) * step_size));
     }
     if (thread == 0u) { best = 0u; close[0] = 0u; close[1] = 0u; }

@@ -3,7 +3,7 @@ layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer Seeds { uvec4 seeds[]; };
 // Written four at a time, because every single write is a lot of work for the memory.
 layout(std430, binding = 1) writeonly buffer Tables { uvec4 result[]; };
-layout(std140, binding = 0) uniform Names { uvec4 names[206]; };
+layout(std140, binding = 0) uniform Names { uvec4 names[194]; };
 layout(location = 0) uniform uint count;
 // All threads work on the same place of their own table at the same time. The numbers of different threads are next to each
 // other, because a card can only read numbers together that are.
@@ -75,26 +75,29 @@ void main() {
         table[first] ^= (a ^ b) << ((i & 3u) << 3);
         table[second] ^= (a ^ b) << ((other & 3u) << 3);
     }
-    uvec4 own_layers = names[34u * 3u + octave];
-    ivec4 region = ivec4(names[34u * 4u]);
-    int step_size = int(names[34u * 4u + 1u].x);
+    uvec4 own_layers = names[32u * 3u + octave];
+    ivec4 region = ivec4(names[32u * 4u]);
+    int step_size = int(names[32u * 4u + 1u].x);
     for (uint layer = own_layers.x; layer < own_layers.y; layer++) {
-        uvec4 what = names[138u + layer * 2u];
-        vec3 layout_of = uintBitsToFloat(names[138u + layer * 2u + 1u].xyz);
+        uvec4 what = names[130u + layer * 2u];
+        vec3 layout_of = uintBitsToFloat(names[130u + layer * 2u + 1u].xyz);
         uint start = seed * 256u + what.x;
         int cells = int(what.y);
         ivec2 clear = what.z == 1u ? ivec2(~3) : ivec2(~0);
         uvec4 four_cells = uvec4(0u);
         if (cells == 0) {
-            // One cell for each column of the lattice.
+            // One cell for each place of the lattice.
             result[start] = floatBitsToUint(vec4(offset.xz, height, blend));
-            int last = region.z * region.w - 1;
-            for (int i = 0; i <= last; i++) {
-                vec2 place = vec2(region.xy + ivec2(i % region.z, i / region.z) * step_size & clear) + layout_of.yz;
-                ivec2 cell = ivec2(floor(place * layout_of.x + offset.xz));
-                ivec2 west = above(cell.x) + cell.y, east = above(cell.x + 1) + cell.y;
-                four_cells[i & 3] = uint(corner(west, 0) | corner(east, 0) << 8 | corner(west, 1) << 16 | corner(east, 1) << 24);
-                if ((i & 3) == 3 || i == last) result[start + 1u + uint(i >> 2)] = four_cells;
+            int i = 0, last = region.z * region.w - 1;
+            for (int column = 0; column < region.z; column++) {
+                int x = int(floor((float(region.x + column * step_size & clear.x) + layout_of.y) * layout_of.x + offset.x));
+                ivec2 west = above(x), east = above(x + 1);
+                for (int row = 0; row < region.w; row++) {
+                    int z = int(floor((float(region.y + row * step_size & clear.y) + layout_of.z) * layout_of.x + offset.z));
+                    four_cells[i & 3] = uint(corner(west, z) | corner(east, z) << 8 | corner(west, z + 1) << 16 | corner(east, z + 1) << 24);
+                    if ((i & 3) == 3 || i == last) result[start + 1u + uint(i >> 2)] = four_cells;
+                    i++;
+                }
             }
             continue;
         }
@@ -103,17 +106,18 @@ void main() {
         ivec2 base = ivec2(cell);
         result[start] = floatBitsToUint(vec4(offset.xz - cell, height, blend));
         int i = 0, last = cells * cells - 1;
-        for (int z = 0; z < cells; z++) {
-            ivec2 west = above(base.x) + base.y + z;
-            int west_ends = corner(west, 0) | corner(west, 1) << 16;
-            for (int x = 1; x <= cells; x++) {
-                ivec2 east = above(base.x + x) + base.y + z;
-                int east_ends = corner(east, 0) | corner(east, 1) << 16;
-                four_cells[i & 3] = uint(west_ends | east_ends << 8);
+        ivec2 west = above(base.x);
+        for (int x = 1; x <= cells; x++) {
+            ivec2 east = above(base.x + x);
+            int ends = corner(west, base.y) | corner(east, base.y) << 8;
+            for (int z = 1; z <= cells; z++) {
+                int next_ends = corner(west, base.y + z) | corner(east, base.y + z) << 8;
+                four_cells[i & 3] = uint(ends | next_ends << 16);
                 if ((i & 3) == 3 || i == last) result[start + 1u + uint(i >> 2)] = four_cells;
-                west_ends = east_ends;
+                ends = next_ends;
                 i++;
             }
+            west = east;
         }
     }
 }

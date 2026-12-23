@@ -3,7 +3,7 @@ layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer Seeds { uvec4 seeds[]; };
 // Written four at a time, because every single write is a lot of work for the memory.
 layout(std430, binding = 1) writeonly buffer Tables { uvec4 result[]; };
-layout(std140, binding = 0) uniform Names { uvec4 names[366]; };
+layout(std140, binding = 0) uniform Names { uvec4 names[350]; };
 layout(location = 0) uniform uint count;
 // Which seeds are left if there was a sieve, with the score that they had there.
 layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
@@ -83,26 +83,29 @@ void main() {
         table[first] ^= (a ^ b) << ((i & 3u) << 3);
         table[second] ^= (a ^ b) << ((other & 3u) << 3);
     }
-    uvec4 own_layers = names[64u * 3u + octave];
-    ivec4 region = ivec4(names[64u * 4u]);
-    int step_size = int(names[64u * 4u + 1u].x);
+    uvec4 own_layers = names[60u * 3u + octave];
+    ivec4 region = ivec4(names[60u * 4u]);
+    int step_size = int(names[60u * 4u + 1u].x);
     for (uint layer = own_layers.x; layer < own_layers.y; layer++) {
-        uvec4 what = names[258u + layer * 2u];
-        vec3 layout_of = uintBitsToFloat(names[258u + layer * 2u + 1u].xyz);
-        uint start = seed * 2570u + what.x;
+        uvec4 what = names[242u + layer * 2u];
+        vec3 layout_of = uintBitsToFloat(names[242u + layer * 2u + 1u].xyz);
+        uint start = seed * 806u + what.x;
         int cells = int(what.y);
         ivec2 clear = what.z == 1u ? ivec2(~3) : ivec2(~0);
         uvec4 four_cells = uvec4(0u);
         if (cells == 0) {
-            // One cell for each column of the lattice.
+            // One cell for each place of the lattice.
             result[start] = floatBitsToUint(vec4(offset.xz, height, blend));
-            int last = region.z * region.w - 1;
-            for (int i = 0; i <= last; i++) {
-                vec2 place = vec2(region.xy + ivec2(i % region.z, i / region.z) * step_size & clear) + layout_of.yz;
-                ivec2 cell = ivec2(floor(place * layout_of.x + offset.xz));
-                ivec2 west = above(cell.x) + cell.y, east = above(cell.x + 1) + cell.y;
-                four_cells[i & 3] = uint(corner(west, 0) | corner(east, 0) << 8 | corner(west, 1) << 16 | corner(east, 1) << 24);
-                if ((i & 3) == 3 || i == last) result[start + 1u + uint(i >> 2)] = four_cells;
+            int i = 0, last = region.z * region.w - 1;
+            for (int column = 0; column < region.z; column++) {
+                int x = int(floor((float(region.x + column * step_size & clear.x) + layout_of.y) * layout_of.x + offset.x));
+                ivec2 west = above(x), east = above(x + 1);
+                for (int row = 0; row < region.w; row++) {
+                    int z = int(floor((float(region.y + row * step_size & clear.y) + layout_of.z) * layout_of.x + offset.z));
+                    four_cells[i & 3] = uint(corner(west, z) | corner(east, z) << 8 | corner(west, z + 1) << 16 | corner(east, z + 1) << 24);
+                    if ((i & 3) == 3 || i == last) result[start + 1u + uint(i >> 2)] = four_cells;
+                    i++;
+                }
             }
             continue;
         }
@@ -111,21 +114,22 @@ void main() {
         ivec2 base = ivec2(cell);
         result[start] = floatBitsToUint(vec4(offset.xz - cell, height, blend));
         int i = 0, last = cells * cells - 1;
-        for (int z = 0; z < cells; z++) {
-            ivec2 west = above(base.x) + base.y + z;
-            int west_ends = corner(west, 0) | corner(west, 1) << 16;
-            for (int x = 1; x <= cells; x++) {
-                ivec2 east = above(base.x + x) + base.y + z;
-                int east_ends = corner(east, 0) | corner(east, 1) << 16;
-                four_cells[i & 3] = uint(west_ends | east_ends << 8);
+        ivec2 west = above(base.x);
+        for (int x = 1; x <= cells; x++) {
+            ivec2 east = above(base.x + x);
+            int ends = corner(west, base.y) | corner(east, base.y) << 8;
+            for (int z = 1; z <= cells; z++) {
+                int next_ends = corner(west, base.y + z) | corner(east, base.y + z) << 8;
+                four_cells[i & 3] = uint(ends | next_ends << 16);
                 if ((i & 3) == 3 || i == last) result[start + 1u + uint(i >> 2)] = four_cells;
-                west_ends = east_ends;
+                ends = next_ends;
                 i++;
             }
+            west = east;
         }
     }
     if (own_layers.z != 0xffffffffu) {
-        uint start = seed * 2570u + own_layers.z;
+        uint start = seed * 806u + own_layers.z;
         // The last lookup only decides between 16 directions, so those of two neighbours fit in one byte.
         for (uint i = 0u; i < 64u; i += 4u) result[start + (i >> 2)] = uvec4(two_ways(i), two_ways(i + 1u), two_ways(i + 2u), two_ways(i + 3u));
         // Most noise is read at height 0 only, where the first two of three lookups are always the same ones.

@@ -17,7 +17,7 @@ layout(location = 5) uniform int step_size;
 layout(location = 6) uniform uint most;
 // Moves that are this much worse than the best one still get a look.
 layout(location = 8) uniform float margin;
-layout(std140, binding = 0) uniform Numbers { vec4 numbers[477]; };
+layout(std140, binding = 0) uniform Numbers { vec4 numbers[475]; };
 shared float heights[512];
 shared float parts[128];
 shared uint best;
@@ -102,7 +102,7 @@ Window window_of(int code, vec2 place) {
     vec2 cell = floor(place);
     if (cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
     ivec2 c = ivec2(cell);
-    int all = int(window(first + 4 + (cells == 0 ? lattice : c.y * cells + c.x)));
+    int all = int(window(first + 4 + (cells == 0 ? lattice : c.x * cells + c.y)));
     vec2 height = uintBitsToFloat(uvec2(window(first + 2), window(first + 3)));
     vec3 under = vec3(1.0, height.x, 1.0) * (1.0 - height.y), over = vec3(1.0, height.x - 1.0, 1.0) * height.y;
     return Window(place - cell, way(all) * under + way(all >> 4) * over, way(all >> 8) * under + way(all >> 12) * over,
@@ -999,7 +999,7 @@ float depth(ivec2 place) {
     vec3 here = vec3(place.x, 63, place.y), column = vec3(place.x & ~3, 0, place.y & ~3);
     float sums[40];
     for (int n = 0; n < 40; n++) {
-        vec4 what = numbers[343 + n];
+        vec4 what = numbers[341 + n];
         sums[n] = flat_noise(int(what.x), int(what.y), (n < 40 ? column : here).xz + what.zw);
     }
     v0 = 0.64600694;
@@ -1346,11 +1346,11 @@ int estimate(ivec2 place) {
     int low = 0, high = 94;
     while (low < high) {
         int middle = (low + high) / 2;
-        if (numbers[383 + middle].x <= at) low = middle + 1; else high = middle;
+        if (numbers[381 + middle].x <= at) low = middle + 1; else high = middle;
     }
-    vec2 from = numbers[383 + max(low - 1, 0)].xy;
+    vec2 from = numbers[381 + max(low - 1, 0)].xy;
     if (low == 0 || low == 94) return int(from.y);
-    vec2 to = numbers[383 + low].xy;
+    vec2 to = numbers[381 + low].xy;
     return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
 }
 
@@ -1369,7 +1369,7 @@ void main() {
     fetch(thread);
     barrier();
     for (int i = int(thread); i < size.x * size.y; i += 128) {
-        lattice = i;
+        lattice = i % size.x * size.y + i / size.x;
         heights[i] = float(estimate(origin + ivec2(i % size.x, i / size.x) * step_size));
     }
     if (thread == 0u) { best = 0u; close[0] = 0u; close[1] = 0u; }
