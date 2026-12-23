@@ -66,7 +66,6 @@ jobs:
             name: drawing
             drawing: true
             graphics: true
-            export: true
           - minecraft: "26.3"
             name: custom
             custom: true
@@ -77,13 +76,60 @@ jobs:
             name: drawing
             drawing: true
             graphics: true
-            export: true
           - minecraft: "26.4"
             name: custom
             custom: true
           - minecraft: "26.4"
             name: opengl
             options: preferredGraphicsBackend:"opengl"
+          - minecraft: "26.3"
+            name: terralith
+            mods: terralith
+            drawing: true
+            graphics: true
+          - minecraft: "26.3"
+            name: tectonic
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - minecraft: "26.3"
+            name: biomes-o-plenty
+            mods: biomes-o-plenty terrablender glitchcore
+            drawing: true
+            graphics: true
+          - minecraft: "26.3"
+            name: c2me
+            mods: c2me-fabric
+            drawing: true
+          - minecraft: "26.3"
+            name: jjthunder
+            mods: jjthunder-to-the-max
+            drawing: true
+            graphics: true
+          - minecraft: "26.4"
+            name: terralith
+            mods: terralith
+            drawing: true
+            graphics: true
+          - minecraft: "26.4"
+            name: tectonic
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - minecraft: "26.4"
+            name: biomes-o-plenty
+            mods: biomes-o-plenty terrablender glitchcore
+            drawing: true
+            graphics: true
+          - minecraft: "26.4"
+            name: c2me
+            mods: c2me-fabric
+            drawing: true
+          - minecraft: "26.4"
+            name: jjthunder
+            mods: jjthunder-to-the-max
+            drawing: true
+            graphics: true
           - minecraft: "26.2"
             name: drawing
             drawing: true
