@@ -16,30 +16,38 @@ jobs:
     strategy:
       matrix:
         include:
-          - folder: windows-x64
-            runner: windows-latest
-            target: x86_64-pc-windows-msvc
-            file: terrasketch.dll
-          - folder: linux-x64
-            runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            file: libterrasketch.so
-          # Built on Linux, because machines with macOS are often not available.
-          - folder: macos-arm64
-            runner: ubuntu-22.04
-            target: aarch64-apple-darwin
-            file: libterrasketch.dylib
-            build: zigbuild
-          - folder: macos-x64
-            runner: ubuntu-22.04
-            target: x86_64-apple-darwin
-            file: libterrasketch.dylib
-            build: zigbuild
-
-    defaults:
-      run:
-        shell: bash
-        working-directory: native
+          - name: drawing-tectonic-1
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - name: drawing-tectonic-2
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - name: drawing-tectonic-3
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - name: drawing-tectonic-4
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - name: drawing-tectonic-5
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - name: drawing-tectonic-6
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - name: drawing-tectonic-7
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - name: drawing-tectonic-8
+            mods: tectonic
+            drawing: true
+            graphics: true
 
     steps:
       - name: Checkout sources
