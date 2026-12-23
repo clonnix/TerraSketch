@@ -138,18 +138,18 @@ final class SeededInjectors implements SeededBiomes {
     }
 
     @Override
-    public BiomeSource of(long seed, NoiseWiring wiring) {
-        return new Source(this.base.of(seed, wiring), wiring);
+    public BiomeSource of(long seed, Formulas.Seeded formulas) {
+        return new Source(this.base.of(seed, formulas), formulas);
     }
 
     private final class Source extends BiomeSource {
         private final BiomeSource base;
-        private final NoiseWiring wiring;
+        private final Formulas.Seeded formulas;
         private final Map<FollowingNoise, DensityFunction> wired = new HashMap<>();
 
-        private Source(BiomeSource base, NoiseWiring wiring) {
+        private Source(BiomeSource base, Formulas.Seeded formulas) {
             this.base = base;
-            this.wiring = wiring;
+            this.formulas = formulas;
         }
 
         @Override
@@ -180,7 +180,7 @@ final class SeededInjectors implements SeededBiomes {
         public double compute(FunctionContext context) {
             Source source = SeededInjectors.this.current.get();
             return source.wired.computeIfAbsent(this,
-                    key -> PointReading.withoutMarks(source.wiring.wire(this.original))).compute(context);
+                    key -> source.formulas.wire(this.original)).compute(context);
         }
 
         @Override

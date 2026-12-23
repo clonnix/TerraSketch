@@ -6,7 +6,6 @@ import net.minecraft.Util;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.TicketType;
 import net.minecraft.util.DirectoryLock;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkAccess;
@@ -18,7 +17,6 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -37,7 +35,6 @@ import java.util.stream.Stream;
  * them. All methods must be called on the render thread and never wait for anything.
  */
 public final class PreviewWorld implements AutoCloseable {
-    private static final TicketType<ChunkPos> TICKET = TicketType.create("terrasketch", Comparator.comparingLong(ChunkPos::toLong));
     private static final String FOLDER = "terrasketch-";
     private static final int GENERATING = 24;
     private static final int MESHING = 8;
@@ -62,6 +59,7 @@ public final class PreviewWorld implements AutoCloseable {
     /** @param onRemoved called for chunks that are too far away to be drawn any longer */
     public PreviewWorld(CreateWorldScreen screen, long seed, Consumer<ChunkPos> onRemoved) {
         this.onRemoved = onRemoved;
+        ChunkMesher.prepare();
 
         try {
             this.folder = Files.createTempDirectory(FOLDER);
@@ -198,7 +196,7 @@ public final class PreviewWorld implements AutoCloseable {
         ServerChunkCache source = this.level.getChunkSource();
         ChunkPos pos = entry.pos;
 
-        this.server.submit(() -> source.addRegionTicket(TICKET, pos, 0, pos))
+        this.server.submit(() -> PreviewServer.keep(source, pos))
                 .thenComposeAsync(done -> source.getChunkFuture(pos.x, pos.z, ChunkStatus.FULL, true), this.workers)
                 .thenApplyAsync(result -> {
                     ChunkAccess chunk = result.orElse(null);
@@ -266,7 +264,7 @@ public final class PreviewWorld implements AutoCloseable {
         if (!removed.isEmpty()) {
             removed.forEach(this.onRemoved);
             ServerChunkCache source = this.level.getChunkSource();
-            this.server.execute(() -> removed.forEach(pos -> source.removeRegionTicket(TICKET, pos, 0, pos)));
+            this.server.execute(() -> removed.forEach(pos -> PreviewServer.release(source, pos)));
         }
     }
 

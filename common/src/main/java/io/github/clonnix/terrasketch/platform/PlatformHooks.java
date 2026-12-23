@@ -8,6 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.BlockAndTintGetter;
+import net.minecraft.world.level.biome.Climate;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ServiceLoader;
@@ -23,6 +24,10 @@ public interface PlatformHooks {
 
     /** Tells other mods that the worlds of a server exist now. */
     void onServerStarting(MinecraftServer server);
+
+    /** Some loaders keep the seed of a world next to its climate as well. */
+    default void setSeed(Climate.Sampler climate, long seed) {
+    }
 
     /** Draws a block into the buffer of every render type that its model uses. */
     void renderBlock(BlockRenderDispatcher renderer, BlockState state, BlockPos pos, BlockAndTintGetter level,

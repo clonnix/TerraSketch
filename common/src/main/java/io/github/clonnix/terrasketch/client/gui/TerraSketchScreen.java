@@ -1,6 +1,5 @@
 package io.github.clonnix.terrasketch.client.gui;
 
-import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
 import io.github.clonnix.terrasketch.TerraSketch;
 import io.github.clonnix.terrasketch.client.ScreenButtons;
@@ -23,7 +22,6 @@ import io.github.clonnix.terrasketch.core.view.MapView;
 import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.client.gui.screens.worldselection.PresetEditor;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationContext;
@@ -32,7 +30,6 @@ import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.levelgen.WorldOptions;
-import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -42,8 +39,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 
 /** Shows the world that is about to be created as a map or in 3D, with everything to draw and search on top of it. */
-public final class TerraSketchScreen extends Screen {
-    private static final int TEXT = 0xFFFFFFFF;
+public final class TerraSketchScreen extends GameScreen {
 
     /** Map pixels per screen pixel. Half is sharp enough and four times less work. */
     private static final double MAP_SHARPNESS = 0.5;
@@ -238,7 +234,7 @@ public final class TerraSketchScreen extends Screen {
     // Drawing the screen
 
     @Override
-    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+    protected void draw(GuiGraphics graphics) {
         graphics.fill(0, 0, this.width, this.height, 0xFF15191A);
 
         if (this.leaving) {
@@ -255,6 +251,7 @@ public final class TerraSketchScreen extends Screen {
             this.ui.showInfo("", I18n.get("terrasketch.error"));
         }
 
+        this.setTyping(this.ui.isTyping());
         Frame[] frames = this.ui.paint();
 
         if (frames[0] != null) {
@@ -270,11 +267,11 @@ public final class TerraSketchScreen extends Screen {
     }
 
     private float pixelWidth(Window window) {
-        return (float) (window.getWidth() / window.getGuiScale());
+        return (float) (window.getWidth() / (double) window.getGuiScale());
     }
 
     private float pixelHeight(Window window) {
-        return (float) (window.getHeight() / window.getGuiScale());
+        return (float) (window.getHeight() / (double) window.getGuiScale());
     }
 
     private void renderWorld(GuiGraphics graphics, Window window) {
@@ -379,7 +376,7 @@ public final class TerraSketchScreen extends Screen {
         if (this.preview.isStopped()) {
             this.minecraft.setScreen(this.parent);
         } else {
-            graphics.drawCenteredString(this.font, Component.translatable("terrasketch.closing"), this.width / 2, this.height / 2, TEXT);
+            this.drawMessage(graphics, Component.translatable("terrasketch.closing"));
         }
     }
 
@@ -390,12 +387,9 @@ public final class TerraSketchScreen extends Screen {
         this.lastRender = now;
         Camera next = this.camera;
 
-        if (!this.ui.isTyping() && !hasControlDown()) {
+        if (!this.ui.isTyping() && !isControlDown()) {
             double speed = (12.0 + Math.max(0.0, this.camera.y() - this.groundBelow(this.camera)) * 1.5) * seconds;
-            next = next.moved(
-                    (this.axis(GLFW.GLFW_KEY_W) - this.axis(GLFW.GLFW_KEY_S)) * speed,
-                    (this.axis(GLFW.GLFW_KEY_D) - this.axis(GLFW.GLFW_KEY_A)) * speed,
-                    (this.axis(GLFW.GLFW_KEY_SPACE) - this.axis(GLFW.GLFW_KEY_LEFT_SHIFT)) * speed);
+            next = next.moved(this.forward() * speed, this.sideways() * speed, this.upward() * speed);
         }
 
         double lowest = this.groundBelow(next) + 2.7;
@@ -413,10 +407,6 @@ public final class TerraSketchScreen extends Screen {
         TileStore store = this.preview.store();
         int surface = store.terrain().seaLevel() - 1;
         return Math.max(surface, store.groundHeight((int) Math.floor(camera.x()), (int) Math.floor(camera.z()), surface));
-    }
-
-    private int axis(int key) {
-        return InputConstants.isKeyDown(this.minecraft.getWindow().getWindow(), key) ? 1 : 0;
     }
 
     // Input
@@ -437,26 +427,22 @@ public final class TerraSketchScreen extends Screen {
     }
 
     @Override
-    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+    protected void pressed(double mouseX, double mouseY, int button) {
         if (this.isUsable()) {
             this.setDragging(true);
             this.ui.mousePressed(this.pixels(mouseX), this.pixels(mouseY), button);
         }
-
-        return true;
     }
 
     @Override
-    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+    protected void dragged(double mouseX, double mouseY, double dragX, double dragY) {
         if (this.isUsable() && !this.ui.mouseDragged(this.pixels(mouseX), this.pixels(mouseY)) && this.ui.isFlying() && this.camera != null) {
             this.camera = this.camera.turned(-dragX * 0.006, dragY * 0.006);
         }
-
-        return true;
     }
 
     @Override
-    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+    protected void released(double mouseX, double mouseY, int button) {
         this.setDragging(false);
 
         if (this.isUsable() && this.ui.mouseReleased(this.pixels(mouseX), this.pixels(mouseY), button) && this.camera != null && this.preview.store() != null) {
@@ -464,39 +450,22 @@ public final class TerraSketchScreen extends Screen {
             Camera target = this.camera.withPosition(this.ui.blockX(), this.camera.y(), this.ui.blockZ());
             this.camera = target.withPosition(target.x(), this.groundBelow(target) + above, target.z());
         }
-
-        return true;
     }
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         // Minecraft turns scrolling sideways on some systems while Shift is held.
-        return this.isUsable() && this.ui.mouseScrolled(scrollY + (hasShiftDown() ? scrollX : 0.0), hasShiftDown());
+        return this.isUsable() && this.ui.mouseScrolled(scrollY + (isShiftDown() ? scrollX : 0.0), isShiftDown());
     }
 
     @Override
-    public boolean charTyped(char letter, int modifiers) {
+    protected boolean typed(char letter) {
         return this.isUsable() && this.ui.charTyped(letter);
     }
 
     @Override
-    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        TerraSketchUi.Key key = switch (keyCode) {
-            case GLFW.GLFW_KEY_BACKSPACE -> TerraSketchUi.Key.BACKSPACE;
-            case GLFW.GLFW_KEY_DELETE -> TerraSketchUi.Key.DELETE;
-            case GLFW.GLFW_KEY_ENTER, GLFW.GLFW_KEY_KP_ENTER -> TerraSketchUi.Key.ENTER;
-            case GLFW.GLFW_KEY_ESCAPE -> TerraSketchUi.Key.ESCAPE;
-            case GLFW.GLFW_KEY_V -> TerraSketchUi.Key.V;
-            case GLFW.GLFW_KEY_Y -> TerraSketchUi.Key.Y;
-            case GLFW.GLFW_KEY_Z -> TerraSketchUi.Key.Z;
-            default -> null;
-        };
-
-        if (this.isUsable() && (key != null && this.ui.keyPressed(key, hasControlDown()) || this.ui.isTyping())) {
-            return true;
-        }
-
-        return super.keyPressed(keyCode, scanCode, modifiers);
+    protected boolean pressed(TerraSketchUi.Key key) {
+        return this.isUsable() && (key != null && this.ui.keyPressed(key, isControlDown()) || this.ui.isTyping());
     }
 
     @Override
@@ -549,7 +518,7 @@ public final class TerraSketchScreen extends Screen {
         public void nextWorldType() {
             WorldCreationUiState state = TerraSketchScreen.this.parent.getUiState();
             // Holding Alt also offers rare types, like on the create world screen.
-            List<WorldCreationUiState.WorldTypeEntry> types = new ArrayList<>(hasAltDown() ? state.getAltPresetList() : state.getNormalPresetList());
+            List<WorldCreationUiState.WorldTypeEntry> types = new ArrayList<>(isAltDown() ? state.getAltPresetList() : state.getNormalPresetList());
 
             if (!types.isEmpty()) {
                 state.setWorldType(types.get((types.indexOf(state.getWorldType()) + 1) % types.size()));

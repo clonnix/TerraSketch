@@ -6,18 +6,22 @@ import net.minecraft.SystemReport;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.Services;
 import net.minecraft.server.WorldStem;
+import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.TicketType;
 import net.minecraft.server.level.progress.LoggerChunkProgressListener;
 import net.minecraft.server.packs.repository.PackRepository;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.util.datafix.DataFixers;
 import net.minecraft.util.debugchart.LocalSampleLogger;
 import net.minecraft.util.debugchart.SampleLogger;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.storage.LevelStorageSource;
 import com.mojang.authlib.GameProfile;
 import com.mojang.authlib.yggdrasil.ServicesKeySet;
 
 import java.net.Proxy;
+import java.util.Comparator;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -27,6 +31,7 @@ import java.util.function.BooleanSupplier;
 public final class PreviewServer extends MinecraftServer {
     private static final Services NO_SERVICES = new Services(null, ServicesKeySet.EMPTY, null, null);
 
+    private static final TicketType<ChunkPos> TICKET = TicketType.create("terrasketch", Comparator.comparingLong(ChunkPos::toLong));
     private final SampleLogger tickTimes = new LocalSampleLogger(4);
     private volatile boolean started;
 
@@ -50,6 +55,15 @@ public final class PreviewServer extends MinecraftServer {
     /** Whether the overworld exists and chunks can be asked for. */
     boolean isStarted() {
         return this.started && this.isRunning();
+    }
+
+    /** Has the chunk made and does not forget it. */
+    static void keep(ServerChunkCache source, ChunkPos pos) {
+        source.addRegionTicket(TICKET, pos, 0, pos);
+    }
+
+    static void release(ServerChunkCache source, ChunkPos pos) {
+        source.removeRegionTicket(TICKET, pos, 0, pos);
     }
 
     boolean hasEnded() {

@@ -1,6 +1,5 @@
 package io.github.clonnix.terrasketch.smoketest;
 
-import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.logging.LogUtils;
 import io.github.clonnix.terrasketch.client.Settings;
 import io.github.clonnix.terrasketch.client.gui.TerraSketchScreen;
@@ -19,7 +18,6 @@ import io.github.clonnix.terrasketch.core.view.Camera;
 import io.github.clonnix.terrasketch.worldgen.GeneratorTerrain;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
@@ -40,11 +38,6 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.structure.TerrainAdjustment;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.fml.common.Mod;
-import net.neoforged.neoforge.client.event.ClientTickEvent;
-import net.neoforged.neoforge.common.NeoForge;
-import org.lwjgl.glfw.GLFW;
 import org.slf4j.Logger;
 
 import java.io.IOException;
@@ -62,8 +55,7 @@ import java.util.zip.GZIPOutputStream;
  * Presses the same buttons a player would, saves screenshots, creates the world, and compares the map with the blocks
  * that the game really generated.
  */
-@Mod(value = "terrasketch_smoketest", dist = Dist.CLIENT)
-public final class SmokeTest {
+final class SmokeTest {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final long SEED = 20261221L;
     private static final int FAR_CHUNK = 400;
@@ -97,11 +89,8 @@ public final class SmokeTest {
     private long lastTick;
     private long longestPause;
 
-    public SmokeTest() {
-        NeoForge.EVENT_BUS.addListener(this::onTick);
-    }
-
-    private void onTick(ClientTickEvent.Post event) {
+    /** Has to be called for every tick of the game. */
+    void tick() {
         long now = Util.getMillis();
         this.longestPause = Math.max(this.longestPause, now - this.lastTick);
         this.lastTick = now;
@@ -112,7 +101,7 @@ public final class SmokeTest {
         }
 
         try {
-            Screen screen = this.minecraft.screen;
+            Screen screen = Hands.screen();
             boolean changed = screen != this.lastScreen;
             this.lastScreen = screen;
 
@@ -128,11 +117,11 @@ public final class SmokeTest {
     }
 
     private void run() throws Exception {
-        Screen screen = this.minecraft.screen;
+        Screen screen = Hands.screen();
 
         switch (this.step) {
             case 0 -> {
-                if (screen instanceof TitleScreen && this.minecraft.getOverlay() == null) {
+                if (screen instanceof TitleScreen && !Hands.isLoading()) {
                     press(screen, "terrasketch.button.open");
                     this.next(0);
 
@@ -147,11 +136,11 @@ public final class SmokeTest {
                     click(screen, "seed");
 
                     for (int i = 0; i < 25; i++) {
-                        screen.keyPressed(GLFW.GLFW_KEY_BACKSPACE, 0, 0);
+                        Hands.backspace(screen);
                     }
 
-                    Long.toString(SEED).chars().forEach(letter -> screen.charTyped((char) letter, 0));
-                    screen.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0);
+                    Hands.type(screen, Long.toString(SEED));
+                    Hands.enter(screen);
                     this.next(60);
                 }
             }
@@ -166,8 +155,8 @@ public final class SmokeTest {
                     double[] place = place(screen, 0.3, 0.45);
                     screen.mouseMoved(place[0], place[1]);
                     screen.mouseScrolled(place[0], place[1], 0.0, 4.0);
-                    screen.mouseClicked(place[0], place[1], 0);
-                    screen.mouseReleased(place[0], place[1], 0);
+                    Hands.press(screen, place[0], place[1]);
+                    Hands.release(screen, place[0], place[1]);
                     this.next(40);
                 }
             }
@@ -269,9 +258,9 @@ public final class SmokeTest {
                 click(screen, STRICTNESS);
                 double[] dot = hit(screen, "graph1");
                 screen.mouseMoved(dot[0], dot[1]);
-                screen.mouseClicked(dot[0], dot[1], 0);
-                screen.mouseDragged(dot[0], dot[1] - 8.0, 0, 0.0, -8.0);
-                screen.mouseReleased(dot[0], dot[1] - 8.0, 0);
+                Hands.press(screen, dot[0], dot[1]);
+                Hands.drag(screen, dot[0], dot[1] - 8.0, 0.0, -8.0);
+                Hands.release(screen, dot[0], dot[1] - 8.0);
                 this.next(5);
             }
             case DRAW + 5 -> {
@@ -307,13 +296,13 @@ public final class SmokeTest {
             case DRAW + 7 -> {
                 // The real chunks are only drawn in the 3D view, so there is no use in waiting for those here.
                 if ((boolean) call(read(screen, "preview"), "isSettled")) {
-                    "minecraft:forest".chars().forEach(letter -> screen.charTyped((char) letter, 0));
+                    Hands.type(screen, "minecraft:forest");
                     this.next(5);
                 }
             }
             case DRAW + 8 -> {
                 this.save("4-choosing");
-                screen.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0);
+                Hands.enter(screen);
                 this.next(10);
             }
             case DRAW + 9 -> {
@@ -491,8 +480,8 @@ public final class SmokeTest {
             for (int column = 0; column < 256; column++) {
                 // The game's own way of reading the height, which makes the same blocks as new chunks. Chunks that were
                 // finished before also have trees, and those would count as ground.
-                int height = level.getChunkSource().getGenerator().getBaseHeight((chunkX << 4) + (column & 15),
-                        (chunkZ << 4) + (column >> 4), Heightmap.Types.OCEAN_FLOOR_WG, level, level.getChunkSource().randomState()) - 1;
+                int height = level.getChunkSource().getGenerator().getFirstOccupiedHeight((chunkX << 4) + (column & 15),
+                        (chunkZ << 4) + (column >> 4), Heightmap.Types.OCEAN_FLOOR_WG, level, level.getChunkSource().randomState());
                 int expected = sampler.exact((chunkX << 4) + (column & 15), (chunkZ << 4) + (column >> 4));
                 boolean equal = height == expected;
 
@@ -548,7 +537,7 @@ public final class SmokeTest {
             modded += expected.startsWith("minecraft:") ? 0 : 1;
             int height = world.height(x, z);
             close += Math.abs(world.roughHeight(x, z) - height) <= 20 ? 1 : 0;
-            int real = level.getChunkSource().getGenerator().getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level, level.getChunkSource().randomState()) - 1;
+            int real = level.getChunkSource().getGenerator().getFirstOccupiedHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, level, level.getChunkSource().randomState());
 
             // The floor of deep water can be further off, because the search leaves out flooded caves.
             if (Math.max(real, height) >= this.searched.seaLevel()) {
@@ -687,8 +676,8 @@ public final class SmokeTest {
         }
 
         screen.mouseMoved(place[0], place[1]);
-        screen.mouseClicked(place[0], place[1], 0);
-        screen.mouseReleased(place[0], place[1], 0);
+        Hands.press(screen, place[0], place[1]);
+        Hands.release(screen, place[0], place[1]);
     }
 
     /** Clicks for every point, as parts of the screen. */
@@ -700,8 +689,8 @@ public final class SmokeTest {
         for (int i = 0; i < places.length; i += 2) {
             double[] place = place(screen, places[i], places[i + 1]);
             screen.mouseMoved(place[0], place[1]);
-            screen.mouseClicked(place[0], place[1], 0);
-            screen.mouseReleased(place[0], place[1], 0);
+            Hands.press(screen, place[0], place[1]);
+            Hands.release(screen, place[0], place[1]);
         }
 
         if (ui.editor().sketch().strokes().size() != before + 1 || ui.editor().sketch().strokes().getLast().points().size() != places.length / 2) {
@@ -714,16 +703,14 @@ public final class SmokeTest {
     }
 
     private static void pressFirst(Screen screen) {
-        ((AbstractButton) screen.children().stream().filter(AbstractButton.class::isInstance).findFirst().orElseThrow()).onPress();
+        Hands.press((AbstractButton) screen.children().stream().filter(AbstractButton.class::isInstance).findFirst().orElseThrow());
     }
 
     private void save(String name) throws IOException {
         Path folder = this.minecraft.gameDirectory.toPath().resolve("smoketest");
         Files.createDirectories(folder);
 
-        try (NativeImage image = Screenshot.takeScreenshot(this.minecraft.getMainRenderTarget())) {
-            image.writeToFile(folder.resolve(name + ".png"));
-        }
+        Hands.takeScreenshot(folder.resolve(name + ".png"));
     }
 
     private static void press(Screen screen, String key) {
@@ -732,7 +719,7 @@ public final class SmokeTest {
 
         for (var child : screen.children()) {
             if (child instanceof AbstractButton button && button.getMessage().getString().startsWith(text)) {
-                button.onPress();
+                Hands.press(button);
                 return;
             }
         }

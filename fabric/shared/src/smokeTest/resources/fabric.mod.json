@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "terrasketch_smoketest",
+  "version": "1.0.0",
+  "name": "TerraSketch Smoke Test",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["io.github.clonnix.terrasketch.smoketest.SmokeTestFabric"]
+  },
+  "depends": {
+    "terrasketch": "*"
+  }
+}

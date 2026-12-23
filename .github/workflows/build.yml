@@ -75,11 +75,13 @@ jobs:
           path: native/libs
           merge-multiple: true
 
-      - name: Setup Java 21
+      - name: Setup Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 21
+          java-version: |
+            21
+            25
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
@@ -88,15 +90,36 @@ jobs:
         # Maven Central sometimes turns busy runners away for a minute, so a failed download gets a second try.
         run: ./gradlew build --continue || (sleep 60 && ./gradlew build --continue)
 
-      - name: Upload mod
+      - name: Upload mod for NeoForge 1.21.1
         uses: actions/upload-artifact@v7
         with:
           name: terrasketch-neoforge
-          path: build/mods/*.jar
+          path: build/mods/*neoforge*.jar
+          if-no-files-found: error
+
+      - name: Upload mod for Fabric 26.2
+        uses: actions/upload-artifact@v7
+        with:
+          name: terrasketch-fabric-26.2
+          path: build/mods/*fabric*mc26.2-*.jar
+          if-no-files-found: error
+
+      - name: Upload mod for Fabric 26.3
+        uses: actions/upload-artifact@v7
+        with:
+          name: terrasketch-fabric-26.3
+          path: build/mods/*fabric*mc26.3-*.jar
+          if-no-files-found: error
+
+      - name: Upload mod for Fabric 26.4
+        uses: actions/upload-artifact@v7
+        with:
+          name: terrasketch-fabric-26.4
+          path: build/mods/*fabric*mc26.4-*.jar
           if-no-files-found: error
 
   smoke-test:
-    name: smoke-test (${{ matrix.name }})
+    name: smoke-test (${{ matrix.fabric && format('{0} ', matrix.fabric) || '' }}${{ matrix.name }})
     runs-on: ubuntu-latest
     needs: build
 
@@ -164,6 +187,98 @@ jobs:
               terralith tectonic biomes-o-plenty regions-unexplored incendium nullscape c2me-neoforge
               when-dungeons-arise towns-and-towers structory dungeons-and-taverns
             drawing: true
+          # The other versions, on Fabric.
+          - name: drawing
+            fabric: "26.2"
+            drawing: true
+            graphics: true
+          - name: custom
+            fabric: "26.2"
+            custom: true
+          - name: vulkan
+            fabric: "26.2"
+            options: preferredGraphicsBackend:"vulkan"
+          - name: terralith
+            fabric: "26.2"
+            mods: terralith
+            drawing: true
+            graphics: true
+          - name: tectonic
+            fabric: "26.2"
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - name: jjthunder
+            fabric: "26.2"
+            mods: jjthunder-to-the-max
+            drawing: true
+            graphics: true
+          - name: biomes-o-plenty
+            fabric: "26.2"
+            mods: biomes-o-plenty terrablender glitchcore
+            drawing: true
+            graphics: true
+          - name: c2me
+            fabric: "26.2"
+            mods: c2me-fabric
+            drawing: true
+          - name: terralith-tectonic-c2me
+            fabric: "26.2"
+            mods: terralith tectonic c2me-fabric
+            drawing: true
+          - name: drawing
+            fabric: "26.3"
+            drawing: true
+            graphics: true
+          - name: custom
+            fabric: "26.3"
+            custom: true
+          - name: opengl
+            fabric: "26.3"
+            options: preferredGraphicsBackend:"opengl"
+          - name: terralith
+            fabric: "26.3"
+            mods: terralith
+            drawing: true
+            graphics: true
+          - name: tectonic
+            fabric: "26.3"
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - name: biomes-o-plenty
+            fabric: "26.3"
+            mods: biomes-o-plenty terrablender glitchcore
+            drawing: true
+            graphics: true
+          - name: c2me
+            fabric: "26.3"
+            mods: c2me-fabric
+            drawing: true
+          - name: drawing
+            fabric: "26.4"
+            drawing: true
+            graphics: true
+          - name: custom
+            fabric: "26.4"
+            custom: true
+          - name: opengl
+            fabric: "26.4"
+            options: preferredGraphicsBackend:"opengl"
+          - name: biomes-o-plenty
+            fabric: "26.4"
+            mods: biomes-o-plenty terrablender glitchcore
+            drawing: true
+            graphics: true
+          - name: c2me
+            fabric: "26.4"
+            mods: c2me-fabric
+            drawing: true
+
+    env:
+      MODULE: ${{ matrix.fabric && format(':fabric:{0}', matrix.fabric) || ':neoforge' }}
+      MINECRAFT: ${{ matrix.fabric || '1.21.1' }}
+      RUN: ${{ matrix.fabric && format('fabric/{0}', matrix.fabric) || 'neoforge' }}/run/smoketest
 
     steps:
       - name: Checkout sources
@@ -175,11 +290,13 @@ jobs:
           name: native-linux-x64
           path: native/libs
 
-      - name: Setup Java 21
+      - name: Setup Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 21
+          java-version: |
+            21
+            25
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
@@ -187,17 +304,17 @@ jobs:
       - name: Prepare a virtual screen
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq xvfb libgl1-mesa-dri imagemagick
-          mkdir -p neoforge/run/smoketest
-          printf 'onboardAccessibility:false\npauseOnLostFocus:false\nnarrator:0\nguiScale:2\nrenderDistance:4\nsimulationDistance:5\nsoundCategory_master:0.0\n' > neoforge/run/smoketest/options.txt
+          sudo apt-get install -yq xvfb libgl1-mesa-dri mesa-vulkan-drivers imagemagick
+          mkdir -p $RUN
+          printf 'onboardAccessibility:false\npauseOnLostFocus:false\nnarrator:0\nguiScale:2\nrenderDistance:4\nsimulationDistance:5\nsoundCategory_master:0.0\n%s\n' '${{ matrix.options }}' > $RUN/options.txt
 
       - name: Download other mods
-        if: matrix.mods != ''
-        run: python3 .github/scripts/download_mods.py neoforge/run/smoketest/mods ${{ matrix.mods }}
+        if: matrix.mods
+        run: python3 .github/scripts/download_mods.py ${{ matrix.fabric && format('--fabric {0}', matrix.fabric) || '' }} $RUN/mods ${{ matrix.mods }}
 
       # Maven Central sometimes turns busy runners away for a while.
       - name: Download libraries
-        run: for i in 1 2 3 4; do ./gradlew :neoforge:smokeTestClasses && break || sleep 60; done
+        run: for i in $(seq 1 10); do ./gradlew $MODULE:smokeTestClasses -Pminecraft=$MINECRAFT && break || sleep $((45 + RANDOM % 60)); done
 
       - name: Play through the mod
         timeout-minutes: 25
@@ -208,21 +325,21 @@ jobs:
           SMOKE_TEST_CUSTOM_SETTINGS: ${{ matrix.custom || false }}
           SMOKE_TEST_LARGE: ${{ matrix.large || false }}
           SMOKE_TEST_TYPE: ${{ matrix.type }}
-        run: xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew :neoforge:runSmokeTest
+        run: xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew $MODULE:runSmokeTest -Pminecraft=$MINECRAFT
 
       # Small enough to look at from the log, without downloading anything.
       - name: Show screenshots
         if: always()
         run: |
-          for image in neoforge/run/smoketest/smoketest/*.png; do
+          for image in $RUN/smoketest/*.png; do
             echo "SCREENSHOT $(basename "$image" .png)"
             convert "$image" -quality 70 jpg:- | base64 -w 4000
             echo "END"
           done
 
-          if [ -f neoforge/run/smoketest/smoketest/formulas.json.gz ]; then
+          if [ -f $RUN/smoketest/formulas.json.gz ]; then
             echo "FORMULAS"
-            base64 -w 4000 neoforge/run/smoketest/smoketest/formulas.json.gz
+            base64 -w 4000 $RUN/smoketest/formulas.json.gz
             echo "END"
           fi
 
@@ -230,5 +347,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: screenshots-${{ matrix.name }}
-          path: neoforge/run/smoketest/smoketest/*.png
+          name: screenshots-${{ matrix.fabric && format('{0}-', matrix.fabric) || '' }}${{ matrix.name }}
+          path: ${{ env.RUN }}/smoketest/*.png
