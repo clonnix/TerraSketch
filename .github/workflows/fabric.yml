@@ -62,20 +62,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - minecraft: "26.4"
-            name: drawing
-            drawing: true
-            graphics: true
-          - minecraft: "26.3"
-            name: terralith
-            mods: terralith
-            drawing: true
-            graphics: true
           - minecraft: "26.3"
             name: tectonic
             mods: tectonic
             drawing: true
             graphics: true
+            export: true
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7

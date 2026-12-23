@@ -458,7 +458,7 @@ impl<'a> Compiler<'a> {
                 let middle = self.push(Step::Absolute(middle));
                 self.push(Step::Linear(middle, -1.0, 1.0))
             }
-            other => return Err(format!("gradients of the kind {other} are not supported").into()),
+            other => return Err(format!("gradients of the kind {other} are not supported")),
         };
 
         Ok(self.push(Step::Linear(part, to - from, from)))
