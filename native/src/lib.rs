@@ -3,6 +3,7 @@
 
 mod bridge;
 pub mod cells;
+pub mod fast;
 pub mod gpu;
 pub mod noise;
 pub mod program;

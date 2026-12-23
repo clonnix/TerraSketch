@@ -401,6 +401,23 @@ impl<'a> World<'a> {
             }
             Step::Spline { spline } => std::array::from_fn(|lane| self.spline(spline, lane)),
             Step::Cells { cells, wanted, otherwise } => self.cells(cells, wanted, otherwise),
+            Step::Fast { noise, scale_xz, scale_y, shift, spot } => {
+                let shifts = shift.map(|id| id.map(|id| self.get(id)));
+                let place = self.place(spot);
+                let shape = &self.program.fast[noise];
+                let scales = [scale_xz, scale_y, scale_xz];
+                let mut result = [0.0; LANES];
+                let mut last = [f64::NAN; 3];
+
+                for lane in 0..LANES {
+                    let at: [f64; 3] = std::array::from_fn(|axis| place[axis][lane] * scales[axis] + shifts[axis].map_or(0.0, |shift| f64::from(shift[lane])));
+                    // Often all places are the same column.
+                    result[lane] = if at == last { result[lane - 1] } else { shape.at(self.seed, at[0], at[1], at[2]) };
+                    last = at;
+                }
+
+                result
+            }
             Step::Moved { input, by, spot } => {
                 let by = by.map(|id| self.get(id));
                 let start = self.place(spot);

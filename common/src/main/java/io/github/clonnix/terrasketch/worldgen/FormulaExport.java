@@ -34,6 +34,7 @@ final class FormulaExport {
     private final NoiseGeneratorSettings settings;
     private final JsonObject functions = new JsonObject();
     private final JsonObject noises = new JsonObject();
+    private final JsonObject fastNoises = new JsonObject();
     private final Set<String> seen = new HashSet<>();
     private final Deque<JsonElement> open = new ArrayDeque<>();
 
@@ -59,6 +60,7 @@ final class FormulaExport {
         result.add("roots", roots);
         result.add("functions", export.functions);
         result.add("noises", export.noises);
+        result.add("fast_noises", export.fastNoises);
         return result;
     }
 
@@ -106,6 +108,7 @@ final class FormulaExport {
                 .ifPresent(holder -> this.functions.add(name, this.write(holder.value())));
         this.registries.lookupOrThrow(Registries.NOISE).get(ResourceKey.create(Registries.NOISE, id))
                 .ifPresent(holder -> this.noises.add(name, this.describe(holder)));
+        FastNoises.describe(this.registries, id).ifPresent(noise -> this.fastNoises.add(name, noise));
     }
 
     private JsonObject describe(Holder.Reference<NormalNoise.NoiseParameters> noise) {

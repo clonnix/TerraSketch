@@ -1,6 +1,7 @@
 //! Turns the formulas of a generator into a list of steps without any repetition.
 
 use crate::cells::{CellShape, Metric, Wanted};
+use crate::fast::{FastKind, FastMetric, FastShape, Fractal};
 use crate::noise::{BlendedShape, NoiseShape, Normalize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -52,6 +53,8 @@ pub enum Step {
     Spline { spline: usize },
     /// The random points of a grid. Those that miss the condition lead to the last number.
     Cells { cells: usize, wanted: Wanted, otherwise: f32 },
+    /// Noise of another library, which needs no tables.
+    Fast { noise: usize, scale_xz: f64, scale_y: f64, shift: [Option<Id>; 3], spot: Spot },
     /// The first formula at a place that is so many whole blocks further.
     Moved { input: Id, by: [Id; 3], spot: Spot },
 }
@@ -64,7 +67,7 @@ impl Step {
             Self::Linear(a, ..) | Self::Absolute(a) | Self::Square(a) | Self::Cube(a) | Self::ShrinkNegative(a, _) | Self::Squeeze(a) | Self::Clamp(a, ..)
             | Self::Root(a) | Self::Inverse(a) | Self::Sine(a) | Self::Cosine(a) | Self::Floor(a) | Self::Ceiling(a) => change(a),
             Self::Mix(a, b, c) => [a, b, c].into_iter().for_each(change),
-            Self::Noise { shift, .. } => shift.iter_mut().flatten().for_each(change),
+            Self::Noise { shift, .. } | Self::Fast { shift, .. } => shift.iter_mut().flatten().for_each(change),
             Self::Rarity { input, .. } => change(input),
             Self::Range { input, inside, outside, .. } => [input, inside, outside].into_iter().for_each(change),
             Self::Moved { input, by, .. } => {
@@ -109,6 +112,7 @@ pub struct Program {
     pub noises: Vec<NoiseShape>,
     pub blended: Vec<BlendedShape>,
     pub cells: Vec<CellShape>,
+    pub fast: Vec<FastShape>,
     /// Where the octaves of every noise start in memory, the blended ones last.
     pub spaces: Vec<usize>,
     pub octaves: usize,
@@ -161,6 +165,7 @@ impl Program {
             | Step::Root(a) | Step::Inverse(a) | Step::Sine(a) | Step::Cosine(a) | Step::Floor(a) | Step::Ceiling(a) => found(a),
             Step::Mix(a, b, c) => [a, b, c].into_iter().for_each(found),
             Step::Noise { shift, mask, .. } if mask != 0 => shift.into_iter().flatten().for_each(found),
+            Step::Fast { shift, .. } => shift.into_iter().flatten().for_each(found),
             Step::Rarity { input, .. } => found(input),
             Step::Range { input, inside, outside, .. } => [input, inside, outside].into_iter().for_each(found),
             Step::Spline { spline } => self.spline_uses(spline, found),
@@ -255,7 +260,8 @@ impl Program {
     pub fn only(&self, root: Id) -> (Self, Id) {
         let needed = self.needed(root);
         let mut numbers = vec![0; self.nodes.len()];
-        let mut program = Self::default();
+        // Those are only a few numbers each.
+        let mut program = Self { fast: self.fast.clone(), ..Self::default() };
         let mut splines = HashMap::new();
         let mut noises = HashMap::new();
         let mut blended = HashMap::new();
@@ -335,6 +341,7 @@ impl Program {
 pub struct Compiler<'a> {
     functions: &'a Map<String, Value>,
     noises: &'a Map<String, Value>,
+    fast: Option<&'a Map<String, Value>>,
     program: Program,
     /// Formulas with a name, and formulas that look exactly the same.
     known: HashMap<(String, Spot), Id>,
@@ -371,6 +378,7 @@ impl<'a> Compiler<'a> {
         Ok(Self {
             functions: part("functions")?,
             noises: part("noises")?,
+            fast: part("fast_noises").ok(),
             program: Program::default(),
             known: HashMap::new(),
             same: HashMap::new(),
@@ -481,6 +489,8 @@ impl<'a> Compiler<'a> {
             Step::Blended { .. } => (-1.1, 1.1),
             Step::Range { inside, outside, .. } => both(of(inside), of(outside)),
             Step::Cells { wanted: Wanted::Value, .. } => (0.0, 1.0),
+            // Distances in cells can be larger than one.
+            Step::Fast { noise, .. } if !matches!(self.program.fast[noise].kind, FastKind::Cells { .. }) => (-1.1, 1.1),
             Step::Moved { input, .. } => of(input),
             _ => ANY,
         }
@@ -492,6 +502,7 @@ impl<'a> Compiler<'a> {
             Step::Noise { noise, .. } | Step::Shift { noise, .. } | Step::Rarity { noise, .. } => self.program.noises[*noise].len() as u32 * 20,
             Step::Blended { .. } => BlendedShape::LEN as u32 * 20,
             Step::Spline { .. } | Step::Cells { .. } => 200,
+            Step::Fast { noise, .. } => self.program.fast[*noise].octaves * 100,
             _ => 1,
         };
         let parts = match step {
@@ -499,7 +510,7 @@ impl<'a> Compiler<'a> {
             Step::Linear(a, ..) | Step::Absolute(a) | Step::Square(a) | Step::Cube(a) | Step::ShrinkNegative(a, _) | Step::Squeeze(a) | Step::Inverse(a)
             | Step::Clamp(a, ..) | Step::Root(a) | Step::Sine(a) | Step::Cosine(a) | Step::Floor(a) | Step::Ceiling(a) | Step::Rarity { input: a, .. } => of(a),
             Step::Mix(a, b, c) | Step::Range { input: a, inside: b, outside: c, .. } => of(a).saturating_add(of(b)).saturating_add(of(c)),
-            Step::Noise { shift, .. } => shift.iter().flatten().map(of).fold(0, u32::saturating_add),
+            Step::Noise { shift, .. } | Step::Fast { shift, .. } => shift.iter().flatten().map(of).fold(0, u32::saturating_add),
             Step::Spline { spline } => of(&self.program.splines[*spline].coordinate),
             Step::Cells { cells, .. } => self.program.cells[*cells].condition.map_or(0, |condition| of(&condition.0)),
             Step::Moved { input, by, .. } => by.iter().map(of).fold(of(input), u32::saturating_add),
@@ -520,6 +531,7 @@ impl<'a> Compiler<'a> {
             Step::Coordinate { axis, spot } => *axis != 1 || *spot == Spot::Column,
             Step::Gradient { .. } => false,
             Step::Noise { scale_y, shift, spot, .. } => (*spot == Spot::Column || *scale_y == 0.0) && shift.iter().flatten().all(flat),
+            Step::Fast { scale_y, shift, spot, .. } => (*spot == Spot::Column || *scale_y == 0.0) && shift.iter().flatten().all(flat),
             Step::Shift { order, spot, .. } => *spot == Spot::Column || !order.contains(&Some(1)),
             Step::Rarity { input, spot, .. } => *spot == Spot::Column && flat(input),
             Step::Blended { spot, .. } => *spot == Spot::Column,
@@ -674,15 +686,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             "noise" | "shifted_noise" => {
-                let mut shift = [None; 3];
-
-                for (shift, name) in shift.iter_mut().zip(["shift_x", "shift_y", "shift_z"]) {
-                    if object.contains_key(name) {
-                        let id = self.part(object, name, spot)?;
-                        *shift = Some(id).filter(|&id| self.constant_of(id) != Some(0.0));
-                    }
-                }
-
+                let shift = self.shifts(object, spot)?;
                 Step::Noise { noise: self.noise(object, "noise")?, scale_xz: or_number(object, "xz_scale", 1.0), scale_y: or_number(object, "y_scale", 1.0), shift, spot, mask: u32::MAX }
             }
             "shift_a" => Step::Shift { noise: self.noise(object, offset)?, order: [Some(0), None, Some(2)], spot },
@@ -742,6 +746,10 @@ impl<'a> Compiler<'a> {
                 Step::Moved { input, by, spot }
             }
             "lithostitched:cellular" => self.cells(object, spot)?,
+            "lithostitched:fast_noise" => {
+                let shift = self.shifts(object, spot)?;
+                Step::Fast { noise: self.fast_noise(object)?, scale_xz: or_number(object, "xz_scale", 1.0), scale_y: or_number(object, "y_scale", 1.0), shift, spot }
+            }
             "range_choice" => Step::Range {
                 input: self.part(object, "input", spot)?,
                 low: number(object, "min_inclusive")? as f32,
@@ -756,6 +764,74 @@ impl<'a> Compiler<'a> {
             _ => return Err(format!("formulas of the kind {kind} are not supported")),
         };
         Ok(self.push(step))
+    }
+
+    fn shifts(&mut self, object: &Map<String, Value>, spot: Spot) -> Result<[Option<Id>; 3]> {
+        let mut shift = [None; 3];
+
+        for (shift, name) in shift.iter_mut().zip(["shift_x", "shift_y", "shift_z"]) {
+            if object.contains_key(name) {
+                let id = self.part(object, name, spot)?;
+                *shift = Some(id).filter(|&id| self.constant_of(id) != Some(0.0));
+            }
+        }
+
+        Ok(shift)
+    }
+
+    fn fast_noise(&mut self, object: &Map<String, Value>) -> Result<usize> {
+        let config = match object.get("config") {
+            Some(Value::String(name)) => self.fast.and_then(|all| all.get(name)).ok_or_else(|| format!("there is no fast noise called {name}"))?,
+            Some(own) => own,
+            None => return Err("a fast noise has no settings".into()),
+        };
+        let config = config.as_object().ok_or("a fast noise has no settings")?;
+        let text = |name: &str| config.get(name).and_then(Value::as_str);
+        let kind = match text("type").map(|kind| kind.strip_prefix("lithostitched:").unwrap_or(kind)) {
+            Some("perlin") => FastKind::Perlin,
+            Some("simplex") => FastKind::Simplex,
+            Some("cellular") => FastKind::Cells {
+                metric: match text("distance_function") {
+                    Some("euclidean") => FastMetric::Straight,
+                    Some("euclidean_squared") => FastMetric::Squared,
+                    Some("manhattan") => FastMetric::Manhattan,
+                    Some("hybrid") => FastMetric::Hybrid,
+                    other => return Err(format!("distances of the kind {other:?} are not supported")),
+                },
+                wanted: match text("return_type") {
+                    Some("cell_value") => Wanted::Value,
+                    Some("distance") => Wanted::First,
+                    Some("distance_2") => Wanted::Second,
+                    Some("distance_2_add") => Wanted::Sum,
+                    Some("distance_2_sub") => Wanted::Difference,
+                    Some("distance_2_mul") => Wanted::Product,
+                    Some("distance_2_div") => Wanted::Quotient,
+                    other => return Err(format!("cells of the kind {other:?} are not supported")),
+                },
+                jitter: number(config, "jitter")? as f32,
+            },
+            other => return Err(format!("fast noises of the kind {other:?} are not supported")),
+        };
+        let fractal = match text("fractal_type") {
+            None | Some("none") => Fractal::None,
+            Some("fbm") => Fractal::Sum,
+            Some("ridged") => Fractal::Ridged,
+            Some("ping_pong") => Fractal::PingPong,
+            Some(other) => return Err(format!("fractals of the kind {other} are not supported")),
+        };
+        let shape = FastShape {
+            kind,
+            fractal,
+            frequency: number(config, "frequency")? as f32,
+            salt: or_number(config, "salt", 0.0) as i32,
+            octaves: if fractal == Fractal::None { 1 } else { or_number(config, "octaves", 3.0) as u32 },
+            lacunarity: or_number(config, "lacunarity", 2.0) as f32,
+            gain: or_number(config, "gain", 0.5) as f32,
+        };
+        Ok(self.program.fast.iter().position(|other| *other == shape).unwrap_or_else(|| {
+            self.program.fast.push(shape);
+            self.program.fast.len() - 1
+        }))
     }
 
     fn cells(&mut self, object: &Map<String, Value>, spot: Spot) -> Result<Step> {

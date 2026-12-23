@@ -1,6 +1,7 @@
 //! Writes the first look at a seed as programs for the graphics card, out of the same formulas.
 
 use crate::cells::{CellShape, Metric, Wanted, X_STEP, Z_STEP};
+use crate::fast::{FastKind, FastMetric, FastShape, Fractal, HASH, POINTS, PRIME_X, PRIME_Y, PRIME_Z, SECOND};
 use crate::program::{Id, Program, SplineValue, Spot, Step};
 use crate::random::{JavaRandom, Name};
 use crate::search::{RANGE, SIEVE_CELLS, SIEVE_MOVES, Sketch};
@@ -251,6 +252,145 @@ Nearest nearest(ivec2 place, int width, int reach, int metric, uvec2 salt) {
     return found;
 }
 ";
+
+/// Only for formulas with noise of the FastNoiseLite library. MIT License, Copyright (c) 2023 Jordan Peck and contributors.
+const FAST: &str = "
+int fast_hash(int seed, ivec3 corner) { return (seed ^ corner.x ^ corner.y ^ corner.z) * HASH; }
+float fast_slope(int seed, ivec3 corner, vec3 at) {
+    int hash = fast_hash(seed, corner);
+    int index = (hash ^ hash >> 15) >> 2 & 63;
+    if (index >= 60) return index == 60 ? at.x + at.y : index == 61 ? at.z - at.y : index == 62 ? at.y - at.x : -at.y - at.z;
+    int kind = index / 4 % 3;
+    float first = kind == 0 ? at.y : at.x, second = kind == 2 ? at.y : at.z;
+    return ((index & 1) == 0 ? first : -first) + ((index & 2) == 0 ? second : -second);
+}
+float fast_perlin(int seed, vec3 place) {
+    vec3 cell = floor(place), at = place - cell;
+    ivec3 low = ivec3(cell) * PRIMES, high = low + PRIMES;
+    vec3 far = at - 1.0, s = at * at * at * (at * (at * 6.0 - 15.0) + 10.0);
+    vec4 all = mix(
+        vec4(fast_slope(seed, low, at), fast_slope(seed, ivec3(low.x, high.y, low.z), vec3(at.x, far.y, at.z)),
+            fast_slope(seed, ivec3(low.xy, high.z), vec3(at.xy, far.z)), fast_slope(seed, ivec3(low.x, high.yz), vec3(at.x, far.yz))),
+        vec4(fast_slope(seed, ivec3(high.x, low.yz), vec3(far.x, at.yz)), fast_slope(seed, ivec3(high.xy, low.z), vec3(far.xy, at.z)),
+            fast_slope(seed, ivec3(high.x, low.y, high.z), vec3(far.x, at.y, far.z)), fast_slope(seed, high, far)), s.x);
+    return mix(mix(all.x, all.y, s.y), mix(all.z, all.w, s.y), s.z) * 0.9649214;
+}
+float fast_part(float a, int seed, ivec3 corner, vec3 at) { return a > 0.0 ? a * a * a * a * fast_slope(seed, corner, at) : 0.0; }
+ivec3 fast_choose(ivec3 a, ivec3 b, bvec3 which) { return a + ivec3(which) * (b - a); }
+float fast_simplex(int seed, vec3 place) {
+    vec3 cell = floor(place), at = place - cell, halfway = at - 0.5;
+    ivec3 low = ivec3(cell) * PRIMES;
+    bvec3 is_far = greaterThanEqual(at, vec3(0.5));
+    ivec3 far = -ivec3(is_far);
+    vec3 near = at + vec3(far), side = mix(vec3(1.0), vec3(-1.0), is_far);
+    float a0 = 0.75 - dot(near, near), a1 = 0.75 - dot(halfway, halfway);
+    vec3 flip = 2.0 * side * halfway, other = -flip - 1.0;
+    ivec3 one = low + (far & PRIMES), one_far = low + (~far & PRIMES), two = low + PRIMES, two_far = low + (far & PRIMES * 2);
+    int second = seed + SECOND;
+    float value = a0 * a0 * a0 * a0 * fast_slope(seed, one, near) + a1 * a1 * a1 * a1 * fast_slope(second, two, halfway);
+    for (int axis = 0; axis < 3; axis++) {
+        bvec3 own = equal(ivec3(axis), ivec3(0, 1, 2)), others = not(own);
+        float a = flip[axis] + a0;
+        bool skip = false;
+        if (a > 0.0) {
+            value += fast_part(a, seed, fast_choose(one, one_far, own), near - side * vec3(own));
+        } else {
+            value += fast_part(dot(flip, vec3(others)) + a0, seed, fast_choose(one, one_far, others), near - side * vec3(others));
+            a = other[axis] + a1;
+            skip = a > 0.0;
+            value += fast_part(a, second, fast_choose(two, two_far, own), halfway + side * vec3(own));
+        }
+        if (!skip) value += fast_part(dot(other, vec3(others)) + a1, second, fast_choose(two, two_far, others), halfway + side * vec3(others));
+    }
+    return value * 9.046026;
+}
+";
+
+/// The same for its cells, which need a list of directions.
+const FAST_CELLS: &str = "
+vec3 fast_cells(int seed, vec3 place, int metric, float jitter) {
+    vec3 middle = sign(place) * floor(abs(place) + 0.5);
+    vec3 found = vec3(1e30, 1e30, 0.0);
+    for (int i = 0; i < 27; i++) {
+        vec3 cell = middle + vec3(i / 9, i / 3 % 3, i % 3) - 1.0;
+        int hash = fast_hash(seed, ivec3(cell) * PRIMES);
+        vec3 far = cell - place + numbers[POINTS + (hash >> 2 & 255)].xyz * jitter;
+        float distance = metric == 2 ? dot(abs(far), vec3(1.0)) : metric == 3 ? dot(abs(far), vec3(1.0)) + dot(far, far) : dot(far, far);
+        found.y = max(min(found.y, distance), found.x);
+        if (distance < found.x) { found.x = distance; found.z = float(hash) / 2147483648.0; }
+    }
+    return metric == 0 ? vec3(sqrt(found.xy), found.z) : found;
+}
+";
+
+/// A function for one of these noises, with everything about it written out.
+fn fast_function(index: usize, shape: &FastShape) -> String {
+    let single = match shape.kind {
+        FastKind::Perlin => "fast_perlin(seed, place)".into(),
+        FastKind::Simplex => "fast_simplex(seed, place)".into(),
+        FastKind::Cells { metric, wanted, jitter } => {
+            let metric = match metric {
+                FastMetric::Straight => 0,
+                FastMetric::Squared => 1,
+                FastMetric::Manhattan => 2,
+                FastMetric::Hybrid => 3,
+            };
+            let found = format!("fast_cells(seed, place, {metric}, {})", float(0.396_143_53 * jitter));
+            match wanted {
+                Wanted::Value => format!("{found}.z"),
+                Wanted::First => format!("{found}.x - 1.0"),
+                Wanted::Second => format!("{found}.y - 1.0"),
+                Wanted::Sum => format!("dot({found}.xy, vec2(0.5)) - 1.0"),
+                Wanted::Difference => format!("dot({found}.xy, vec2(-1.0, 1.0)) - 1.0"),
+                Wanted::Product => format!("fast_times({found}.xy) * 0.5 - 1.0"),
+                Wanted::Quotient => format!("fast_share({found}.xy) - 1.0"),
+            }
+        }
+    };
+    let turn = if shape.kind == FastKind::Simplex { "    place = dot(place, vec3(2.0 / 3.0)) - place;\n" } else { "" };
+    let each = match shape.fractal {
+        Fractal::None | Fractal::Sum => "noise",
+        Fractal::Ridged => "(1.0 - 2.0 * abs(noise))",
+        Fractal::PingPong => "(1.0 - 2.0 * abs(mod((noise + 1.0) * 2.0, 2.0) - 1.0))",
+    };
+    let weight = if shape.fractal == Fractal::None { 1.0 } else { shape.weight() };
+    format!("float fast_{index}(vec3 place) {{
+    int seed = int(world.x) + {};
+    place *= {};
+{turn}    float sum = 0.0, weight = {};
+    for (int i = 0; i < {}; i++) {{
+        float noise = {single};
+        sum += {each} * weight;
+        seed++;
+        place *= {};
+        weight *= {};
+    }}
+    return sum;
+}}
+", shape.salt, float(shape.frequency), float(weight), shape.octaves, float(shape.lacunarity), float(shape.gain))
+}
+
+/// Everything for the noises of this library that a program reads.
+fn fast_functions(program: &Program, needed: &[bool], numbers: &mut Vec<[f32; 4]>) -> String {
+    let used: Vec<usize> = (0..program.fast.len()).filter(|&index| {
+        program.nodes.iter().zip(needed).any(|(node, needed)| *needed && matches!(node.step, Step::Fast { noise, .. } if noise == index))
+    }).collect();
+
+    if used.is_empty() {
+        return String::new();
+    }
+
+    let mut code = FAST.to_owned();
+
+    if used.iter().any(|&index| matches!(program.fast[index].kind, FastKind::Cells { .. })) {
+        code += "float fast_times(vec2 two) { return two.x * two.y; }\nfloat fast_share(vec2 two) { return two.x / two.y; }\n";
+        code += &FAST_CELLS.replace("POINTS", &numbers.len().to_string());
+        numbers.extend(POINTS.iter().map(|&[x, y, z]| [x, y, z, 0.0]));
+    }
+
+    let code = code.replace("PRIMES", &format!("ivec3({PRIME_X}, {PRIME_Y}, {PRIME_Z})")).replace("HASH", &HASH.to_string()).replace("SECOND", &SECOND.to_string());
+    used.into_iter().fold(code, |code, index| code + &fast_function(index, &program.fast[index]))
+}
 
 /// Where the graphics card finds the seeds themselves: behind the numbers that noise is made from.
 const WORLD: &str = "layout(std430, binding = 0) readonly buffer Seeds { uvec4 seeds[]; };
@@ -676,6 +816,11 @@ impl Writer<'_> {
                     None => value,
                 }
             }
+            Step::Fast { noise, scale_xz, scale_y, shift, spot } => {
+                let [x, y, z] = shift.map(|id| id.map_or("0.0".into(), v));
+                let (xz, up) = (float(scale_xz as f32), float(scale_y as f32));
+                format!("fast_{noise}({} * vec3({xz}, {up}, {xz}) + vec3({x}, {y}, {z}))", self.place(spot))
+            }
             Step::Moved { input, by: [x, y, z], spot } => format!("at_{input}({} + trunc(vec3(v{x}, v{y}, v{z})))", self.place(spot)),
         })
     }
@@ -683,7 +828,8 @@ impl Writer<'_> {
 
 /// What a program needs to know the seeds, and what it does with the number of one.
 fn world_of(program: &Program, seed: &str) -> (&'static str, String) {
-    if program.cells.is_empty() { ("", String::new()) } else { (WORLD, format!("find_world({seed});")) }
+    let has_fast = program.nodes.iter().any(|node| matches!(node.step, Step::Fast { .. }));
+    if program.cells.is_empty() && !has_fast { ("", String::new()) } else { (WORLD, format!("find_world({seed});")) }
 }
 
 /// Gives all variables and splines of a function names of their own.
@@ -810,7 +956,8 @@ fn ground(generator: &Generator, program: &Program, numbers: &mut Vec<[f32; 4]>)
     let mut functions = Functions { program, sea_level: generator.sea_level, code: String::new(), known: Vec::new(), has_solid: false };
     functions.write(generator.depth, false, numbers)?;
     let Functions { code, has_solid, .. } = functions;
-    let cells = if program.cells.is_empty() {
+    let fast = fast_functions(program, &program.needed(generator.depth), numbers);
+    let cells = fast + &if program.cells.is_empty() {
         String::new()
     } else {
         CELLS.replace("FACTOR_LOW", &format!("{}u", JavaRandom::FACTOR as u32)).replace("FACTOR_HIGH", &format!("{}u", (JavaRandom::FACTOR >> 32) as u32))
