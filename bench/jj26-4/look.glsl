@@ -110,11 +110,11 @@ int lattice;
 struct Window { vec2 at; vec3 corner, east, south, both; };
 // What a corner adds to the east, at itself, and to the south, in one number. Those become the digits of numbers between 1 and
 // 2, because a card needs much longer to turn a whole number into one with a fraction.
-uint packed(vec3 corner) {
+uint pack_corner(vec3 corner) {
     uvec3 parts = uvec3(ivec3(round(corner * vec3(1023.0, 511.0, 1023.0))) + ivec3(1023, 511, 1023));
     return parts.x << 21 | parts.z << 10 | parts.y;
 }
-vec3 unpacked(uint corner) {
+vec3 unpack_corner(uint corner) {
     return uintBitsToFloat(uvec3(corner >> 9 & 0x7ff000u, corner << 13 & 0x7fe000u, corner << 2 & 0x7ff000u) | 0x3f800000u)
         * vec3(2048.0 / 1023.0, 1024.0 / 511.0, 2048.0 / 1023.0) - vec3(3071.0 / 1023.0, 1535.0 / 511.0, 3071.0 / 1023.0);
 }
@@ -124,7 +124,7 @@ void unpack_corners(uint thread) {
         ivec2 what = ivec2((i & 1u) == 0u ? two.xy : two.zw);
         ivec2 all = ivec2(window(what.x >> 3)) >> ((what.x & 7) << 2);
         vec2 height = uintBitsToFloat(window(what.y));
-        corners[i] = packed(way(all.x) * vec3(1.0, height.x, 1.0) * (1.0 - height.y) + way(all.y) * vec3(1.0, height.x - 1.0, 1.0) * height.y);
+        corners[i] = pack_corner(way(all.x) * vec3(1.0, height.x, 1.0) * (1.0 - height.y) + way(all.y) * vec3(1.0, height.x - 1.0, 1.0) * height.y);
     }
 }
 Window window_of(int code, int corners_at, vec2 place) {
@@ -135,7 +135,7 @@ Window window_of(int code, int corners_at, vec2 place) {
     ivec2 c = ivec2(cell);
     if ((code & 64) != 0) {
         int at = corners_at + c.x * (cells + 1) + c.y;
-        return Window(place - cell, unpacked(corners[at]), unpacked(corners[at + cells + 1]), unpacked(corners[at + 1]), unpacked(corners[at + cells + 2]));
+        return Window(place - cell, unpack_corner(corners[at]), unpack_corner(corners[at + cells + 1]), unpack_corner(corners[at + 1]), unpack_corner(corners[at + cells + 2]));
     }
     vec2 height = uintBitsToFloat(window(first + 1));
     ivec4 all;
