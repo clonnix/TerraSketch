@@ -1,9 +1,5 @@
 import net.fabricmc.loom.api.LoomGradleExtensionAPI
 
-plugins {
-    id("net.fabricmc.fabric-loom") version ("1.20.2") apply (false)
-}
-
 /** Files of the 1.21.1 version that only need other names to work here. */
 val reused = listOf(
     "TerraSketch",
