@@ -160,6 +160,11 @@ jobs:
             drawing: true
             graphics: true
 
+    env:
+      MODULE: ${{ matrix.fabric && format(':fabric:{0}', matrix.fabric) || ':neoforge' }}
+      MINECRAFT: ${{ matrix.fabric || '1.21.1' }}
+      RUN: ${{ matrix.fabric && format('fabric/{0}', matrix.fabric) || 'neoforge' }}/run/smoketest
+
     steps:
       - name: Checkout sources
         uses: actions/checkout@v6
