@@ -18,11 +18,18 @@ const GROUP: usize = 16;
 const LARGEST_ERROR: i32 = 20;
 /// Octaves that are smaller than this part of the largest one hardly change an estimate.
 const DETAIL: f32 = 0.1;
-/// How many blocks an estimate may change for most places when it leaves out noise that does not matter much.
-const TRIMMED_ERROR: i32 = 5;
+/// How many blocks an estimate may change for most places when it leaves out noise that does not matter much. The next one
+/// is tried when the ground is not right anymore with the first.
+const TRIMMED_ERRORS: [i32; 4] = [5, 4, 3, 2];
 
 /// How many octaves the sieve does without, in percent.
 const SIEVE_WITHOUT: usize = 50;
+
+/// Places that tell which part of the formulas says the most about the ground.
+const GUIDE_SEEDS: i64 = 32;
+const GUIDE_PLACES: usize = 32;
+/// How many blocks better a part has to be than the depth, or than one that is less work.
+const GUIDE_BETTER: i32 = 3;
 
 /// Places that tell whether a part of the formula matters for the surface.
 const SURFACE_SEEDS: i64 = 12;
@@ -39,10 +46,11 @@ pub struct Generator {
     pub density: Id,
     /// The same without what only matters below the ground, such as most caves. Empty when that would not save much.
     pub surface: Program,
-    /// Roughly how high the ground is, with a formula that only looks at a column once. It has a program of its own.
+    /// Roughly how high the ground is, with only the part of the formulas that says the most about it, once per column.
     pub glimpse: Program,
     /// An even rougher one for sorting out seeds, with only the octaves that matter the most. Empty when there are no estimates.
     pub sieve: Program,
+    /// That part of `glimpse` and `sieve`. For most generators, it is what they call the depth.
     pub depth: Id,
     /// What biomes follow from: temperature, vegetation, continents, erosion, depth and ridges. Empty when it has a
     /// formula that is not supported.
@@ -55,6 +63,18 @@ pub struct Generator {
     pub min_y: i32,
     pub max_y: i32,
     pub sea_level: i32,
+}
+
+/// Finds a height between two of the steps.
+fn height_after(steps: &[(f32, f32)], depth: f32) -> i32 {
+    let after = steps.partition_point(|step| step.0 <= depth);
+
+    if after == 0 || after == steps.len() {
+        return steps[after.saturating_sub(1)].1 as i32;
+    }
+
+    let (from, to) = (steps[after - 1], steps[after]);
+    lerp((depth - from.0) / (to.0 - from.0), from.1, to.1) as i32
 }
 
 impl Generator {
@@ -84,6 +104,8 @@ impl Generator {
         };
         generator.leave_out_underground();
 
+        let real = generator.guide_heights();
+
         // Some mods hide important things in the details, so those need all of them.
         for simplify in [Some(DETAIL), None] {
             let mut compiler = Compiler::new(&export)?;
@@ -94,14 +116,18 @@ impl Generator {
 
             // Formulas that are too special for an estimate can still be fine for real heights.
             let Ok(depth) = compiler.compile(&export["roots"]["depth"], Spot::Here) else { break };
-            generator.depth = depth;
+            // Nothing is lost when these have something that is not supported.
+            let _ = compiler.compile(&export["roots"]["final_density"], Spot::Here);
             generator.glimpse = compiler.finish();
+            let guide = generator.best_guide(depth, &real);
+            (generator.glimpse, generator.depth) = generator.glimpse.only(guide);
             generator.learn();
 
             if generator.error <= LARGEST_ERROR {
                 generator.trim();
                 let influences = generator.influences();
-                generator.sieve = generator.without(&influences, influences.len() * SIEVE_WITHOUT / 100).0;
+                let sieve = generator.without(&influences, influences.len() * SIEVE_WITHOUT / 100).0;
+                generator.sieve = generator.without_cells(sieve);
                 return Ok(generator);
             }
         }
@@ -169,6 +195,77 @@ impl Generator {
         })
     }
 
+    fn guide_heights(&self) -> Vec<i32> {
+        let mut world = World::new(&self.program);
+        (0..GUIDE_SEEDS).flat_map(|seed| {
+            world.open(seed * 77 + 5);
+            let places: Vec<i32> = (0..GUIDE_PLACES).map(|i| {
+                let (x, z) = Self::guide_place(i);
+                self.height(&mut world, x, z)
+            }).collect();
+            places
+        }).collect()
+    }
+
+    fn guide_place(i: usize) -> (i32, i32) {
+        (i as i32 * 1409, (i * 11 % GUIDE_PLACES) as i32 * 1613)
+    }
+
+    /// The game has a formula for how deep a place is, but some mods mix other things into it, and have a much better one
+    /// somewhere else. So this looks how well every single part of all formulas tells how high the ground is.
+    fn best_guide(&self, depth: Id, real: &[i32]) -> Id {
+        let program = &self.glimpse;
+        let mut world = World::new(program);
+        // The graphics card cannot read the oldest noise.
+        let fast: Vec<Id> = (0..program.nodes.len()).filter(|&id| {
+            let node = &program.nodes[id];
+            !matches!(node.step, Step::Constant(_)) && !program.needed(id as Id).iter().zip(&program.nodes).any(|(needed, node)| *needed && matches!(node.step, Step::Blended { .. }))
+        }).map(|id| id as Id).collect();
+        let mut values = vec![Vec::with_capacity(real.len()); fast.len()];
+
+        for seed in 0..GUIDE_SEEDS {
+            world.open(seed * 77 + 5);
+
+            for first in (0..GUIDE_PLACES).step_by(LANES) {
+                world.go_to(&std::array::from_fn(|lane| Self::guide_place(first + lane).0), self.sea_level, &std::array::from_fn(|lane| Self::guide_place(first + lane).1));
+
+                for (list, &id) in values.iter_mut().zip(&fast) {
+                    list.extend(world.get(id));
+                }
+            }
+        }
+
+        let error = |list: &[f32]| {
+            let mut samples: Vec<(f32, i32)> = list.iter().copied().zip(real.iter().copied()).collect();
+            samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let steps = Self::steps_of(&samples);
+            let mut errors: Vec<i32> = samples.iter().map(|sample| (height_after(&steps, sample.0) - sample.1).abs()).collect();
+            errors.sort_unstable();
+            errors[errors.len() * 3 / 4]
+        };
+        // Those that are the same for a whole column come first, because reading noise at other heights is a lot more work.
+        let work = |id: Id| (!program.nodes[id as usize].flat, program.only(id).0.octaves, id);
+        let mut found: Vec<(Id, i32)> = fast.iter().zip(&values).map(|(&id, list)| (id, error(list))).collect();
+        let Some(usual) = found.iter().find(|guide| guide.0 == depth).map(|guide| guide.1) else { return depth };
+        found.sort_by_key(|guide| guide.1);
+        let best = found[0].1;
+
+        if best + GUIDE_BETTER > usual {
+            return depth;
+        }
+
+        found.iter().take_while(|guide| guide.1 < best + GUIDE_BETTER).map(|guide| guide.0).min_by_key(|&id| work(id)).unwrap_or(depth)
+    }
+
+    /// The usual height for groups of samples that are sorted by their first number.
+    fn steps_of(samples: &[(f32, i32)]) -> Vec<(f32, f32)> {
+        samples.chunks(GROUP).map(|group| {
+            let mut heights: Vec<i32> = group.iter().map(|sample| sample.1).collect();
+            heights.sort_unstable();
+            (group.iter().map(|sample| sample.0).sum::<f32>() / group.len() as f32, heights[heights.len() / 2] as f32)
+        }).collect()
+    }
+
     /// Generators first decide roughly how high the ground is. What that number means is different for each of them, so
     /// this learns it from places where the real height is known as well.
     fn learn(&mut self) {
@@ -213,14 +310,7 @@ impl Generator {
         }
 
         drop(world);
-        self.steps.clear();
-
-        for group in real.chunks(GROUP) {
-            let mut heights: Vec<i32> = group.iter().map(|sample| sample.1).collect();
-            heights.sort_unstable();
-            self.steps.push((group.iter().map(|sample| sample.0).sum::<f32>() / group.len() as f32, heights[heights.len() / 2] as f32));
-        }
-
+        self.steps = Self::steps_of(&real);
         let mut errors: Vec<i32> = (0..SPREAD).filter_map(|i| chosen.binary_search(&(i * last / (SPREAD - 1))).ok()).map(|i| (self.usual_height(real[i].0) - real[i].1).abs()).collect();
         errors.sort_unstable();
         self.error = errors[errors.len() * 3 / 4];
@@ -229,20 +319,28 @@ impl Generator {
     /// Leaves out as many octaves as possible while the ground stays about the same.
     fn trim(&mut self) {
         let influences = self.influences();
-        let (mut low, mut high) = (0, influences.len());
-
-        while low < high {
-            let middle = (low + high).div_ceil(2);
-            if self.without(&influences, middle).1 <= TRIMMED_ERROR { low = middle } else { high = middle - 1 }
-        }
-
         let (whole, steps, error) = (self.glimpse.clone(), self.steps.clone(), self.error);
-        self.glimpse = self.without(&influences, low).0;
-        self.learn();
+        let mut most = influences.len();
 
-        // A little worse is fine, because many more seeds in the same time are worth more.
-        if self.error > LARGEST_ERROR.max(error + TRIMMED_ERROR + 1) {
-            (self.glimpse, self.steps, self.error) = (whole, steps, error);
+        for allowed in TRIMMED_ERRORS {
+            let (mut low, mut high) = (0, most);
+
+            while low < high {
+                let middle = (low + high).div_ceil(2);
+                if self.without(&influences, middle).1 <= allowed { low = middle } else { high = middle - 1 }
+            }
+
+            let less = self.without(&influences, low).0;
+            self.glimpse = less;
+            self.learn();
+
+            // A little worse is fine, because many more seeds in the same time are worth more.
+            if self.error <= LARGEST_ERROR.max(error + TRIMMED_ERRORS[0] + 1) {
+                return;
+            }
+
+            (self.glimpse, self.steps, self.error) = (whole.clone(), steps.clone(), error);
+            most = low;
         }
     }
 
@@ -299,6 +397,36 @@ impl Generator {
         (program, errors[errors.len() * 3 / 4])
     }
 
+    /// Cells with random points often make rare things such as small islands, which do not help to sort out seeds. They are
+    /// a lot of work, so this leaves them out when that hardly changes anything at most places.
+    fn without_cells(&self, program: Program) -> Program {
+        if program.cells.is_empty() {
+            return program;
+        }
+
+        let places = self.places();
+        let mut less = program.clone();
+        let mut world = World::new(&program);
+        let ids: Vec<usize> = (0..program.nodes.len()).filter(|&id| matches!(program.nodes[id].step, Step::Cells { .. })).collect();
+        let mut values = vec![Vec::new(); ids.len()];
+
+        for (seed, x, z) in &places {
+            world.open(*seed);
+            world.go_to(x, self.sea_level, z);
+            values.iter_mut().zip(&ids).for_each(|(list, &id)| list.extend(world.get(id as Id)));
+        }
+
+        for (mut list, id) in values.into_iter().zip(ids) {
+            list.sort_unstable_by(f32::total_cmp);
+            less.nodes[id].step = Step::Constant(list[list.len() / 2]);
+        }
+
+        let mut errors: Vec<i32> = self.heights_at(&program, &places).iter().zip(self.heights_at(&less, &places)).map(|(a, b)| (a - b).abs()).collect();
+        errors.sort_unstable();
+        less.cells.clear();
+        if errors[errors.len() * 3 / 4] <= TRIMMED_ERRORS[0] { less } else { program }
+    }
+
     fn places(&self) -> Vec<(i64, [i32; LANES], [i32; LANES])> {
         (0..128).map(|i| (1000 + i / 4, std::array::from_fn(|lane| (i as i32 * 8 + lane as i32) * 709 % 9001), std::array::from_fn(|lane| (i as i32 * 8 + lane as i32) * 1013 % 8009))).collect()
     }
@@ -317,14 +445,7 @@ impl Generator {
     }
 
     fn usual_height(&self, depth: f32) -> i32 {
-        let after = self.steps.partition_point(|step| step.0 <= depth);
-
-        if after == 0 || after == self.steps.len() {
-            return self.steps[after.saturating_sub(1)].1 as i32;
-        }
-
-        let (from, to) = (self.steps[after - 1], self.steps[after]);
-        lerp((depth - from.0) / (to.0 - from.0), from.1, to.1) as i32
+        height_after(&self.steps, depth)
     }
 
     /// Whether the ground can be estimated. Otherwise the real height is always used.

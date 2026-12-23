@@ -2,6 +2,7 @@
 //! terrain, and looks at a lot of seeds with that. Everything it finds is checked by the game's own code afterwards.
 
 mod bridge;
+pub mod cells;
 pub mod gpu;
 pub mod noise;
 pub mod program;

@@ -10,6 +10,7 @@ use terrasketch::world::World;
 fn main() {
     for path in std::env::args().skip(1) {
         let json = std::fs::read_to_string(&path).unwrap();
+        let start = Instant::now();
         let generator = match Generator::new(&json) {
             Ok(generator) => generator,
             Err(error) => {
@@ -18,6 +19,7 @@ fn main() {
             }
         };
         let examples: serde_json::Value = serde_json::from_str(&json).unwrap();
+        println!("{path}: ready after {} ms", start.elapsed().as_millis());
         let mut world = World::new(&generator.program);
         let start = Instant::now();
         let (mut right, mut close, mut worst) = (0, 0, 0);

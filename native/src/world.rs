@@ -1,5 +1,6 @@
 //! Runs a program for the world of one seed.
 
+use crate::cells::{Nearest, Wanted};
 use crate::noise::{LANES, Lanes, Octave, Places, lerp};
 use crate::program::{Id, Program, Spline, SplineValue, Spot, Step};
 use crate::random::{Positions, Xoroshiro};
@@ -19,6 +20,9 @@ pub struct World<'a> {
     /// Between which numbers a value has to be, for places where only that was needed.
     ranges: Vec<(Lanes, Lanes)>,
     ranges_known: Vec<u32>,
+    /// The closest points of every grid, and for which places.
+    nearest: Vec<([Nearest; LANES], u32)>,
+    seed: i64,
     column: u32,
     batch: u32,
     stamp: u32,
@@ -53,6 +57,8 @@ impl<'a> World<'a> {
             known: vec![0; program.nodes.len()],
             ranges: vec![([0.0; LANES], [0.0; LANES]); program.nodes.len()],
             ranges_known: vec![0; program.nodes.len()],
+            nearest: vec![([Nearest::default(); LANES], 0); program.cells.len()],
+            seed: 0,
             column: 0,
             batch: 0,
             stamp: 0,
@@ -65,6 +71,7 @@ impl<'a> World<'a> {
     }
 
     pub fn open(&mut self, seed: i64) {
+        self.seed = seed;
         self.positions = Xoroshiro::of_seed(seed).fork();
         self.turn = self.turn.wrapping_add(1);
 
@@ -77,6 +84,7 @@ impl<'a> World<'a> {
     fn next_stamp(&mut self) -> u32 {
         if self.stamp == u32::MAX {
             self.known.fill(0);
+            self.nearest.iter_mut().for_each(|nearest| nearest.1 = 0);
             self.ranges_known.fill(0);
             self.stamp = 0;
         }
@@ -392,7 +400,64 @@ impl<'a> World<'a> {
                 }
             }
             Step::Spline { spline } => std::array::from_fn(|lane| self.spline(spline, lane)),
+            Step::Cells { cells, wanted, otherwise } => self.cells(cells, wanted, otherwise),
+            Step::Moved { input, by, spot } => {
+                let by = by.map(|id| self.get(id));
+                let start = self.place(spot);
+                let place: [Places; 3] = std::array::from_fn(|axis| std::array::from_fn(|lane| start[axis][lane] + f64::from(by[axis][lane].trunc())));
+                self.get_at(input, &place)
+            }
         }
+    }
+
+    /// Calculates a formula at other places, and comes back.
+    fn get_at(&mut self, id: Id, place: &[Places; 3]) -> Lanes {
+        let before = (self.x, self.y, self.z, self.column_x, self.column_z, self.column, self.batch);
+        let corner = |axis: &Places| axis.map(|value| (value * 0.25).floor() * 4.0);
+        [self.x, self.y, self.z] = *place;
+        self.column_x = corner(&place[0]);
+        self.column_z = corner(&place[2]);
+        self.column = self.next_stamp();
+        self.batch = self.column;
+        let result = self.get(id);
+        // What was calculated here belongs to other places, which the numbers that count up already tell.
+        (self.x, self.y, self.z, self.column_x, self.column_z, self.column, self.batch) = before;
+        result
+    }
+
+    fn cells(&mut self, index: usize, wanted: Wanted, otherwise: f32) -> Lanes {
+        let shape = &self.program.cells[index];
+        let stamp = if shape.height == 0 || shape.spot == Spot::Column { self.column } else { self.batch };
+
+        if self.nearest[index].1 != stamp {
+            let [x, y, z] = self.place(shape.spot);
+            // Often all places are the same column.
+            let mut found = [Nearest::default(); LANES];
+
+            for lane in 0..LANES {
+                found[lane] = if lane > 0 && x[lane] == x[lane - 1] && z[lane] == z[lane - 1] && (shape.height == 0 || y[lane] == y[lane - 1]) {
+                    found[lane - 1]
+                } else {
+                    shape.nearest(self.seed, x[lane] as i32, y[lane] as i32, z[lane] as i32)
+                };
+            }
+
+            self.nearest[index] = (found, stamp);
+        }
+
+        let nearest = self.nearest[index].0;
+        let mut result = nearest.map(|nearest| wanted.of(&nearest));
+
+        if let Some((condition, low, high)) = shape.condition {
+            for (needed, point) in [(wanted.needs_first(), nearest.map(|nearest| nearest.first_point)), (wanted.needs_second(), nearest.map(|nearest| nearest.second_point))] {
+                if needed {
+                    let values = self.get_at(condition, &std::array::from_fn(|axis| point.map(|point| f64::from(point[axis]))));
+                    (0..LANES).filter(|&lane| !(low..=high).contains(&values[lane])).for_each(|lane| result[lane] = otherwise);
+                }
+            }
+        }
+
+        result
     }
 
     #[inline(always)]

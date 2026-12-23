@@ -66,6 +66,48 @@ impl Xoroshiro {
     }
 }
 
+/// The random numbers of Java, which some older parts of the game still use.
+pub struct JavaRandom {
+    state: u64,
+}
+
+impl JavaRandom {
+    /// Also what every seed is mixed with.
+    pub const FACTOR: u64 = 0x5_DEEC_E66D;
+    const MASK: u64 = (1 << 48) - 1;
+
+    pub fn new(seed: i64) -> Self {
+        Self { state: (seed as u64 ^ Self::FACTOR) & Self::MASK }
+    }
+
+    #[inline]
+    fn next(&mut self, bits: u32) -> i32 {
+        self.state = self.state.wrapping_mul(Self::FACTOR).wrapping_add(11) & Self::MASK;
+        (self.state >> (48 - bits)) as i32
+    }
+
+    #[inline]
+    pub fn next_below(&mut self, bound: i32) -> i32 {
+        if bound & (bound - 1) == 0 {
+            return ((i64::from(bound) * i64::from(self.next(31))) >> 31) as i32;
+        }
+
+        loop {
+            let number = self.next(31);
+            let result = number % bound;
+
+            if number.wrapping_sub(result).wrapping_add(bound - 1) >= 0 {
+                return result;
+            }
+        }
+    }
+
+    #[inline]
+    pub fn next_f32(&mut self) -> f32 {
+        self.next(24) as f32 * 5.960_464_5E-8
+    }
+}
+
 /// Makes a random source for every name.
 #[derive(Clone, Copy)]
 pub struct Positions {

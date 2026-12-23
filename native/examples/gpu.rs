@@ -23,7 +23,8 @@ fn main() {
         std::fs::write(folder.join("look.glsl"), &shaders.look).unwrap();
         let bytes = |words: &[u32]| words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>();
         let count = std::env::var("SEEDS").map_or(SEEDS, |text| text.parse().unwrap());
-        let seeds: Vec<u32> = (0..count).flat_map(|i| Positions::of_seed(nth_seed(7, i)).words()).collect();
+        let seeds: Vec<u32> = (0..count).flat_map(|i| Positions::of_seed(nth_seed(7, i)).words())
+            .chain((0..count).flat_map(|i| [nth_seed(7, i) as u32, (nth_seed(7, i) as u64 >> 32) as u32])).collect();
         std::fs::write(folder.join("seeds.bin"), bytes(&seeds)).unwrap();
         std::fs::write(folder.join("names.bin"), bytes(&shaders.names)).unwrap();
         std::fs::write(folder.join("numbers.bin"), bytes(&shaders.numbers.iter().map(|number| number.to_bits()).collect::<Vec<_>>())).unwrap();
