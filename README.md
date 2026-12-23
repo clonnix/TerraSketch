@@ -83,9 +83,11 @@ more you draw, the rarer that is. A drawing with many details may never reach it
 - The graphics card takes the first look: it checks thousands of seeds at once and only passes on the promising ones.
   This needs OpenGL 4.3, so it does not work on a Mac.
 - Both are first compared with the game itself. If they do not get the same heights, they are not used.
+- Mods calculate the height of the ground in many different ways. TerraSketch tries every single part of their formulas, and
+  uses the one that tells the most about it.
 - For the first look, TerraSketch measures how much every layer of noise changes the ground, and leaves out the ones that
   hardly do. That works for every terrain mod. The worlds that are left are compared with the exact heights.
-- Terrain with formulas that they do not know, like Lithosphere or Tectonic 3.1 on Minecraft 26.3, is searched with the game's own code. That is slower.
+- Terrain with formulas that they do not know, like Lithosphere, is searched with the game's own code. That is slower.
 
 ## Works with
 
