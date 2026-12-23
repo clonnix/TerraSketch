@@ -8,7 +8,7 @@ class G:
         s.oc,ox,oz,cols,step,tb=map(int,R('layout.txt').split());s.soc,stb,lc,lr,lx,lz,ls=map(int,R('sieve-layout.txt').split())
         s.all=R('seeds.bin');pr=R('probes.bin');sp=R('sieve-probes.bin');old=getattr(s,'B',{})
         for x in old.values():x.release()
-        s.B={0:c.buffer(reserve=n*24+16),1:c.buffer(reserve=s.cap*s.oc*tb*4),2:c.buffer(pr),3:c.buffer(reserve=16+16*n),5:c.buffer(reserve=32+4096+4*n),6:c.buffer(sp),'g':c.buffer(reserve=n*s.soc*stb*4)}
+        s.B={0:c.buffer(reserve=n*24+16),1:c.buffer(reserve=s.cap*s.oc*tb*4),2:c.buffer(pr),3:c.buffer(reserve=16+16*n),5:c.buffer(reserve=32+4096+12*n),6:c.buffer(sp),'g':c.buffer(reserve=n*s.soc*stb*4)}
         s.U={k:c.buffer(R(k+'.bin')) for k in ('names','numbers','sieve-names','sieve-numbers')}
         def st(p,**k):
             for a,v in k.items():
@@ -21,14 +21,14 @@ class G:
         s.warm=1;return s
     def batch(s,b):
         T=len(s.all)//24;s.B[0].write(s.all[b*s.n*16:(b+1)*s.n*16]+s.all[T*16+b*s.n*8:T*16+(b+1)*s.n*8])
-    def go(s,needed,sieve=None,coarse=-1.0):
+    def go(s,needed,sieve=None,coarse=-1.0,margin=2.0):
         """Everything for one batch. Returns the seconds of each step, found, passed the coarse look, passed the sieve."""
         c=s.c;B=s.B
         for i in (0,1,2,3,5,6):B[i].bind_to_storage_buffer(i)
         B[3].write(bytes(16));B[5].write(np.array([0,0,1,1,0,1,1,0]+[0]*1024,np.uint32).tobytes());T=[0,0,0,0]
         s.st(s.sh,most_chosen=0 if sieve is None else s.cap);s.st(s.lk,most_chosen=0 if sieve is None else s.cap,needed=needed,coarse_needed=coarse)
         if sieve is not None:
-            s.st(s.sv,needed=int(max(0,sieve)*65535));B['g'].bind_to_storage_buffer(1);s.U['sieve-names'].bind_to_uniform_block(0)
+            s.st(s.sv,needed=int(max(0,sieve)*65535),margin=margin);B['g'].bind_to_storage_buffer(1);s.U['sieve-names'].bind_to_uniform_block(0)
             with s.q[0]:s.ssh.run((s.n*s.soc+63)//64)
             c.memory_barrier();s.U['sieve-numbers'].bind_to_uniform_block(0)
             with s.q[1]:s.sv.run(s.n)

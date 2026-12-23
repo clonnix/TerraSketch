@@ -19,8 +19,10 @@ layout(location = 8) uniform float coarse_needed;
 layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
 layout(location = 10) uniform uint most_chosen;
 uint seed_count() { return most_chosen == 0u ? count : min(kept, most_chosen); }
-uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot] & 65535u; }
-uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot] >> 16; }
+uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot * 3u] & 65535u; }
+uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot * 3u] >> 16; }
+// The moves of the sieve that are worth a look, one bit for each.
+uvec2 close_at(uint slot) { return most_chosen == 0u ? uvec2(~0u) : uvec2(chosen[slot * 3u + 1u], chosen[slot * 3u + 2u]); }
 // The ground at the cells of the grid, two in one number. The highest bit of each half says that it is known, or that it
 // is in the queue.
 shared uint heights[1024];
@@ -521,6 +523,22 @@ int estimate(ivec2 place) {
 int ground(int cell) { return int(heights[cell >> 1] >> ((cell & 1) << 4) & 32767u) - 8192; }
 int sides_of(Probe probe) { return probe.what.x == 5 ? 0 : probe.cells.w == 0 && (probe.what.x == 3 || probe.what.x == 4) ? 3 : 1; }
 int cell_of(int number) { return (number / 15 * 2 - 14) * columns + number % 15 * 2 - 14; }
+// Every move of the sieve stands for the ones around it. It only tried every second one of these in each direction.
+bool is_close(int number, uvec2 close) {
+    ivec2 at = ivec2(number % 15, number / 15);
+    for (int i = 0; i < 4; i++) {
+        ivec2 other = at + ivec2(i & 1, i >> 1) >> 1;
+        int move = other.y * 8 + other.x;
+        if ((close[move >> 5] >> (move & 31) & 1u) != 0u) return true;
+    }
+    return false;
+}
+void take(int number, int now, uvec2 close) {
+    if (!is_close(number, close)) return;
+    uint slot = atomicAdd(left, 1u);
+    moves[now][slot] = number;
+    scores[now][slot] = 0.0;
+}
 // Puts the cells that a probe needs and nobody knows in the queue, until it is full.
 void ask(Probe probe, int now, uint thread, uint alive, uint full) {
     int sides = sides_of(probe);
@@ -555,11 +573,16 @@ void main() {
     if (seed >= seed_count()) return;
     start = seed * 12u * 196u;
     
-    for (int i = int(thread); i < 225; i += 128) { moves[0][i] = i; scores[0][i] = 0.0; }
+    uvec2 close = close_at(seed);
     for (uint i = thread; i < 1024u; i += 128u) heights[i] = 0u;
-    uint alive = 225u;
     float possible = 1.0;
     if (thread == 0u) { left = 0u; best = 0u; queued = 0u; }
+    barrier();
+    for (int i = int(thread); i < 225; i += 128) take(i, 0, close);
+    barrier();
+    uint alive = left;
+    barrier();
+    if (thread == 0u) left = 0u;
     barrier();
     int now = 0;
     // The heights for all probes before this one are known, for every move that is left.
@@ -570,8 +593,11 @@ void main() {
         if (coarse && probe.weight_depth.z == 0) {
             // Starts again with all moves, and what the coarse probes asked for is still known.
             coarse = false;
-            for (int i = int(thread); i < 225; i += 128) { moves[now][i] = i; scores[now][i] = 0.0; }
-            alive = 225u;
+            for (int i = int(thread); i < 225; i += 128) take(i, now, close);
+            barrier();
+            alive = left;
+            barrier();
+            if (thread == 0u) left = 0u;
             possible = 1.0;
             ready = p;
             if (thread == 0u) atomicAdd(passed, 1u);

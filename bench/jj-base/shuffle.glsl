@@ -8,8 +8,10 @@ layout(location = 0) uniform uint count;
 layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
 layout(location = 10) uniform uint most_chosen;
 uint seed_count() { return most_chosen == 0u ? count : min(kept, most_chosen); }
-uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot] & 65535u; }
-uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot] >> 16; }
+uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot * 3u] & 65535u; }
+uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot * 3u] >> 16; }
+// The moves of the sieve that are worth a look, one bit for each.
+uvec2 close_at(uint slot) { return most_chosen == 0u ? uvec2(~0u) : uvec2(chosen[slot * 3u + 1u], chosen[slot * 3u + 2u]); }
 // All threads work on the same place of their own table at the same time. The numbers of different threads are next to each
 // other, because a card can only read numbers together that are.
 shared uint table[64 * 64];

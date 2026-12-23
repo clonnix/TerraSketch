@@ -13,10 +13,13 @@ layout(location = 4) uniform ivec2 origin;
 layout(location = 5) uniform int step_size;
 layout(location = 6) uniform uint most;
 layout(location = 7) uniform uint octaves;
+// Moves that are this much worse than the best one still get a look.
+layout(location = 8) uniform float margin;
 layout(std140, binding = 0) uniform Numbers { vec4 numbers[252]; };
 shared float heights[512];
 shared float parts[128];
 shared uint best;
+shared uint close[2];
 const float SEA = 63.0;
 uint start;
 // The tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
@@ -458,7 +461,7 @@ void main() {
     start = seed * 8u * 196u;
     
     for (int i = int(thread); i < size.x * size.y; i += 128) heights[i] = float(estimate(origin + ivec2(i % size.x, i / size.x) * step_size));
-    if (thread == 0u) best = 0u;
+    if (thread == 0u) { best = 0u; close[0] = 0u; close[1] = 0u; }
     barrier();
     // Half of the threads take the even probes, and the others take the odd ones.
     int move = int(thread) % 64;
@@ -472,9 +475,14 @@ void main() {
     }
     parts[thread] = score;
     barrier();
-    if (thread >= 64u) return;
-    for (uint i = thread + 64u; i < 128u; i += 64u) score += parts[i];
-    atomicMax(best, uint(clamp(score, 0.0, 1.0) * 65535.0));
+    uint own = 0u;
+    if (thread < 64u) {
+        for (uint i = thread + 64u; i < 128u; i += 64u) score += parts[i];
+        own = uint(clamp(score, 0.0, 1.0) * 65535.0);
+        atomicMax(best, own);
+    }
+    barrier();
+    if (thread < 64u && float(own) >= float(best) - margin * 65535.0) atomicOr(close[thread >> 5], 1u << (thread & 31u));
     barrier();
     if (thread == 0u) {
         // How many seeds have which score tells what the next ones need.
@@ -482,7 +490,9 @@ void main() {
         if (best < needed) return;
         uint slot = atomicAdd(kept, 1u);
         if (slot >= most) return;
-        chosen[slot] = seed | best << 16;
+        chosen[slot * 3u] = seed | best << 16;
+        chosen[slot * 3u + 1u] = close[0];
+        chosen[slot * 3u + 2u] = close[1];
         atomicMax(shuffles[0], ((slot + 1u) * octaves + 64u - 1u) / 64u);
         atomicMax(looks[0], slot + 1u);
     }
