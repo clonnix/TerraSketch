@@ -1,6 +1,6 @@
 package io.github.clonnix.terrasketch.preview;
 
-import com.mojang.authlib.yggdrasil.ServicesKeySet;
+import com.mojang.authlib.services.ServicesKeySet;
 import io.github.clonnix.terrasketch.worldgen.Lithostitched;
 import net.minecraft.SystemReport;
 import net.minecraft.server.MinecraftServer;

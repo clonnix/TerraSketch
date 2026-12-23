@@ -71,10 +71,18 @@ val movedIn263 = file("moved-in-26.3.txt").readLines().map { it.split(" ") }.map
 /** Smaller things that the shared files write in the newer way. */
 val renamesFor262 = movedIn263 + listOf(
     "datapackWorldRegistries()" to "datapackWorldgen()",
+    "com.mojang.authlib.services.ServicesKeySet" to "com.mojang.authlib.yggdrasil.ServicesKeySet",
+)
+
+/** What the files of 1.21.1 need in addition since 26.3. */
+val renamesSince263 = renames + listOf(
+    "getServer().getStructureManager()" to "getServer().getStructureTemplateManager()",
 )
 
 /** The same for what changed in 26.4. */
 val renamesFor264 = listOf(
+    "com.mojang.renderpearl.api.pipeline.RenderPipeline;" to "com.mojang.blaze3d.pipeline.RenderPipeline;",
+    "com.mojang.renderpearl.api.vertex.VertexFormat;" to "com.mojang.blaze3d.vertex.VertexFormat;",
     "world.level.biome.BiomeResolver;" to "world.level.biome.NoiseBiomeResolver;",
     "BiomeResolver createResolver(" to "NoiseBiomeResolver createResolver(",
     "new NotificationManager())" to "new NotificationManager(), DEFAULT_MIN_REKEY_TIME_MS)",
@@ -119,10 +127,10 @@ subprojects {
 
     val sources = tasks.register<Sync>("renameSources") {
         into(layout.buildDirectory.dir("renamed"))
-        inputs.property("names", (renames + renamesFor262 + renamesFor264).toString())
+        inputs.property("names", (renamesSince263 + renamesFor262 + renamesFor264).toString())
 
         val files = if (isOld) reused + reusedUntil262 else reused
-        val names = renames
+        val names = if (isOld) renames else renamesSince263
         from(rootProject.file("common/src/main/java")) {
             val place = chunkPlace
             include(files.map { "io/github/clonnix/terrasketch/$it.java" })
@@ -137,9 +145,9 @@ subprojects {
 
     val smokeTestSources = tasks.register<Sync>("renameSmokeTestSources") {
         into(layout.buildDirectory.dir("renamedSmokeTest"))
-        inputs.property("names", (renamesFor262 + renamesFor264).toString())
+        inputs.property("names", (renamesSince263 + renamesFor262 + renamesFor264).toString())
 
-        val names = renames
+        val names = if (isOld) renames else renamesSince263
         val place = chunkPlace
         from(rootProject.file("neoforge/src/smokeTest/java")) {
             include("**/SmokeTest.java", "**/TestPack.java")
