@@ -6,7 +6,12 @@ world type, settings, data packs and installed mods will generate, for any seed.
 Close to you, the 3D view shows the real world: the same blocks, trees, water and structures that you get when you
 create it. Behind that, it shows simplified terrain up to 12000 blocks away.
 
-For **Minecraft 1.21.1** on **NeoForge**. Client side only.
+Client side only. There is a file for each version of the game:
+
+| Minecraft | Mod loader | File |
+|---|---|---|
+| 1.21.1 | NeoForge | `terrasketch-neoforge` |
+| 26.2, 26.3 or 26.4 | Fabric, with [Fabric API](https://modrinth.com/mod/fabric-api) | `terrasketch-fabric` with the same version in its name |
 
 You can also draw mountains, hills, land, sea, rivers, canyons, biomes and structures on the map. TerraSketch then tries
 seeds until it finds a world that is enough like your drawing.
@@ -80,14 +85,18 @@ more you draw, the rarer that is. A drawing with many details may never reach it
 - Both are first compared with the game itself. If they do not get the same heights, they are not used.
 - For the first look, TerraSketch measures how much every layer of noise changes the ground, and leaves out the ones that
   hardly do. That works for every terrain mod. The worlds that are left are compared with the exact heights.
-- Terrain with formulas that they do not know, like Lithosphere, is searched with the game's own code. That is slower.
+- Terrain with formulas that they do not know, like Lithosphere or Tectonic 3.1 on Minecraft 26.3, is searched with the game's own code. That is slower.
 
 ## Works with
 
-Every build starts the real game with each of these, opens the map, creates the world and compares the two:
+Every build starts the real game with each of these, opens the map, creates the world and compares the two. On 1.21.1:
 vanilla, Terralith, Tectonic, Lithosphere, JJThunder To The Max, Biomes O' Plenty and C2ME. It also does so with a
 dozen world generation mods at once, and with a changed world type, a customized world and a data pack. For most of
 them it also lets the search pick a seed, and checks that its heights, biomes and structures are really there.
+
+On Fabric, the same is done with vanilla, C2ME, Biomes O' Plenty, Terralith, Tectonic and JJThunder To The Max, as far as
+those exist: there is no Terralith or Tectonic for 26.4 yet, and JJThunder only goes up to 26.2. The 3D view is
+checked with OpenGL and with Vulkan.
 
 Known limits:
 
@@ -108,12 +117,14 @@ Known limits:
 | `common` | Reads Minecraft's generators, runs the hidden world that real blocks come from, and shows the screen. Works without a mod loader. |
 | `native` | The fast part of the seed search, in Rust, and the programs for the graphics card. |
 | `neoforge` | Connects `common` to NeoForge and builds the mod file. |
+| `fabric` | The same for Fabric. Takes the files of `common` that still work in new versions, and has its own ones for what changed. |
+| `fabric/shared` | For all Fabric versions, next to `until-26.3`, `since-26.3` and one folder for each version. |
 | `neoforge/src/smokeTest` | Plays through the mod in the real game. Never part of the released file. |
 | `buildSrc` | Versions and build settings that all modules share. |
 
 ## Building
 
-Needs Java 21, and Rust for the fast search. The mod also works without the second part, but searches a lot slower.
+Needs Java 25 and 21, and Rust for the fast search. The mod also works without the second part, but searches a lot slower.
 The folder is `windows-x64`, `linux-x64`, `macos-arm64` or `macos-x64`.
 
 ```
@@ -125,7 +136,8 @@ cd ..
 ./gradlew build
 ```
 
-The mod ends up in `build/mods`. To start the game with the mod, run `./gradlew :neoforge:runClient`.
+The mods end up in `build/mods`. Add `-Pminecraft=26.2` to only build one version, which is a lot faster. To start the
+game with the mod, run `./gradlew :neoforge:runClient` or `./gradlew :fabric:26.2:runClient`.
 
 Some ideas for the search come from other seed finders, all with the MIT License:
 [Cubiomes](https://github.com/Cubitect/cubiomes) by Cubitect (noise at a single height),

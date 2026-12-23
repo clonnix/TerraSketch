@@ -24,6 +24,7 @@ public final class Lithostitched {
     private static final String PACKAGE = "dev.worldgen.lithostitched.";
     private static final String CELLULAR = PACKAGE + "impl.worldgen.densityfunction.CellularDensityFunction";
     private static final String FAST_NOISE = PACKAGE + "impl.worldgen.densityfunction.FastNoiseFunction";
+    private static final String MERGED = PACKAGE + "impl.worldgen.densityfunction.marker.MergedFunction";
     private static final Class<?> HOOKS = find(PACKAGE + "impl.LithostitchedInternalHooks");
 
     private Lithostitched() {
@@ -49,6 +50,19 @@ public final class Lithostitched {
             } catch (ReflectiveOperationException error) {
                 TerraSketch.LOGGER.warn("This version of Lithostitched is not supported, some mods may look different", error);
             }
+        }
+    }
+
+    /** The library keeps what mods changed next to the original, and would only write down the original. Null for every other formula. */
+    static DensityFunction withChanges(DensityFunction function) {
+        if (!function.getClass().getName().equals(MERGED)) {
+            return null;
+        }
+
+        try {
+            return (DensityFunction) read(function, "full");
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("This version of Lithostitched is not supported", error);
         }
     }
 
