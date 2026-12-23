@@ -49,11 +49,43 @@ jobs:
       matrix:
         include:
           - minecraft: "26.2"
-            name: vanilla
-          - minecraft: "26.2"
             name: drawing
             drawing: true
             graphics: true
+          - minecraft: "26.2"
+            name: custom
+            custom: true
+          - minecraft: "26.2"
+            name: vulkan
+            options: preferredGraphicsBackend:"vulkan"
+          - minecraft: "26.2"
+            name: terralith
+            mods: terralith
+            drawing: true
+            graphics: true
+          - minecraft: "26.2"
+            name: tectonic
+            mods: tectonic
+            drawing: true
+            graphics: true
+          - minecraft: "26.2"
+            name: jjthunder
+            mods: jjthunder-to-the-max
+            drawing: true
+            graphics: true
+          - minecraft: "26.2"
+            name: biomes-o-plenty
+            mods: biomes-o-plenty
+            drawing: true
+            graphics: true
+          - minecraft: "26.2"
+            name: c2me
+            mods: c2me-fabric
+            drawing: true
+          - minecraft: "26.2"
+            name: terralith-tectonic-c2me
+            mods: terralith tectonic c2me-fabric
+            drawing: true
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7
@@ -77,7 +109,7 @@ jobs:
           printf 'onboardAccessibility:false\npauseOnLostFocus:false\nnarrator:0\nguiScale:2\nrenderDistance:4\nsimulationDistance:5\nsoundCategory_master:0.0\n%s\n' "${{ matrix.options }}" > $run/options.txt
       - name: Download other mods
         if: matrix.mods
-        run: python3 .github/scripts/download_mods.py $RUN/mods ${{ matrix.mods }}
+        run: python3 .github/scripts/download_mods.py --fabric ${{ matrix.minecraft }} $RUN/mods ${{ matrix.mods }}
       - name: Download libraries
         run: for i in 1 2 3 4; do ./gradlew :fabric:${{ matrix.minecraft }}:smokeTestClasses -Pminecraft=${{ matrix.minecraft }} && break || sleep 60; done
       - name: Play through the mod

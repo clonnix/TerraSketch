@@ -1,6 +1,7 @@
 """Downloads mods for the smoke test from Modrinth, including the mods they need.
 
-Usage: download_mods.py <folder> <mod>...
+Usage: download_mods.py [--fabric <minecraft version>] <folder> <mod>...
+Without --fabric, it looks for mods for NeoForge 1.21.1.
 Mods that are only on CurseForge are written as curse:<name>:<project number>:<file number>.
 """
 import json
@@ -12,7 +13,11 @@ import zipfile
 
 API = "https://api.modrinth.com/v2"
 HEADERS = {"User-Agent": "clonnix/TerraSketch smoke test"}
-MINECRAFT = "1.21.1"
+# Comes with the test already.
+FABRIC_API = ("fabric-api", "P7dR8mSH")
+
+minecraft = "1.21.1"
+loader = "neoforge"
 
 
 def fetch(url):
@@ -20,8 +25,8 @@ def fetch(url):
         return response.read()
 
 
-def newest(project, loader):
-    query = urllib.parse.urlencode({"loaders": json.dumps([loader]), "game_versions": json.dumps([MINECRAFT])})
+def newest(project, kind):
+    query = urllib.parse.urlencode({"loaders": json.dumps([kind]), "game_versions": json.dumps([minecraft])})
     versions = json.loads(fetch(f"{API}/project/{project}/version?{query}"))
     return versions[0] if versions else None
 
@@ -30,6 +35,10 @@ def add_mod_info(path, project):
     """Lets the game load a data pack like a mod, so it is active on the create world screen."""
     mod_id = project.replace("-", "_")
     with zipfile.ZipFile(path, "a") as pack:
+        if loader == "fabric":
+            pack.writestr("fabric.mod.json", json.dumps({"schemaVersion": 1, "id": mod_id, "version": "1", "name": project}))
+            return
+
         pack.writestr("META-INF/neoforge.mods.toml", f"""
 modLoader = "lowcodefml"
 loaderVersion = "[1,)"
@@ -43,7 +52,7 @@ displayName = "{project}"
 
 
 def download(project, folder, done):
-    if project in done:
+    if project in done or project in FABRIC_API:
         return
     done.add(project)
 
@@ -53,12 +62,12 @@ def download(project, folder, done):
         print(f"{name} {file} (CurseForge)")
         return
 
-    version = newest(project, "neoforge")
+    version = newest(project, loader)
     is_data_pack = version is None
     if is_data_pack:
         version = newest(project, "datapack")
     if version is None:
-        sys.exit(f"{project} has no version for {MINECRAFT}")
+        sys.exit(f"{project} has no version for {minecraft}")
 
     file = next((file for file in version["files"] if file["primary"]), version["files"][0])
     path = folder / (pathlib.Path(file["filename"]).stem + ".jar")
@@ -73,10 +82,16 @@ def download(project, folder, done):
 
 
 def main():
-    folder = pathlib.Path(sys.argv[1])
+    global minecraft, loader
+    arguments = sys.argv[1:]
+    if arguments[0] == "--fabric":
+        loader = "fabric"
+        minecraft = arguments[1]
+        arguments = arguments[2:]
+    folder = pathlib.Path(arguments[0])
     folder.mkdir(parents=True, exist_ok=True)
     done = set()
-    for project in sys.argv[2:]:
+    for project in arguments[1:]:
         download(project, folder, done)
 
 

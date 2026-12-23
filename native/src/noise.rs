@@ -269,6 +269,17 @@ pub struct NoiseShape {
     octaves: Vec<(Name, f64, f32)>,
 }
 
+/// How the newer noises are made as loud as all the others.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Normalize {
+    Never,
+    Always,
+    Legacy,
+}
+
+/// How far a single octave usually is from zero, as the game measured it.
+const DEVIATION: f64 = 0.270_224_783_124_521_1;
+
 /// The second half is stretched a tiny bit, so the two do not line up.
 const STRETCH: f64 = 1.018_126_888_217_522_7;
 
@@ -282,6 +293,26 @@ impl NoiseShape {
         let octaves = used.into_iter().map(|i| {
             let octave = first_octave + i as i32;
             (Name::new(&format!("octave_{octave}")), 2f64.powi(octave), (amplitudes[i] * loudest * 0.5f64.powi(i as i32) * factor) as f32)
+        }).collect();
+        Self { name: Name::new(seed_name), octaves }
+    }
+
+    /// The way it is written since Minecraft 26.3.
+    pub fn newer(seed_name: &str, base_octave: i32, base_amplitude: f64, weights: &[f64], normalize: Normalize) -> Self {
+        let count = weights.len() as i32;
+        let first = if normalize == Normalize::Never { base_amplitude } else { base_amplitude * 2f64.powi(count - 1) / (2f64.powi(count) - 1.0) };
+        let used: Vec<(i32, f64)> = (0..count).zip(weights).filter(|(_, weight)| **weight != 0.0).map(|(i, weight)| (i, first * 0.5f64.powi(i) * weight)).collect();
+        let sum: f64 = used.iter().map(|octave| octave.1.abs()).sum();
+        let spread = used.iter().map(|octave| (DEVIATION * octave.1).powi(2)).sum::<f64>().sqrt() * 2f64.sqrt();
+        let mut factor = if spread == 0.0 { 0.0 } else { sum / 3.0 / spread };
+
+        if normalize == Normalize::Legacy && factor != 0.0 {
+            let span = used[used.len() - 1].0 - used[0].0;
+            factor = base_amplitude * 0.5 / 3.0 / (0.1 * (1.0 + 1.0 / f64::from(span + 1)));
+        }
+
+        let octaves = used.into_iter().map(|(i, amplitude)| {
+            (Name::new(&format!("octave_{}", base_octave + i)), 2f64.powi(base_octave + i), (factor * amplitude) as f32)
         }).collect();
         Self { name: Name::new(seed_name), octaves }
     }

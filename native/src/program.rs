@@ -1,6 +1,6 @@
 //! Turns the formulas of a generator into a list of steps without any repetition.
 
-use crate::noise::{BlendedShape, NoiseShape};
+use crate::noise::{BlendedShape, NoiseShape, Normalize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
@@ -221,6 +221,16 @@ fn number(object: &Map<String, Value>, name: &str) -> Result<f64> {
     object.get(name).and_then(Value::as_f64).ok_or_else(|| format!("there is no number {name}"))
 }
 
+fn list<'a>(object: &'a Map<String, Value>, name: &str) -> Result<&'a Vec<Value>> {
+    object.get(name).and_then(Value::as_array).ok_or_else(|| format!("there is no list {name}"))
+}
+
+fn is_text(object: &Map<String, Value>, name: &str, text: &str) -> bool {
+    object.get(name).and_then(Value::as_str) == Some(text)
+}
+
+const INPUT: &[&str] = &["argument", "input"];
+
 fn or_number(object: &Map<String, Value>, name: &str, usual: f64) -> f64 {
     object.get(name).and_then(Value::as_f64).unwrap_or(usual)
 }
@@ -424,6 +434,11 @@ impl<'a> Compiler<'a> {
         self.compile(object.get(name).ok_or_else(|| format!("a formula has no {name}"))?, spot)
     }
 
+    /// The first of some names that is there, because newer versions of the game renamed many of them.
+    fn any(&mut self, object: &Map<String, Value>, names: &[&str], spot: Spot) -> Result<Id> {
+        self.part(object, names.iter().find(|&&name| object.contains_key(name)).unwrap_or(&names[0]), spot)
+    }
+
     fn object(&mut self, kind: &str, object: &Map<String, Value>, spot: Spot) -> Result<Id> {
         let short = kind.strip_prefix("minecraft:").unwrap_or(kind);
 
@@ -431,42 +446,65 @@ impl<'a> Compiler<'a> {
             return Ok(self.push(Step::Constant(0.0)));
         }
 
+        let offset = if object.contains_key("noise") { "noise" } else { "argument" };
         let step = match short {
-            "constant" => Step::Constant(number(object, "argument")? as f32),
-            "add" | "mul" | "min" | "max" => {
-                let first = self.part(object, "argument1", spot)?;
-                let second = self.part(object, "argument2", spot)?;
+            "constant" => Step::Constant(number(object, "argument").or_else(|_| number(object, "value"))? as f32),
+            "add" | "sub" | "mul" | "div" | "min" | "max" => {
+                let first = self.any(object, &["argument1", "left"], spot)?;
+                let second = self.any(object, &["argument2", "right"], spot)?;
                 match short {
                     "add" => Step::Add(first, second),
+                    "sub" => {
+                        let less = self.push(Step::Linear(second, -1.0, 0.0));
+                        Step::Add(first, less)
+                    }
                     "mul" => Step::Multiply(first, second),
+                    "div" => {
+                        let part = self.push(Step::Inverse(second));
+                        Step::Multiply(first, part)
+                    }
                     "min" => Step::Least(first, second),
                     _ => Step::Most(first, second),
                 }
             }
-            "abs" => Step::Absolute(self.part(object, "argument", spot)?),
-            "square" => Step::Square(self.part(object, "argument", spot)?),
-            "cube" => Step::Cube(self.part(object, "argument", spot)?),
-            "half_negative" => Step::ShrinkNegative(self.part(object, "argument", spot)?, 0.5),
-            "quarter_negative" => Step::ShrinkNegative(self.part(object, "argument", spot)?, 0.25),
-            "squeeze" => Step::Squeeze(self.part(object, "argument", spot)?),
-            "lithostitched:sqrt" => Step::Root(self.part(object, "argument", spot)?),
-            "tectonic:invert" => Step::Inverse(self.part(object, "argument", spot)?),
+            "abs" => Step::Absolute(self.any(object, INPUT, spot)?),
+            "square" => Step::Square(self.any(object, INPUT, spot)?),
+            "cube" => Step::Cube(self.any(object, INPUT, spot)?),
+            "half_negative" => Step::ShrinkNegative(self.any(object, INPUT, spot)?, 0.5),
+            "quarter_negative" => Step::ShrinkNegative(self.any(object, INPUT, spot)?, 0.25),
+            "squeeze" => Step::Squeeze(self.any(object, INPUT, spot)?),
+            "lithostitched:sqrt" | "sqrt" => Step::Root(self.any(object, INPUT, spot)?),
+            "tectonic:invert" | "invert" | "reciprocal" => Step::Inverse(self.any(object, INPUT, spot)?),
+            "negate" => Step::Linear(self.any(object, INPUT, spot)?, -1.0, 0.0),
+            // Written out, because it does not stop at the ends.
+            "lerp" => {
+                let (part, first, second) = (self.part(object, "alpha", spot)?, self.part(object, "first", spot)?, self.part(object, "second", spot)?);
+                let less = self.push(Step::Linear(first, -1.0, 0.0));
+                let way = self.push(Step::Add(second, less));
+                let gone = self.push(Step::Multiply(part, way));
+                Step::Add(first, gone)
+            }
             "lithostitched:mix" => Step::Mix(self.part(object, "input", spot)?, self.part(object, "argument1", spot)?, self.part(object, "argument2", spot)?),
-            "lithostitched:sin" => Step::Sine(self.part(object, "argument", spot)?),
-            "lithostitched:cos" => Step::Cosine(self.part(object, "argument", spot)?),
-            "lithostitched:floor" => Step::Floor(self.part(object, "argument", spot)?),
-            "lithostitched:ceil" => Step::Ceiling(self.part(object, "argument", spot)?),
+            "lithostitched:sin" => Step::Sine(self.any(object, INPUT, spot)?),
+            "lithostitched:cos" => Step::Cosine(self.any(object, INPUT, spot)?),
+            "lithostitched:floor" => Step::Floor(self.any(object, INPUT, spot)?),
+            "lithostitched:ceil" => Step::Ceiling(self.any(object, INPUT, spot)?),
             "clamp" => Step::Clamp(self.part(object, "input", spot)?, number(object, "min")? as f32, number(object, "max")? as f32),
-            "interpolated" | "cache_2d" | "cache_once" | "cache_all_in_cell" | "blend_density" => return self.part(object, "argument", spot),
-            "flat_cache" => return self.part(object, "argument", Spot::Column),
+            "interpolated" | "upscale" | "cache" | "cache_2d" | "cache_once" | "cache_all_in_cell" | "blend_density" => return self.any(object, INPUT, spot),
+            "flat_cache" => return self.any(object, INPUT, Spot::Column),
+            "slice" if is_text(object, "axis", "y") && number(object, "coordinate")? == 0.0 => return self.part(object, "input", Spot::Column),
             "blend_alpha" => Step::Constant(1.0),
             "blend_offset" | "beardifier" => Step::Constant(0.0),
             "lithostitched:axis" => {
                 let axis = object.get("axis").and_then(Value::as_str).and_then(|axis| "xyz".find(axis)).ok_or("unknown axis")?;
                 Step::Coordinate { axis: axis as u8, spot }
             }
-            "y_clamped_gradient" => {
-                let (from_y, to_y) = (number(object, "from_y")?, number(object, "to_y")?);
+            "gradient" if !is_text(object, "axis", "y") || object.contains_key("tiling") && !is_text(object, "tiling", "clamp_to_edge") => {
+                return Err("only gradients from the bottom to the top are supported".into());
+            }
+            "y_clamped_gradient" | "gradient" => {
+                let (from_y, to_y) = if short == "gradient" { ("from_coordinate", "to_coordinate") } else { ("from_y", "to_y") };
+                let (from_y, to_y) = (number(object, from_y)?, number(object, to_y)?);
                 let (from, to) = (number(object, "from_value")?, number(object, "to_value")?);
 
                 if spot == Spot::Column {
@@ -475,26 +513,21 @@ impl<'a> Compiler<'a> {
                     Step::Gradient { from_y, to_y, from, to }
                 }
             }
-            "noise" => Step::Noise {
-                noise: self.noise(object, "noise")?,
-                scale_xz: or_number(object, "xz_scale", 1.0),
-                scale_y: or_number(object, "y_scale", 1.0),
-                shift: [None; 3],
-                spot, mask: u32::MAX,
-            },
-            "shifted_noise" => {
+            "noise" | "shifted_noise" => {
                 let mut shift = [None; 3];
 
                 for (shift, name) in shift.iter_mut().zip(["shift_x", "shift_y", "shift_z"]) {
-                    let id = self.part(object, name, spot)?;
-                    *shift = Some(id).filter(|&id| self.constant_of(id) != Some(0.0));
+                    if object.contains_key(name) {
+                        let id = self.part(object, name, spot)?;
+                        *shift = Some(id).filter(|&id| self.constant_of(id) != Some(0.0));
+                    }
                 }
 
-                Step::Noise { noise: self.noise(object, "noise")?, scale_xz: number(object, "xz_scale")?, scale_y: number(object, "y_scale")?, shift, spot, mask: u32::MAX }
+                Step::Noise { noise: self.noise(object, "noise")?, scale_xz: or_number(object, "xz_scale", 1.0), scale_y: or_number(object, "y_scale", 1.0), shift, spot, mask: u32::MAX }
             }
-            "shift_a" => Step::Shift { noise: self.noise(object, "argument")?, order: [Some(0), None, Some(2)], spot },
-            "shift_b" => Step::Shift { noise: self.noise(object, "argument")?, order: [Some(2), Some(0), None], spot },
-            "shift" => Step::Shift { noise: self.noise(object, "argument")?, order: [Some(0), Some(1), Some(2)], spot },
+            "shift_a" => Step::Shift { noise: self.noise(object, offset)?, order: [Some(0), None, Some(2)], spot },
+            "shift_b" => Step::Shift { noise: self.noise(object, offset)?, order: [Some(2), Some(0), None], spot },
+            "shift" => Step::Shift { noise: self.noise(object, offset)?, order: [Some(0), Some(1), Some(2)], spot },
             "weird_scaled_sampler" => Step::Rarity {
                 noise: self.noise(object, "noise")?,
                 input: self.part(object, "input", spot)?,
@@ -514,6 +547,24 @@ impl<'a> Compiler<'a> {
                     self.program.blended.len() - 1
                 });
                 Step::Blended { shape: known, spot }
+            }
+            "interval_select" => {
+                let input = self.part(object, "input", spot)?;
+                let limits: Vec<f32> = list(object, "thresholds")?.iter().filter_map(Value::as_f64).map(|limit| limit as f32).collect();
+                let choices = list(object, "functions")?;
+
+                if limits.is_empty() || choices.len() != limits.len() + 1 {
+                    return Err("a formula has the wrong number of choices".into());
+                }
+
+                let mut found = self.compile(&choices[limits.len()], spot)?;
+
+                for (i, &high) in limits.iter().enumerate().skip(1).rev() {
+                    let inside = self.compile(&choices[i], spot)?;
+                    found = self.push(Step::Range { input, low: limits[i - 1], high, inside, outside: found });
+                }
+
+                Step::Range { input, low: f32::NEG_INFINITY, high: limits[0], inside: self.compile(&choices[0], spot)?, outside: found }
             }
             "range_choice" => Step::Range {
                 input: self.part(object, "input", spot)?,
@@ -569,9 +620,21 @@ impl<'a> Compiler<'a> {
         }
 
         let noise = self.noises.get(id).and_then(Value::as_object).ok_or_else(|| format!("there is no noise called {id}"))?;
-        let amplitudes: Vec<f64> = noise.get("amplitudes").and_then(Value::as_array).ok_or("a noise has no amplitudes")?.iter().filter_map(Value::as_f64).collect();
         let seed_name = noise.get("seed_name").and_then(Value::as_str).ok_or("a noise has no seed")?;
-        let shape = NoiseShape::new(seed_name, number(noise, "first_octave")? as i32, &amplitudes);
+        let shape = if noise.contains_key("base_octave") {
+            let count = or_number(noise, "octave_count", 1.0) as usize;
+            let weights: Vec<f64> = noise.get("amplitude_modifiers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_f64).collect();
+            let weights = if weights.is_empty() { vec![1.0; count] } else { weights };
+            let normalize = match noise.get("normalize") {
+                Some(Value::Bool(false)) => Normalize::Never,
+                Some(Value::String(_)) => Normalize::Legacy,
+                _ => Normalize::Always,
+            };
+            NoiseShape::newer(seed_name, number(noise, "base_octave")? as i32, or_number(noise, "base_amplitude", 1.0), &weights, normalize)
+        } else {
+            let amplitudes: Vec<f64> = list(noise, "amplitudes")?.iter().filter_map(Value::as_f64).collect();
+            NoiseShape::new(seed_name, number(noise, "first_octave")? as i32, &amplitudes)
+        };
         self.program.noises.push(match self.simplify {
             Some(smallest) => shape.simplified(smallest),
             None => shape,
