@@ -13,21 +13,21 @@ jobs:
     steps:
       - uses: actions/setup-java@v5
         with: {distribution: temurin, java-version: 25}
-      - name: Names of classes and methods
+      - name: More names
         run: |
           version=$(curl -s https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | jq -r '.versions[] | select(.id=="${{ matrix.minecraft }}") | .url')
-          curl -s "$version" -o version.json; jq -c '[.javaVersion, .assetIndex.id, .releaseTime]' version.json
-          jq -r '.downloads.client.url' version.json | xargs curl -s -o client.jar
-          curl -s https://meta.fabricmc.net/v2/versions/loader | jq -r '"LOADER " + .[0].version'
-          curl -s https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml | grep -o '<version>[^<]*+${{ matrix.minecraft }}</version>' | tail -2
-          curl -s https://maven.fabricmc.net/net/fabricmc/fabric-loom/maven-metadata.xml | grep -o '<version>1[^<]*</version>' | tail -4
-          jq -r '.libraries[].name' version.json | grep -iE "lwjgl|joml|vulkan|shaderc|spirv" | grep -v natives
-          unzip -Z1 client.jar | grep '\.class$' | sed 's/\.class$//' | grep -E '^(com/mojang/blaze3d|net/minecraft/(core|util|resources|server|world/level|client/(gui|renderer|resources|server|Minecraft|Options|Camera|color)|SharedConstants))' | grep -vE '(world/level/(block/(entity|grower|sounds)|storage/loot|gameevent|material/Map)|server/(commands|jsonrpc|dialog|network|gui|rcon|advancements|bossevents)|gametest|client/(gui/(narration|screens/(inventory|reporting|multiplayer|recipebook|social|telemetry|advancements|achievement|dialog|debug|friends|options))|renderer/(entity|blockentity|item|special|debug))|datafix|/advancements/|levelgen/feature/(tree|stateproviders|foliage|trunk|root))' | sort > classes.txt
-          wc -l < classes.txt
-          tr '\n' ' ' < classes.txt | xargs -n 400 javap -p -cp client.jar 2>/dev/null | grep -vE 'lambda\$|^Compiled from|\$VALUES|^\}$|private static java.lang.Object \$deserial|\$SwitchMap' | sed -E 's/net\.minecraft\./n.m./g; s/com\.mojang\.blaze3d\./b3d./g; s/java\.(lang|util)\.//g; s/^  /@/; s/public /+/; s/private /-/; s/protected /#/; s/static /s /; s/final /f /' > api.txt
-          wc api.txt; echo "API"; gzip -9 < api.txt | base64 -w 8000; echo "END"
-      - name: What drawing programs need
-        run: |
-          echo "SHADERS"
-          for f in $(unzip -Z1 client.jar | grep -E 'shaders/(include|core)/.*(glsl|vsh|fsh)$'); do echo "## $f"; unzip -p client.jar $f | grep -E '^ *(layout|uniform|in |out |#|(vec|mat|float|int|ivec)[0-9a-z]* [A-Za-z0-9]+[;(])|^\}' | cut -c1-180; done
-          echo "ENDSHADERS"; unzip -Z1 client.jar | grep -E 'data/minecraft/worldgen/(density_function|noise_settings)' | head -60
+          curl -s "$version" -o version.json; jq -r '.downloads.client.url' version.json | xargs curl -s -o client.jar
+          jq -r '.libraries[].name' version.json | grep com.mojang
+          mkdir -p libs; for u in $(jq -r '.libraries[].downloads.artifact.url' version.json | grep -E 'renderpearl|blaze3d|lwjgl-sdl|datafixerupper|authlib' | grep -v natives); do echo "LIB $u"; curl -s -O --output-dir libs "$u"; done
+          fabric=$(curl -s https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml | grep -o '<version>[^<]*+${{ matrix.minecraft }}</version>' | tail -1 | sed 's/<[^>]*>//g'); echo "FABRIC $fabric"
+          curl -s -o fabric.jar "https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/$fabric/fabric-api-$fabric.jar"; mkdir -p nested; unzip -qo fabric.jar 'META-INF/jars/*' -d nested; ls nested/META-INF/jars | tr '\n' ' '
+          short() { grep -vE 'lambda\$|^Compiled from|\$VALUES|^\}$' | sed -E 's/net\.minecraft\./n.m./g; s/com\.mojang\.blaze3d\./b3d./g; s/com\.mojang\.renderpearl\./rp./g; s/java\.(lang|util)\.//g; s/^  /@/; s/public /+/; s/private /-/; s/protected /#/; s/static /s /; s/final /f /'; }
+          cp=client.jar:$(ls libs/*.jar | tr '\n' ':'):$(ls nested/META-INF/jars/*.jar | tr '\n' ':')
+          names() { unzip -Z1 $1 | grep '\.class$' | sed 's/\.class$//' | grep -E "$2"; }
+          { names client.jar '^(com/mojang/(renderpearl|math)|net/minecraft/(client/input|gametest/framework/GameTestServer|commands/Commands|world/(flag|Difficulty)|data/registries))'; for j in libs/*renderpearl*.jar; do [ -f $j ] && names $j .; done; for j in nested/META-INF/jars/*{screen-api,lifecycle-events,renderer-api,resource-loader,rendering-v1,model-loading}*.jar; do [ -f $j ] && names $j '/api/'; done; for j in libs/lwjgl-sdl*.jar; do [ -f $j ] && names $j '(SDLVideo|SDLInit|SDLKeyboard|SDLScancode|SDLError|SDLHints)$'; done; } | grep -vE 'renderpearl/backend/(vulkan|opengl)' | sort -u > classes.txt; wc -l < classes.txt
+          tr '\n' ' ' < classes.txt | xargs -n 400 javap -p -cp $cp 2>/dev/null | short | grep -vE 'SDL_(PROP|HINT|EVENT|PIXEL|COLORSPACE)' > api.txt; wc api.txt
+          echo "API"; gzip -9 < api.txt | base64 -w 8000; echo "END"
+          echo "CALLS"
+          calls() { javap -p -c -cp $cp "$1" 2>/dev/null | grep -E '^  [a-z].*[;{]$|invoke|: new |ldc|getstatic|putfield|iconst|bipush' | sed -E 's/^ +[0-9]+: //; s/#[0-9]+(, +[0-9]+)? +\/\/ //; s/net\/minecraft\//n.m./g; s/java\/(lang|util)\///g; s/com\/mojang\//c.m./g'; }
+          for c in net.minecraft.gametest.framework.GameTestServer net.minecraft.client.server.IntegratedServer net.minecraft.client.gui.screens.worldselection.CreateWorldScreen net.minecraft.client.gui.screens.worldselection.WorldOpenFlows net.minecraft.server.WorldLoader net.minecraft.world.level.levelgen.RandomState net.minecraft.world.level.levelgen.NoiseRouter net.minecraft.client.renderer.block.ModelBlockRenderer net.minecraft.client.renderer.block.BlockModelRenderState net.minecraft.client.renderer.chunk.SectionCompiler net.minecraft.client.gui.render.GuiRenderer; do echo "CLASS $c"; calls $c; done | gzip -9 | base64 -w 8000
+          echo "ENDCALLS"
