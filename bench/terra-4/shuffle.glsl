@@ -3,7 +3,7 @@ layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer Seeds { uvec4 seeds[]; };
 // Written four at a time, because every single write is a lot of work for the memory.
 layout(std430, binding = 1) writeonly buffer Tables { uvec4 result[]; };
-layout(std140, binding = 0) uniform Names { uvec4 names[98]; };
+layout(std140, binding = 0) uniform Names { uvec4 names[102]; };
 layout(location = 0) uniform uint count;
 // Which seeds are left if there was a sieve, with the score that they had there.
 layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
@@ -57,23 +57,20 @@ uint two_pairs(uint i) {
     return uint(entry(a) | entry(a + 1) << 8 | entry(b) << 16 | entry(b + 1) << 24);
 }
 ivec2 above(int x) { int at = entry(x) + up; return ivec2(entry(at), entry(at + 1)); }
-// The directions of 16 corners behind each other, with 4 bits for each. Those are next to each other in the table.
-uvec2 line(int from, int count) {
-    uvec2 all = uvec2(0u);
+// The directions of up to 8 corners behind each other, with 4 bits for each. Those are next to each other in the table.
+uint line(int from, int count) {
+    uint all = 0u;
     int shift = (from & 3) << 3;
     uint word = four(uint(from >> 2 & 63));
     for (int i = 0; i < count; i += 4) {
         uint after = four(uint((from + i + 4) >> 2 & 63));
         uint some = (shift == 0 ? word : word >> shift | after << (32 - shift)) & 0x0f0f0f0fu;
         some = (some | some >> 4) & 0x00ff00ffu;
-        some = (some | some >> 8) & 0xffffu;
-        if (i < 8) all.x |= some << (i << 2); else all.y |= some << (i - 8 << 2);
+        all |= ((some | some >> 8) & 0xffffu) << (i << 2);
         word = after;
     }
     return all;
 }
-// Two of them that are next to each other.
-uint two_of(uvec2 line, int at) { return (at < 7 ? line.x >> (at << 2) : at == 7 ? line.x >> 28 | line.y << 4 : line.y >> (at - 8 << 2)) & 255u; }
 uint two_at(int at) { return uint(entry(at) & 15 | (entry(at + 1) & 15) << 4); }
 uvec4 ready;
 uint ready_count, ready_place;
@@ -83,9 +80,9 @@ void put(uint word) {
     if ((ready_count & 3u) == 0u) result[ready_place++] = ready;
 }
 void main() {
-    uint octave = gl_WorkGroupID.y;
+    uint octave = gl_WorkGroupID.x;
     own = gl_LocalInvocationID.x;
-    uint seed = gl_WorkGroupID.x * 64u + own;
+    uint seed = gl_WorkGroupID.y * 64u + own;
     if (seed >= seed_count()) return;
     state = names[octave * 3u] ^ seeds[seed_at(seed)];
     if (names[octave * 3u + 2u].x == 1u) { next(); next(); }
@@ -112,7 +109,7 @@ void main() {
     for (uint layer = own_layers.x; layer < own_layers.y; layer++) {
         uvec4 what = names[74u + layer * 2u];
         vec3 layout_of = uintBitsToFloat(names[74u + layer * 2u + 1u].xyz);
-        uint start = seed * 678u + what.x;
+        uint start = seed * 580u + what.x;
         int cells = int(what.y);
         ivec2 clear = what.z == 1u ? ivec2(~3) : ivec2(~0);
         ready_count = 0u;
@@ -135,19 +132,18 @@ void main() {
         vec2 cell = floor(place * layout_of.x + offset.xz);
         ivec2 base = ivec2(cell);
         result[start] = floatBitsToUint(vec4(offset.xz - cell, height, blend));
-        ivec2 at = above(base.x) + base.y;
-        uvec2 west_low = line(at.x, cells + 1), west_high = line(at.y, cells + 1);
-        for (int x = 1; x <= cells; x++) {
-            at = above(base.x + x) + base.y;
-            uvec2 east_low = line(at.x, cells + 1), east_high = line(at.y, cells + 1);
-            for (int z = 0; z < cells; z++) put(two_of(west_low, z) | two_of(west_high, z) << 8 | two_of(east_low, z) << 16 | two_of(east_high, z) << 24);
-            west_low = east_low;
-            west_high = east_high;
+        for (int x = 0; x <= cells; x++) {
+            ivec2 at = above(base.x + x) + base.y;
+            for (int z = 0; z < cells; z += 7) {
+                int count = min(cells - z, 7) + 1;
+                put(line(at.x + z, count));
+                put(line(at.y + z, count));
+            }
         }
         while ((ready_count & 3u) != 0u) put(0u);
     }
     if (own_layers.z != 0xffffffffu) {
-        uint start = seed * 678u + own_layers.z;
+        uint start = seed * 580u + own_layers.z;
         // The last lookup only decides between 16 directions, so those of two neighbours fit in one byte.
         for (uint i = 0u; i < 64u; i += 4u) result[start + (i >> 2)] = uvec4(two_ways(i), two_ways(i + 1u), two_ways(i + 2u), two_ways(i + 3u));
         // Most noise is read at height 0 only, where the first two of three lookups are always the same ones.

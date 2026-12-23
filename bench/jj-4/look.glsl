@@ -37,10 +37,10 @@ uint start;
 // Whole tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
 uint four(int octave, int index) { return shuffled[start + 4096u + uint(octave * 196 + index)]; }
 // Where each of them starts is needed every time, and is only a few numbers.
-shared vec4 offsets[6];
-uint window(int at) { return shuffled[start + uint(at)]; }
+shared vec4 offsets[5];
+uvec2 window(int at) { return uvec2(shuffled[start + uint(at * 2)], shuffled[start + uint(at * 2 + 1)]); }
 void fetch(uint thread) {
-    for (uint i = thread; i < 6u; i += 128u) {
+    for (uint i = thread; i < 5u; i += 128u) {
         uint at = start + 4096u + i * 196u + 192u;
         offsets[i] = uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
     }
@@ -101,20 +101,27 @@ vec3 sloped_perlin(int octave, vec2 place) {
     return vec3(mix(near, far, s.y), slopes + change * vec2(mix(all.y - all.x, all.w - all.z, s.y), far - near));
 }
 
-// Which cell of the lattice this is, for layers that have one number for each of those.
+// Which place of the lattice this is, for layers that have one number for each of those.
 int lattice;
 struct Window { vec2 at; vec3 corner, east, south, both; };
 Window window_of(int code, vec2 place) {
-    int first = code >> 6, cells = code & 63;
-    place += uintBitsToFloat(uvec2(window(first), window(first + 1)));
+    int first = code >> 7, cells = code & 63;
+    place += uintBitsToFloat(window(first));
+    vec2 height = uintBitsToFloat(window(first + 1));
     vec2 cell = floor(place);
-    if (cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
-    ivec2 c = ivec2(cell);
-    int all = int(window(first + 4 + (cells == 0 ? lattice : c.x * cells + c.y)));
-    vec2 height = uintBitsToFloat(uvec2(window(first + 2), window(first + 3)));
+    ivec4 all;
+    if (cells == 0) {
+        all = ivec4(window(first + 2 + (lattice >> 1))[lattice & 1]) >> ivec4(0, 8, 16, 24);
+    } else {
+        cell = clamp(cell, 0.0, float(cells - 1));
+        ivec2 c = ivec2(cell);
+        int part = c.y / 7, parts = (cells + 7 - 1) / 7;
+        int line = first + 2 + c.x * parts + part;
+        all = ivec4(window(line), window(line + parts)) >> (c.y - part * 7 << 2);
+    }
     vec3 under = vec3(1.0, height.x, 1.0) * (1.0 - height.y), over = vec3(1.0, height.x - 1.0, 1.0) * height.y;
-    return Window(place - cell, way(all) * under + way(all >> 8) * over, way(all >> 16) * under + way(all >> 24) * over,
-        way(all >> 4) * under + way(all >> 12) * over, way(all >> 20) * under + way(all >> 28) * over);
+    return Window(place - cell, way(all.x) * under + way(all.y) * over, way(all.z) * under + way(all.w) * over,
+        way(all.x >> 4) * under + way(all.y >> 4) * over, way(all.z >> 4) * under + way(all.w >> 4) * over);
 }
 vec4 ends_of(Window w) {
     return vec4(dot(w.corner.xz, w.at) + w.corner.y, dot(w.east.xz, w.at - vec2(1.0, 0.0)) + w.east.y,
@@ -672,7 +679,7 @@ void main() {
     uint thread = gl_LocalInvocationID.x;
     uint seed = gl_WorkGroupID.x;
     if (seed >= seed_count()) return;
-    start = seed * 5272u;
+    start = seed * 5076u;
     
     uvec2 close = close_at(seed);
     fetch(thread);

@@ -25,17 +25,17 @@ class G:
         """Everything for one batch. Returns the seconds of each step, found, passed the coarse look, passed the sieve."""
         c=s.c;B=s.B
         for i in (0,1,2,3,5,6):B[i].bind_to_storage_buffer(i)
-        B[3].write(bytes(16));B[5].write(np.array([0,0,s.oc,1,0,1,1,0]+[0]*1024,np.uint32).tobytes());T=[0,0,0,0]
+        B[3].write(bytes(16));B[5].write(np.array([0,s.oc,0,1,0,1,1,0]+[0]*1024,np.uint32).tobytes());T=[0,0,0,0]
         s.st(s.sh,most_chosen=0 if sieve is None else s.cap);s.st(s.lk,most_chosen=0 if sieve is None else s.cap,needed=needed,coarse_needed=coarse)
         if sieve is not None:
             s.st(s.sv,needed=int(max(0,sieve)*65535),margin=margin);B['g'].bind_to_storage_buffer(1);s.U['sieve-names'].bind_to_uniform_block(0)
-            with s.q[0]:s.ssh.run((s.n+63)//64,s.soc)
+            with s.q[0]:s.ssh.run(s.soc,(s.n+63)//64)
             c.memory_barrier();s.U['sieve-numbers'].bind_to_uniform_block(0)
             with s.q[1]:s.sv.run(s.n)
             c.memory_barrier();B[1].bind_to_storage_buffer(1)
         s.U['names'].bind_to_uniform_block(0)
         with s.q[2]:
-            if sieve is None:s.sh.run((s.n+63)//64,s.oc)
+            if sieve is None:s.sh.run(s.oc,(s.n+63)//64)
             else:s.sh.run_indirect(B[5],4)
         c.memory_barrier();s.U['numbers'].bind_to_uniform_block(0)
         with s.q[3]:
