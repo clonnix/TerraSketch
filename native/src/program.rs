@@ -124,6 +124,12 @@ impl Program {
         }).sum()
     }
 
+    /// About how much work it is to sort out a seed, measured on a graphics card: every table that has to be shuffled counts
+    /// as much as reading six of them for all places.
+    pub fn work_per_seed(&self) -> usize {
+        self.octaves * 6 + self.octaves_per_place()
+    }
+
     /// How many octaves a formula reads again for every height. The others are the same for a whole column.
     pub fn octaves_per_height(&self, root: Id) -> usize {
         self.nodes.iter().zip(self.needed(root)).filter(|(node, needed)| *needed && !node.flat).map(|(node, _)| match node.step {

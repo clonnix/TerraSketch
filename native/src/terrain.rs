@@ -40,6 +40,10 @@ const SURFACE_WRONG: usize = 5;
 /// The order that the game has them in.
 const CLIMATE: [&str; 6] = ["temperature", "vegetation", "continents", "erosion", "depth", "ridges"];
 
+/// Some steps, one of the octaves that they read, and how much the ground changes without it.
+type Influence = (Vec<usize>, u32, f32);
+type Influences = Vec<Influence>;
+
 /// Everything about a generator that is the same for every seed.
 pub struct Generator {
     pub program: Program,
@@ -125,8 +129,7 @@ impl Generator {
 
             if generator.error <= LARGEST_ERROR {
                 generator.trim();
-                let influences = generator.influences();
-                let sieve = generator.without(&influences, influences.len() * SIEVE_WITHOUT / 100).0;
+                let sieve = generator.sieve();
                 generator.sieve = generator.without_cells(sieve);
                 return Ok(generator);
             }
@@ -316,21 +319,36 @@ impl Generator {
         self.error = errors[errors.len() * 3 / 4];
     }
 
+    /// The two ways to leave out octaves: at single places, or everywhere at once. Those are often the same.
+    fn ways(&self) -> Vec<Influences> {
+        let single = self.influences();
+        let whole = self.table_influences();
+        if single.len() == whole.len() { vec![single] } else { vec![single, whole] }
+    }
+
+    fn sieve(&self) -> Program {
+        let mut programs = self.ways().into_iter().map(|influences| self.without(&influences, influences.len() * SIEVE_WITHOUT / 100));
+        let first = programs.next().unwrap_or_default().0;
+        programs.filter(|(program, error)| *error <= LARGEST_ERROR && program.work_per_seed() < first.work_per_seed()).map(|(program, _)| program).next().unwrap_or(first)
+    }
+
     /// Leaves out as many octaves as possible while the ground stays about the same.
     fn trim(&mut self) {
-        let influences = self.influences();
+        let ways = self.ways();
         let (whole, steps, error) = (self.glimpse.clone(), self.steps.clone(), self.error);
-        let mut most = influences.len();
 
         for allowed in TRIMMED_ERRORS {
-            let (mut low, mut high) = (0, most);
+            let less = ways.iter().map(|influences| {
+                let (mut low, mut high) = (0, influences.len());
 
-            while low < high {
-                let middle = (low + high).div_ceil(2);
-                if self.without(&influences, middle).1 <= allowed { low = middle } else { high = middle - 1 }
-            }
+                while low < high {
+                    let middle = (low + high).div_ceil(2);
+                    if self.without(influences, middle).1 <= allowed { low = middle } else { high = middle - 1 }
+                }
 
-            let less = self.without(&influences, low).0;
+                self.without(influences, low).0
+            }).min_by_key(Program::work_per_seed);
+            let Some(less) = less else { return };
             self.glimpse = less;
             self.learn();
 
@@ -340,18 +358,13 @@ impl Generator {
             }
 
             (self.glimpse, self.steps, self.error) = (whole.clone(), steps.clone(), error);
-            most = low;
         }
     }
 
     /// How much every octave of every noise changes the ground, from the least to the most: the steps, the octave, and the
     /// average square of the difference in blocks. Mods combine dozens of noises, and most of them hardly do anything.
     /// Slopes come from the same noise a few blocks further, so all of these have to lose the same octaves.
-    pub fn influences(&self) -> Vec<(Vec<usize>, u32, f32)> {
-        let places = self.places();
-        let whole = self.heights_at(&self.glimpse, &places);
-        let mut masks = vec![u32::MAX; self.glimpse.nodes.len()];
-        let mut influences = Vec::new();
+    pub fn influences(&self) -> Influences {
         let needed = self.glimpse.needed(self.depth);
 
         let mut together: Vec<(usize, u64, u64, Spot, Vec<usize>)> = Vec::new();
@@ -366,7 +379,25 @@ impl Generator {
             }
         }
 
-        for (noise, .., ids) in together {
+        self.influences_of(together.into_iter().map(|group| (group.0, group.4)))
+    }
+
+    /// The same for every octave of a noise at all places that read it. Only without all of those, it does not have to be
+    /// shuffled for every seed.
+    fn table_influences(&self) -> Influences {
+        let needed = self.glimpse.needed(self.depth);
+        self.influences_of((0..self.glimpse.noises.len()).map(|noise| {
+            (noise, (0..self.glimpse.nodes.len()).filter(|&id| needed[id] && matches!(self.glimpse.nodes[id].step, Step::Noise { noise: other, .. } if other == noise)).collect())
+        }))
+    }
+
+    fn influences_of(&self, groups: impl Iterator<Item = (usize, Vec<usize>)>) -> Influences {
+        let places = self.places();
+        let whole = self.heights_at(&self.glimpse, &places);
+        let mut masks = vec![u32::MAX; self.glimpse.nodes.len()];
+        let mut influences = Vec::new();
+
+        for (noise, ids) in groups {
             for octave in 0..self.glimpse.noises[noise].len() as u32 / 2 {
                 ids.iter().for_each(|&id| masks[id] = !(1 << octave));
                 let without = self.heights_at(&self.glimpse.trimmed(self.depth, &masks), &places);
@@ -382,7 +413,7 @@ impl Generator {
     }
 
     /// The program without so many of the octaves that matter the least, and how far that is off for most places.
-    pub fn without(&self, influences: &[(Vec<usize>, u32, f32)], count: usize) -> (Program, i32) {
+    pub fn without(&self, influences: &[Influence], count: usize) -> (Program, i32) {
         let mut masks = vec![u32::MAX; self.glimpse.nodes.len()];
 
         for (ids, octave, _) in &influences[..count] {
