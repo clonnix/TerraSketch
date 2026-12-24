@@ -92,8 +92,8 @@ more you draw, the rarer that is. A drawing with many details may never reach it
 ## Works with
 
 Every build starts the real game with each of these, opens the map, creates the world and compares the two. On 1.21.1:
-vanilla, Terralith, Tectonic, Lithosphere, JJThunder To The Max, Biomes O' Plenty and C2ME. It also does so with a
-dozen world generation mods at once, and with a changed world type, a customized world and a data pack. For most of
+vanilla, Terralith, Tectonic, Lithosphere, Still Life, JJThunder To The Max, Biomes O' Plenty and C2ME. It also does so
+with a dozen world generation mods at once, and with a changed world type, a customized world and a data pack. For most of
 them it also lets the search pick a seed, and checks that its heights, biomes and structures are really there.
 
 On Fabric, the same is done with vanilla, C2ME, Biomes O' Plenty, Terralith, Tectonic and JJThunder To The Max, as far as

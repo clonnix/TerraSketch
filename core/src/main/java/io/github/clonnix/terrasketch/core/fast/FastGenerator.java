@@ -62,39 +62,55 @@ public final class FastGenerator {
     }
 
     /**
-     * @param octaves how many shuffled tables every seed needs
-     * @param table   how many numbers each of them has
-     * @param shuffle makes the tables
+     * @param octaves how many octaves have to be shuffled for every seed
+     * @param words   how many numbers those have together
+     * @param shuffle makes these numbers
      * @param look    slides the drawing over the estimated heights of every seed
      * @param names   the numbers that the first one reads
      * @param numbers the numbers that the second one reads
      * @param sieve   sorts out most seeds before that, or null when it cannot
+     * @param fine    sorts out most of the others with the numbers of the look, or null when it cannot
      */
-    public record Shaders(int octaves, int table, String shuffle, String look, int[] names, int[] numbers, Sieve sieve) {
+    public record Shaders(int octaves, int words, String shuffle, String look, int[] names, int[] numbers, Sieve sieve, FineSieve fine) {
         public static final int PROBE_BYTES = 12 * 4;
         /** How far the drawing can move to each side, in steps of the grid. */
         public static final int RANGE = 14;
         /** Only every second step is tried. */
         public static final int ACROSS = RANGE + 1;
 
-        /** The memory for the tables of one seed. */
+        /** The memory for one seed. */
         public long seedBytes() {
-            return (long) this.octaves * this.table * Integer.BYTES;
+            return (long) this.words * Integer.BYTES;
         }
     }
 
     /**
      * The same for a much rougher look, with fewer octaves.
      *
-     * @param layout the columns and rows of its lattice, the block where it starts, and how far its cells are apart
-     * @param probes the drawing
+     * @param drawing what it looks for
      */
-    public record Sieve(int octaves, int table, String shuffle, String sift, int[] names, int[] numbers, int[] layout, int[] probes) {
-        public static final int PROBE_BYTES = 8 * 4;
-
-        /** The memory for the tables of one seed. */
+    public record Sieve(int octaves, int words, String shuffle, String sift, int[] names, int[] numbers, Lattice drawing) {
+        /** The memory for one seed. */
         public long seedBytes() {
-            return (long) this.octaves * this.table * Integer.BYTES;
+            return (long) this.words * Integer.BYTES;
+        }
+    }
+
+    /** Looks at the ground between the first sieve and the real look, and finds out where the drawing could be. */
+    public record FineSieve(String sift, Lattice drawing) {
+    }
+
+    /**
+     * The drawing for a sieve.
+     *
+     * @param layout the columns and rows of its lattice, the block where it starts, and how far its cells are apart
+     */
+    public record Lattice(int[] layout, int[] probes) {
+        public static final int PROBE_BYTES = 8 * 4;
+        private static final int LAYOUT = 5;
+
+        private static Lattice of(int[] words) {
+            return new Lattice(Arrays.copyOf(words, LAYOUT), Arrays.copyOfRange(words, LAYOUT, words.length));
         }
     }
 
@@ -270,13 +286,13 @@ public final class FastGenerator {
                 String[] parts = Native.shaders(this.pointer).split("\n----\n");
                 Sieve sieve = null;
 
-                if (parts.length > 6) {
-                    int[] words = Native.sieveWords(this.pointer);
-                    sieve = new Sieve(Integer.parseInt(parts[6]), Integer.parseInt(parts[7]), parts[8], parts[9], numbers(parts[10]), numbers(parts[11]),
-                            Arrays.copyOf(words, 5), Arrays.copyOfRange(words, 5, words.length));
+                if (parts.length > 7) {
+                    sieve = new Sieve(Integer.parseInt(parts[7]), Integer.parseInt(parts[8]), parts[9], parts[10], numbers(parts[11]), numbers(parts[12]),
+                            Lattice.of(Native.sieveWords(this.pointer, false)));
                 }
 
-                return new Shaders(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), parts[2], parts[3], numbers(parts[4]), numbers(parts[5]), sieve);
+                FineSieve fine = parts[6].equals("none") ? null : new FineSieve(parts[6], Lattice.of(Native.sieveWords(this.pointer, true)));
+                return new Shaders(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), parts[2], parts[3], numbers(parts[4]), numbers(parts[5]), sieve, fine);
             } catch (IllegalStateException error) {
                 throw new UnsupportedOperationException(error.getMessage());
             } finally {

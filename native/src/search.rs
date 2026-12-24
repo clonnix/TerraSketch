@@ -13,14 +13,13 @@ const SLACK: i32 = 25;
 const FADE: f32 = 50.0;
 const SMALLEST_MOVE: i32 = 24;
 const UNKNOWN: i32 = i32::MIN;
-/// About how many probes are enough to see whether a seed is worth a closer look.
-const COARSE: usize = 30;
 
-/// The sieve looks at every fourth cell, and tries as many moves in each direction.
-const SIEVE_STEP: i32 = 4;
-pub const SIEVE_MOVES: i32 = RANGE * 2 / SIEVE_STEP + 1;
-/// How many cells it can look at, and about how many probes are enough for it.
+/// The sieve looks at every fourth cell of the grid, and the finer one for what is left at every second cell.
+pub const SIEVE_STEP: i32 = 4;
+pub const FINE_STEP: i32 = 2;
+/// How many cells they can look at, and about how many probes are enough for them.
 pub const SIEVE_CELLS: usize = 512;
+pub const FINE_CELLS: usize = 1536;
 const SIEVE_PROBES: usize = 45;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,14 +91,11 @@ impl Sketch {
 impl Sketch {
     /// The probes for the graphics card, twelve numbers for each. Strict rivers and canyons are there twice, the first time
     /// without their sides and without a weight, so the sides are only looked at where the middle is right.
-    ///
-    /// Large drawings start with some coarse probes, which are marked with a one. Those sort out most seeds.
     pub fn words(&self) -> Vec<u32> {
-        let coarse = self.coarse();
-        coarse.iter().map(|probe| (probe, 1)).chain(self.probes.iter().map(|probe| (probe, 0))).flat_map(|(probe, coarse)| {
+        self.probes.iter().flat_map(|probe| {
             let words = |only_middle: bool| {
                 [probe.kind as i32, probe.height, probe.height_off, i32::from(probe.required), probe.middle, probe.left, probe.right, i32::from(only_middle),
-                    if only_middle { 0 } else { probe.weight.to_bits() as i32 }, probe.depth.to_bits() as i32, coarse, 0].map(|number| number as u32)
+                    if only_middle { 0 } else { probe.weight.to_bits() as i32 }, probe.depth.to_bits() as i32, 0, 0].map(|number| number as u32)
             };
             let first = (probe.required && matches!(probe.kind, Kind::River | Kind::Canyon)).then(|| words(true));
             first.into_iter().chain([words(false)]).flatten()
@@ -107,41 +103,7 @@ impl Sketch {
     }
 }
 
-impl Sketch {
-    /// A part of the probes, moved to every second cell of the grid. The drawing also moves by two cells, so this asks for
-    /// a quarter of all heights at most, and still finds nearly all of the best seeds. Empty when it would not help: small
-    /// drawings do not need many heights, and strict points already sort out more than this could.
-    pub fn coarse(&self) -> Vec<Probe> {
-        if self.probes.len() < COARSE * 5 / 4 || self.probes.iter().any(|probe| probe.required) {
-            return Vec::new();
-        }
-
-        let every = (self.probes.len() / COARSE).max(1);
-        let mut kept: Vec<Probe> = self.probes.iter().skip(every / 2).step_by(every).cloned().collect();
-        let all: f32 = kept.iter().map(|probe| probe.weight).sum();
-        let columns = self.columns;
-        let place = |cell: i32| (cell % columns, cell / columns);
-        // Sides stay outside of the river or canyon.
-        let away = |by: i32| by.signum() * ((by.abs() + 1) & !1);
-        let inside = |cell: i32, size: i32| if cell < RANGE { RANGE } else if cell >= size - RANGE { cell - 2 } else { cell };
-
-        for probe in &mut kept {
-            let (x, z) = place(probe.middle);
-            let middle = (x & !1, z & !1);
-            let side = |cell: i32| {
-                let (side_x, side_z) = place(cell);
-                inside(middle.1 + away(side_z - z), self.rows) * columns + inside(middle.0 + away(side_x - x), columns)
-            };
-            (probe.left, probe.right) = (side(probe.left), side(probe.right));
-            probe.middle = middle.1 * columns + middle.0;
-            probe.weight /= all;
-        }
-
-        kept
-    }
-}
-
-/// The drawing for the sieve, on a lattice that has every fourth cell of the grid.
+/// A simpler drawing for the sieves, on a lattice that only has some cells of the grid.
 pub struct Lattice {
     pub columns: i32,
     pub rows: i32,
@@ -154,8 +116,9 @@ pub struct Lattice {
 }
 
 impl Sketch {
-    /// None if the drawing is too large, or has nothing with a height.
-    pub fn sieve(&self) -> Option<Lattice> {
+    /// None if the drawing has nothing with a height, or needs more cells than that.
+    pub fn lattice(&self, every_cell: i32, most_cells: usize) -> Option<Lattice> {
+        let moves = RANGE * 2 / every_cell + 1;
         let known: Vec<&Probe> = self.probes.iter().filter(|probe| probe.kind != Kind::Other).collect();
         let every = (known.len() / SIEVE_PROBES).max(1);
         let kept: Vec<&Probe> = known.into_iter().skip(every / 2).step_by(every).collect();
@@ -165,18 +128,18 @@ impl Sketch {
             Some((all.clone().min()?, all.max()?))
         };
         let ((from_x, to_x), (from_z, to_z)) = (ends(|place| place.0)?, ends(|place| place.1)?);
-        let size = |from: i32, to: i32| ((to - from + RANGE * 2 + SIEVE_STEP - 1) / SIEVE_STEP + 1).max(SIEVE_MOVES + 1);
+        let size = |from: i32, to: i32| ((to - from + RANGE * 2 + every_cell - 1) / every_cell + 1).max(moves + 1);
         let (columns, rows) = (size(from_x, to_x), size(from_z, to_z));
 
-        if (columns * rows) as usize > SIEVE_CELLS {
+        if (columns * rows) as usize > most_cells {
             return None;
         }
 
         let all: f32 = kept.iter().map(|probe| probe.weight).sum();
         // The cell before a probe and how far it is behind that, for the first move. The last cell has nothing after it.
         let split = |distance: i32, size: i32| {
-            let cell = (distance / SIEVE_STEP).min(size - 1 - SIEVE_MOVES);
-            (cell, (distance - cell * SIEVE_STEP) as f32 / SIEVE_STEP as f32)
+            let cell = (distance / every_cell).min(size - 1 - moves);
+            (cell, (distance - cell * every_cell) as f32 / every_cell as f32)
         };
         let probes = kept.iter().flat_map(|probe| {
             let (x, z) = place(probe);
@@ -184,7 +147,7 @@ impl Sketch {
             [probe.kind as u32, probe.height as u32, probe.height_off as u32, (z * columns + x) as u32, part_x.to_bits(), part_z.to_bits(), (probe.weight / all).to_bits(), 0]
         }).collect();
         let block = |origin: i32, from: i32| origin + (from - RANGE) * self.step;
-        Some(Lattice { columns, rows, origin_x: block(self.origin_x, from_x), origin_z: block(self.origin_z, from_z), step: self.step * SIEVE_STEP, probes })
+        Some(Lattice { columns, rows, origin_x: block(self.origin_x, from_x), origin_z: block(self.origin_z, from_z), step: self.step * every_cell, probes })
     }
 }
 

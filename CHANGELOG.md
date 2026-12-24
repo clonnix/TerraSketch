@@ -14,17 +14,19 @@
 - Search for a seed that is like the drawing, until it is as good as you want
 - The search uses all threads of the processor and the graphics card
 - The graphics card no longer waits for single heights, which makes large drawings a lot faster
-- Large drawings without strict points start with a coarse look, which sorts out most seeds a lot faster
 - The graphics card looks at about twice as many seeds, because more of them fit in its fast memory, and slopes follow from one reading of a noise instead of three
 - A sieve sorts out most seeds with a few very rough heights before the graphics card really looks at them. It learns how strict it can be for each drawing and terrain
 - Heights are estimated with the part of a mod's formulas that says the most about the ground, which makes searching with JJThunder To The Max faster, and more than ten times faster on Minecraft 26.2
 - Lithosphere is searched by the native code and the graphics card, too, which is more than ten times faster
 - The islands of Tectonic 3.1 are searched by the native code and the graphics card, too
 - Caves are only calculated for worlds that would be the new best one, so twice as many worlds get compared exactly
-- The sieve also remembers where in a seed the drawing fitted best, and the graphics card only looks closer at those places. Drawings with many points find about a third more good seeds in the same time with most terrain mods
+- A second, finer sieve looks at the ground again before the real look, and knows where in a seed the drawing could be. The search learns how strict both of them should be for each drawing and terrain
+- The graphics card only calculates the parts of a noise that a drawing can touch. Most waves of terrain mods are so long that those are a few of its 65536 cells, so this is two to four times faster
+- Tested with Still Life, which has the same heights as Lithosphere
 - Exact comparisons are about two to nine times faster with every terrain mod: noise stops as soon as it is certain whether a block is solid, places are prepared eight at a time, and the drawing is only moved where that can still make the world the best one
 - Without a graphics card, up to twice as many seeds get checked
 - The search is ready sooner with large terrain mods
 - The game keeps running while slow terrain mods such as Sprez's Realistic Terrain Generator answer questions
 - Heights above flooded caves at the coast are right more often
 - Preview worlds that were left behind by a crash are deleted when the game starts
+- The 3D view no longer waits forever for real chunks after moving away from them

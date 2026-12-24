@@ -1,7 +1,7 @@
 //! What the Java side calls. Every handle is a pointer that Java gives back once it is done with it.
 
 use crate::noise::LANES;
-use crate::search::{Kind, Probe, Scout, Sketch};
+use crate::search::{FINE_CELLS, FINE_STEP, Kind, Probe, SIEVE_CELLS, SIEVE_STEP, Scout, Sketch};
 use crate::terrain::Generator;
 use crate::world::World;
 use crate::random::{Positions, nth_seed};
@@ -314,18 +314,19 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_score
     })
 }
 
-/// Everything for the graphics card: how many octaves there are, how many numbers each has, the two programs for the graphics card, and the numbers for each, with a line of dashes in between.
+/// Everything for the graphics card: how many octaves there are, how many numbers a seed needs, the two programs for the graphics card, and the numbers for each, with a line of dashes in between.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_shaders(mut env: JNIEnv, _: JClass, scout: jlong) -> jstring {
     guard(&mut env, |env| {
         let open: &mut OpenScout = unsafe { borrow(scout) };
         let shaders = crate::gpu::write(&open.generator, &open.sketch)?;
         let list = |words: &mut dyn Iterator<Item = u32>| words.map(|word| (word as i32).to_string()).collect::<Vec<_>>().join(" ");
-        let all = [shaders.octaves.to_string(), shaders.table.to_string(), shaders.shuffle, shaders.look, list(&mut shaders.names.iter().copied()),
+        let all = [shaders.octaves.to_string(), shaders.words.to_string(), shaders.shuffle, shaders.look, list(&mut shaders.names.iter().copied()),
             list(&mut shaders.numbers.iter().map(|number| number.to_bits()))].join("\n----\n");
-        let sieve = shaders.sieve.map(|sieve| [String::new(), sieve.octaves.to_string(), sieve.table.to_string(), sieve.shuffle, sieve.sift,
+        let fine = shaders.fine.map(|fine| "\n----\n".to_owned() + &fine).unwrap_or_else(|| "\n----\nnone".into());
+        let sieve = shaders.sieve.map(|sieve| [String::new(), sieve.octaves.to_string(), sieve.words.to_string(), sieve.shuffle, sieve.sift,
             list(&mut sieve.names.iter().copied()), list(&mut sieve.numbers.iter().map(|number| number.to_bits()))].join("\n----\n"));
-        env.new_string(all + &sieve.unwrap_or_default()).map(|string| Pointer(string.into_raw())).map_err(text)
+        env.new_string(all + &fine + &sieve.unwrap_or_default()).map(|string| Pointer(string.into_raw())).map_err(text)
     }).0
 }
 
@@ -341,13 +342,13 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_sketc
     }).0
 }
 
-/// The drawing for the sieve: the columns and rows of the lattice, the block of its first cell, how far the cells are apart, and
+/// The drawing for the sieve or the finer one: the columns and rows of the lattice, the block of its first cell, how far the cells are apart, and
 /// the probes. Empty when there cannot be a sieve.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_sieveWords(mut env: JNIEnv, _: JClass, scout: jlong) -> jintArray {
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_sieveWords(mut env: JNIEnv, _: JClass, scout: jlong, fine: jboolean) -> jintArray {
     guard(&mut env, |env| {
         let open: &mut OpenScout = unsafe { borrow(scout) };
-        let words: Vec<jint> = open.sketch.sieve().map_or(Vec::new(), |lattice| {
+        let words: Vec<jint> = open.sketch.lattice(if fine == 0 { SIEVE_STEP } else { FINE_STEP }, if fine == 0 { SIEVE_CELLS } else { FINE_CELLS }).map_or(Vec::new(), |lattice| {
             let layout = [lattice.columns, lattice.rows, lattice.origin_x, lattice.origin_z, lattice.step];
             layout.into_iter().chain(lattice.probes.iter().map(|&word| word as jint)).collect()
         });

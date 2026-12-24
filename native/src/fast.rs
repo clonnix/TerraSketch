@@ -372,6 +372,15 @@ impl FastShape {
         (0..self.octaves).filter(|octave| mask >> octave & 1 != 0).count() as u32
     }
 
+    /// How much work an octave is on a graphics card, compared to one of the usual noise.
+    pub fn work(&self) -> f32 {
+        match self.kind {
+            FastKind::Perlin => 3.0,
+            FastKind::Simplex => 8.0,
+            FastKind::Cells { .. } => 20.0,
+        }
+    }
+
     pub fn seed(&self, world: i64) -> i32 {
         (world as i32).wrapping_add(self.salt)
     }

@@ -11,60 +11,98 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SieveShareTest {
     private static final double SIFTING = 0.4e-6;
+    private static final double CHECKING = 2.0e-6;
     private static final double LOOKING = 2.4e-6;
 
-    /** @param skill how much the sieve knows about a good seed: 1 puts them all at the top, and 0 anywhere */
-    private static SieveShare learn(double skill) {
+    /**
+     * @param skill     how much the sieve knows about a good seed: 1 puts them all at the top, and 0 anywhere
+     * @param fineSkill the same for the second one, or less than zero when there is none
+     */
+    private static SieveShare learn(double skill, double fineSkill) {
         SplittableRandom random = new SplittableRandom(5L);
-        SieveShare share = new SieveShare();
+        boolean hasFine = fineSkill >= 0.0;
+        SieveShare share = new SieveShare(hasFine);
 
         for (int batch = 0; batch < 400; batch++) {
             boolean whole = share.isNextWhole();
             int needed = whole ? 0 : share.needed();
+            int neededFine = whole ? 0 : share.neededFine();
             int[] counts = new int[SieveShare.GROUPS];
+            int[] both = new int[SieveShare.BOTH * SieveShare.BOTH];
             int through = 0;
+            int left = 0;
 
             for (int i = 0; i < 2000; i++) {
-                int score = (int) ((0.5 + random.nextDouble() * 0.3) * SieveShare.SCORES);
+                int score = score(random.nextDouble());
+                int fine = score(random.nextDouble());
                 counts[score * SieveShare.GROUPS / SieveShare.SCORES]++;
+                both[score * SieveShare.BOTH / SieveShare.SCORES * SieveShare.BOTH + fine * SieveShare.BOTH / SieveShare.SCORES]++;
                 through += score >= needed ? 1 : 0;
+                left += score >= needed && fine >= neededFine ? 1 : 0;
             }
 
             if (whole) {
-                share.addWhole(2000);
+                share.addWhole(2000, both);
             }
 
             // Most of what is found is not really good, and says nothing.
             for (int i = 0; whole && i < 100; i++) {
-                double rank = i < 4 && random.nextDouble() < skill ? random.nextDouble() * 0.04 : random.nextDouble();
-                share.addFind(i < 4 ? 0.9 : random.nextDouble() * 0.8, (int) ((0.8 - rank * 0.3) * SieveShare.SCORES) - 1);
+                boolean good = i < 4;
+                share.addFind(good ? 0.9 : random.nextDouble() * 0.8, score(rank(random, good ? skill : 0.0)), score(rank(random, good ? fineSkill : 0.0)));
             }
 
             // Starting again takes a moment, which says nothing about the seeds.
-            share.add(counts, 2000 * SIFTING * (whole ? 4.0 : 1.0), through, through * LOOKING);
+            share.add(counts, 2000 * SIFTING * (whole ? 4.0 : 1.0), through, hasFine ? through * CHECKING : 0.0, left, left * LOOKING);
         }
 
         return share;
     }
 
+    private static double rank(SplittableRandom random, double skill) {
+        return random.nextDouble() < skill ? random.nextDouble() * 0.04 : random.nextDouble();
+    }
+
+    private static int score(double rank) {
+        return (int) ((0.8 - rank * 0.3) * SieveShare.SCORES) - 1;
+    }
+
     @Test
     void isStrictWhenGoodSeedsAreAtTheTop() {
-        SieveShare share = learn(1.0);
+        SieveShare share = learn(1.0, -1.0);
         assertTrue(share.helps());
         assertTrue(share.share() < 0.08, () -> "lets " + share.share() + " through");
         assertTrue(share.kept() > 0.8);
         assertEquals(0.8 - share.share() * 0.3, share.needed() / (double) SieveShare.SCORES, 0.01);
+        assertEquals(0, share.neededFine());
     }
 
     @Test
     void doesNotHelpWhenItKnowsNothing() {
-        assertFalse(learn(0.0).helps());
+        assertFalse(learn(0.0, -1.0).helps());
+    }
+
+    @Test
+    void letsTheFineSieveDoWhatItIsBetterAt() {
+        SieveShare share = learn(0.5, 1.0);
+        // The first one loses half of them when it is strict, so what matters is the second one.
+        assertTrue(share.fineShare() < share.share() * 0.2, () -> share.fineShare() + " of " + share.share());
+        // Both scores are independent here, so this many of those that got through the first one are left.
+        assertEquals(0.8 - share.fineShare() / share.share() * 0.3, share.neededFine() / (double) SieveShare.SCORES, 0.01);
+        assertTrue(share.kept() > 0.4);
+    }
+
+    @Test
+    void letsEverythingThroughAFineSieveThatKnowsNothing() {
+        SieveShare share = learn(1.0, 0.0);
+        assertTrue(share.share() < 0.1);
+        assertTrue(share.fineShare() > share.share() * 0.8, () -> share.fineShare() + " of " + share.share());
     }
 
     @Test
     void startsWithABatchThatShowsWhatScoresAreUsual() {
-        SieveShare share = new SieveShare();
+        SieveShare share = new SieveShare(true);
         assertTrue(share.isNextWhole());
         assertEquals(0, share.needed());
+        assertEquals(0, share.neededFine());
     }
 }

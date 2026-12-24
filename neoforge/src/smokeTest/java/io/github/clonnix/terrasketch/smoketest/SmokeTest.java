@@ -62,7 +62,9 @@ final class SmokeTest {
     private static final long SEED = 20261221L;
     private static final int FAR_CHUNK = 400;
     private static final int CHUNKS = 5;
-    private static final double REQUIRED_MATCH = 0.95;
+    private static final double REQUIRED_MATCH = 0.99;
+    /** How many columns may be walls under water, see {@link #compare}. */
+    private static final double MOST_WALLS = 0.15;
     /** Only counts land that no structure such as a village changed. */
     private static final double REQUIRED_MATCH_ON_LAND = 0.99;
     private static final int LEAVE = 12;
@@ -83,6 +85,7 @@ final class SmokeTest {
     private final Minecraft minecraft = Minecraft.getInstance();
     private WorldCreationContext context;
     private CompletableFuture<Match> comparison;
+    private String biome = "minecraft:forest";
     private Screen lastScreen;
     private Sketch sketch = Sketch.EMPTY;
     private long seed = SEED;
@@ -301,7 +304,10 @@ final class SmokeTest {
             case DRAW + 7 -> {
                 // The real chunks are only drawn in the 3D view, so there is no use in waiting for those here.
                 if ((boolean) call(read(screen, "preview"), "isSettled")) {
-                    Hands.type(screen, "minecraft:forest");
+                    // Some mods replace all biomes of the game.
+                    List<String> known = ((GeneratorTerrain) call(read(screen, "preview"), "terrain")).biomes();
+                    this.biome = known.contains(this.biome) ? this.biome : known.getFirst();
+                    Hands.type(screen, this.biome);
                     this.next(5);
                 }
             }
@@ -313,7 +319,7 @@ final class SmokeTest {
             case DRAW + 9 -> {
                 String biome = ((TerraSketchUi) read(screen, "ui")).editor().sketch().strokes().getLast().shape().id();
 
-                if (!"minecraft:forest".equals(biome)) {
+                if (!this.biome.equals(biome)) {
                     throw new IllegalStateException("The biome is " + biome);
                 }
 
@@ -471,7 +477,7 @@ final class SmokeTest {
         int largest = 0;
         int land = 0;
         int sameLand = 0;
-        int higher = 0;
+        int walls = 0;
         int changed = 0;
 
         for (int i = 0; i < CHUNKS * CHUNKS; i++) {
@@ -490,20 +496,28 @@ final class SmokeTest {
                 int expected = sampler.exact((chunkX << 4) + (column & 15), (chunkZ << 4) + (column >> 4));
                 boolean equal = height == expected;
 
-                same += equal ? 1 : 0;
-                higher += height > expected ? 1 : 0;
-                largest = Math.max(largest, Math.abs(height - expected));
+                // Walls between two waters are never higher than those.
+                boolean wall = height > expected && height <= terrain.seaLevel() + 1;
+
+                walls += wall ? 1 : 0;
+                same += equal || wall ? 1 : 0;
+                largest = wall ? largest : Math.max(largest, Math.abs(height - expected));
                 total++;
 
-                if (!structures && Math.max(height, expected) >= terrain.seaLevel()) {
+                if (!structures && !wall && Math.max(height, expected) >= terrain.seaLevel()) {
                     land++;
                     sameLand += equal ? 1 : 0;
                 }
             }
         }
 
-        LOGGER.info("SMOKE TEST: {} of {} columns are exactly right, on land {} of {}. The largest difference is {} blocks, the world is higher in {} columns. Structures changed the ground in {} chunks, which do not count as land",
-                same, total, sameLand, land, largest, higher, changed);
+        LOGGER.info("SMOKE TEST: {} of {} columns are right, on land {} of {}. The largest difference is {} blocks. {} of them are walls under water that the map leaves out. Structures changed the ground in {} chunks, which do not count as land",
+                same, total, sameLand, land, largest, walls, changed);
+
+        if (walls > total * MOST_WALLS) {
+            throw new IllegalStateException(walls + " columns are too low");
+        }
+
         return new Match((double) same / total, land == 0 ? 1.0 : (double) sameLand / land);
     }
 
@@ -640,6 +654,17 @@ final class SmokeTest {
         }
 
         LOGGER.error("SMOKE TEST: step {} takes too long", this.step);
+
+        try {
+            Object preview = read(this.lastScreen, "preview");
+            Object world = read(preview, "world");
+            Object store = call(preview, "store");
+            LOGGER.error("SMOKE TEST: tiles missing: {}, meshes missing: {}, chunks missing: {}, compared: {}", store != null && (boolean) call(store, "isBusy"),
+                    call(call(preview, "renderer"), "isBusy"), world == null ? "no world" : call(world, "missing"), read(preview, "compared"));
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            LOGGER.error("SMOKE TEST: this is not about the map", error);
+        }
+
         Thread.getAllStackTraces().forEach((thread, stack) -> LOGGER.error("SMOKE TEST: {} is {}: {}", thread.getName(), thread.getState(),
                 Arrays.stream(stack).limit(40).map(StackTraceElement::toString).collect(Collectors.joining(" < "))));
         Runtime.getRuntime().halt(1);
