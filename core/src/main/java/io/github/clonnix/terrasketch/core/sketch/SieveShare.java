@@ -32,11 +32,16 @@ public final class SieveShare {
     private static final int MOST_FINDS = 400;
     /** What older batches are still worth after a new one. */
     private static final double MEMORY = 0.98;
+    private static final double MEMORY_OF_TIME = 0.8;
     /** How much slower a sieve may get with every batch. */
     private static final double SLOWER = 1.01;
-    /** One in this many batches goes through whole, and fewer as soon as enough is known. */
+    /** One in this many batches goes through whole until it is known how long those take. */
     private static final int OFTEN = 8;
-    private static final int RARELY = 128;
+    /** After that they get this part of the time, and less as soon as enough is known. */
+    private static final double LEARNING = 0.1;
+    private static final double LEARNING_MORE = 0.01;
+    private static final int FEWEST_BETWEEN = 3;
+    private static final int MOST_BETWEEN = 512;
     /** Choosing is some work, and hardly changes from one batch to the next. */
     private static final int CHOOSE_EVERY = 8;
 
@@ -63,7 +68,10 @@ public final class SieveShare {
     private double fineShare = FIRST_FINE;
     private double kept = 1.0;
     private boolean known;
-    private int turn;
+    /** How long usual batches and whole ones take, or zero. */
+    private double usualTime;
+    private double wholeTime;
+    private int untilWhole;
     private int added;
 
     /** @param hasFine whether there is a second sieve */
@@ -73,7 +81,23 @@ public final class SieveShare {
 
     /** Whether the next batch should go through whole, to learn from it. */
     public boolean isNextWhole() {
-        return this.siftedSeeds == 0.0 || this.turn++ % (this.goodFinds() < ENOUGH_FINDS ? OFTEN : RARELY) == 0;
+        if (this.siftedSeeds != 0.0 && this.untilWhole-- > 0) {
+            return false;
+        }
+
+        double part = this.goodFinds() < ENOUGH_FINDS ? LEARNING : LEARNING_MORE;
+        this.untilWhole = this.usualTime <= 0.0 || this.wholeTime <= 0.0 ? OFTEN - 1
+                : (int) Math.clamp(this.wholeTime / this.usualTime * (1.0 - part) / part, FEWEST_BETWEEN, MOST_BETWEEN);
+        return true;
+    }
+
+    /** @param seconds how long the card was busy with a batch */
+    public void addTime(double seconds, boolean isWhole) {
+        if (isWhole) {
+            this.wholeTime = this.wholeTime == 0.0 ? seconds : this.wholeTime * MEMORY_OF_TIME + seconds * (1.0 - MEMORY_OF_TIME);
+        } else {
+            this.usualTime = this.usualTime == 0.0 ? seconds : this.usualTime * MEMORY_OF_TIME + seconds * (1.0 - MEMORY_OF_TIME);
+        }
     }
 
     /**

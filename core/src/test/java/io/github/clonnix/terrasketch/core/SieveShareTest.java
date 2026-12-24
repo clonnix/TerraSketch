@@ -105,4 +105,23 @@ class SieveShareTest {
         assertEquals(0, share.needed());
         assertEquals(0, share.neededFine());
     }
+
+    @Test
+    void learnsForASmallPartOfTheTime() {
+        SieveShare share = new SieveShare(true);
+        share.add(new int[SieveShare.GROUPS], 1.0, 1, 1.0, 1, 1.0);
+        double learning = 0.0;
+        double all = 0.0;
+
+        for (int i = 0; i < 1000; i++) {
+            boolean whole = share.isNextWhole();
+            double time = whole ? 0.02 : 0.01;
+            share.addTime(time, whole);
+            learning += whole ? time : 0.0;
+            all += time;
+        }
+
+        double part = learning / all;
+        assertTrue(part > 0.08 && part < 0.12, () -> "it takes " + part);
+    }
 }

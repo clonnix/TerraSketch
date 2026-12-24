@@ -15,6 +15,9 @@ import java.util.List;
  * runs, so all of them keep it alive until they are done.
  */
 public final class FastGenerator {
+    /** How far apart the numbers are that the seeds of a batch are made of. The native code and the card have the same one. */
+    private static final long SEED_STEP = 0x9E3779B97F4A7C15L;
+
     private final long pointer;
 
     private FastGenerator(long pointer) {
@@ -50,6 +53,11 @@ public final class FastGenerator {
     /** Which seed a graphics card means. It makes its own ones, from the number of a batch and their place in it. */
     public static long seedAt(long random, int index) {
         return Native.seedAt(random, index);
+    }
+
+    /** What a batch has to start from to get the same seeds without the first ones. */
+    public static long skip(long random, int seeds) {
+        return random + seeds * SEED_STEP;
     }
 
     /**

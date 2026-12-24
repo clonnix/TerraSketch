@@ -251,8 +251,8 @@ const CHOSEN: &str = "// Which seeds are left if there was a sieve, with the sco
 layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
 layout(location = 10) uniform uint most_chosen;
 uint seed_count() { return most_chosen == 0u ? count : min(kept, most_chosen); }
-uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot] & 65535u; }
-uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot] >> 16; }
+uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot] & 4194303u; }
+uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot] >> 22 << 6; }
 ";
 
 /// The same for the real look, after both sieves.
@@ -265,8 +265,8 @@ layout(location = 11) uniform uint most_close;
 uint list;
 uint seed_count() { return most_close != 0u ? min(left_seeds, most_close) : most_chosen != 0u ? min(kept, most_chosen) : count; }
 uint chosen_at(uint slot) { return most_close != 0u ? close[slot * 9u] & 65535u : slot; }
-uint seed_at(uint slot) { return most_chosen == 0u ? chosen_at(slot) : chosen[chosen_at(slot)] & 65535u; }
-uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[chosen_at(slot)] >> 16; }
+uint seed_at(uint slot) { return most_chosen == 0u ? chosen_at(slot) : chosen[chosen_at(slot)] & 4194303u; }
+uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[chosen_at(slot)] >> 22 << 6; }
 ";
 
 /// Only for formulas that have noise at other heights than 0.
@@ -615,13 +615,15 @@ fn sieve(generator: &Generator, program: &Program, lattice: &Lattice, stage: Sta
         (format!("layout(std430, binding = 5) buffer Chosen {{ uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[{SIEVE_SCORES}]; uint chosen[]; }};
 layout(location = 0) uniform uint count;
 {world}layout(location = 6) uniform uint most;
+// A batch can have several rounds of this, and all of them write to the same list. So these are the seeds before this round.
+layout(location = 8) uniform uint begin;
 "), "if (seed >= count) return;", format!("    if (thread == 0u) {{
         // How many seeds have which score tells what the next ones need.
         atomicAdd(counts[best * {SIEVE_SCORES}u >> 16], 1u);
         if (best < needed) return;
         uint slot = atomicAdd(kept, 1u);
         if (slot >= most) return;
-        chosen[slot] = seed | best << 16;
+        chosen[slot] = begin + seed | best >> 6 << 22;
         atomicMax(shuffles[1], (slot + {SHUFFLE_THREADS}u) / {SHUFFLE_THREADS}u);
         atomicMax(looks[0], slot + 1u);
     }}
