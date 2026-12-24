@@ -84,7 +84,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     private static final double CLOSE_SCORE = 0.1;
     /** How many steps of a batch have their time measured. */
     private static final int CLOCKS = 3;
-    /** One in this many batches goes the way that was slower before. */
+    /** One in this many batches goes the way that was slower before, and fewer when it was a lot slower. */
     private static final int TRY_EVERY = 24;
 
     private final Shaders shaders;
@@ -125,7 +125,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     private long turns;
     /** What a seed costs after the second sieve, without and with the last one, in seconds. */
     private final double[] restCosts = new double[2];
-    private int tries;
+    private int untilTry = 2;
     private int lastSeeds;
     private long lastRead;
     private long allSeeds;
@@ -491,7 +491,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
                 }
             }
         } else if (way == Way.WHOLE_SIEVE) {
-            most = this.stages.stream().mapToInt(stage -> stage.mostSeeds).min().orElse(most);
+            most = Math.min(this.mostLooks, this.stages.stream().limit(last ? 3 : 2).mapToInt(stage -> stage.mostSeeds).min().orElse(most));
         }
 
         this.submit(random, needed, lenient, Math.min(this.size.next(), most), this.mostSeeds, way, last, NEARLY_BEST);
@@ -584,12 +584,20 @@ final class GraphicsScout implements SeedSearch.BulkScout {
      * everything gets through it is faster to look right away. The other way gets a try once in a while.
      */
     private boolean usesLastSieve(Way way) {
-        if (this.stages.size() < 3 || way != Way.SIEVE) {
+        if (this.stages.size() < 3 || way == Way.ALL) {
             return true;
         }
 
-        boolean isBetter = this.restCosts[1] <= this.restCosts[0];
-        return this.tries++ % TRY_EVERY == 0 || this.restCosts[isBetter ? 0 : 1] == 0.0 ? !isBetter : isBetter;
+        boolean isBetter = this.restCosts[1] > 0.0 && this.restCosts[1] < this.restCosts[0];
+
+        if (way == Way.WHOLE_SIEVE || --this.untilTry > 0) {
+            return isBetter;
+        }
+
+        // A way that is a lot slower hardly ever gets better, and trying it takes just as much longer.
+        double slower = this.restCosts[isBetter ? 0 : 1] / Math.max(1.0e-12, this.restCosts[isBetter ? 1 : 0]);
+        this.untilTry = (int) (TRY_EVERY * Math.clamp(slower, 1.0, 20.0));
+        return !isBetter;
     }
 
     /** What happens with the seeds of a batch. */
