@@ -71,8 +71,8 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     private int mostSeeds;
     /** How many seeds fit in the memory for the real look. */
     private int mostLooks;
-    private int shuffle;
-    private int look;
+    private Program shuffle;
+    private Program look;
     /** From the roughest to the finest. Every one only gets what the one before it left. */
     private final List<Stage> stages = new ArrayList<>();
     /** The octaves of all seeds, and the drawing. */
@@ -83,7 +83,6 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     /** For every batch: the sieve, the finer one, and everything after that. */
     private final int[] clocks = new int[TURNS_AHEAD * CLOCKS];
     private final long[] times = new long[CLOCKS];
-    private final int[] seedBuffers = new int[TURNS_AHEAD];
     private final int[] resultBuffers = new int[TURNS_AHEAD];
     private final ArrayDeque<Batch> waiting = new ArrayDeque<>();
     private BatchSize size;
@@ -138,14 +137,12 @@ final class GraphicsScout implements SeedSearch.BulkScout {
                 this.share = new SieveShare(this.stages.size() > 1);
             }
 
-            GL43C.glGenBuffers(this.seedBuffers);
             GL43C.glGenBuffers(this.resultBuffers);
             this.fill(this.buffers[0], this.mostLooks * this.shaders.seedBytes());
             GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 2, this.buffers[1]);
             GL43C.glBufferData(GL43C.GL_SHADER_STORAGE_BUFFER, words, GL43C.GL_STATIC_DRAW);
 
             for (int i = 0; i < TURNS_AHEAD; i++) {
-                this.fill(this.seedBuffers[i], (this.mostSeeds + 1L) * FastGenerator.SEED_WORDS * Integer.BYTES);
                 this.fill(this.resultBuffers[i], 16L + MOST_RESULTS * 16L);
             }
 
@@ -165,8 +162,8 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         private final int number;
         /** How many seeds fit in its memory. */
         private final int mostSeeds;
-        private final int shuffle;
-        private final int sift;
+        private final Program shuffle;
+        private final Program sift;
         private final int tables;
         private final int[] numbers = new int[2];
         private final int[] pictures;
@@ -206,7 +203,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
          * @param needed      the lowest score that is good enough
          * @param nextOctaves how many octaves the next step shuffles, and how many seeds it has memory for
          */
-        void run(int slot, int count, Stage before, int needed, int nextOctaves, int nextSeeds, float margin, boolean learns) {
+        void run(int slot, long random, int count, Stage before, int needed, int nextOctaves, int nextSeeds, float margin, boolean learns) {
             int[] head = new int[this.number == 0 ? CHOSEN_HEAD + SieveShare.GROUPS : LEFT_HEAD + (learns ? BOTH_COUNTS : 0)];
             // Nothing got through yet, so there are no groups of threads for the next programs.
             int shuffles = this.number == 0 ? 1 : 4;
@@ -216,7 +213,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
             GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, this.place(), this.lists[slot]);
             GL43C.glBufferSubData(GL43C.GL_SHADER_STORAGE_BUFFER, 0L, head);
             GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 1, this.tables);
-            GL43C.glUseProgram(this.shuffle);
+            this.shuffle.use(random);
             GL43C.glBindBufferBase(GL43C.GL_UNIFORM_BUFFER, 0, this.numbers[0]);
             this.describe(count);
 
@@ -227,7 +224,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
             }
 
             GL43C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
-            GL43C.glUseProgram(this.sift);
+            this.sift.use(random);
             GL43C.glBindBufferBase(GL43C.GL_UNIFORM_BUFFER, 0, this.numbers[1]);
 
             for (int i = 0; i < this.pictures.length; i++) {
@@ -286,8 +283,8 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         }
 
         void close() {
-            GL43C.glDeleteProgram(this.shuffle);
-            GL43C.glDeleteProgram(this.sift);
+            delete(this.shuffle);
+            delete(this.sift);
             GL43C.glDeleteBuffers(this.tables);
             GL43C.glDeleteBuffers(this.numbers);
             GL43C.glDeleteBuffers(this.lists);
@@ -337,7 +334,15 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         GL43C.glBufferData(GL43C.GL_SHADER_STORAGE_BUFFER, size, GL43C.GL_DYNAMIC_DRAW);
     }
 
-    private static int compile(String code) {
+    /** @param firstSeed where it wants to know which seeds a batch has, or -1 when it does not */
+    private record Program(int id, int firstSeed) {
+        void use(long random) {
+            GL43C.glUseProgram(this.id);
+            GL43C.glUniform2ui(this.firstSeed, (int) random, (int) (random >>> 32));
+        }
+    }
+
+    private static Program compile(String code) {
         int shader = GL43C.glCreateShader(GL43C.GL_COMPUTE_SHADER);
         GL43C.glShaderSource(shader, code);
         GL43C.glCompileShader(shader);
@@ -359,7 +364,14 @@ final class GraphicsScout implements SeedSearch.BulkScout {
             throw new UnsupportedOperationException(problem);
         }
 
-        return program;
+        return new Program(program, GL43C.glGetUniformLocation(program, "first_seed"));
+    }
+
+    /** It can be missing when something went wrong before it was there. */
+    private static void delete(Program program) {
+        if (program != null) {
+            GL43C.glDeleteProgram(program.id);
+        }
     }
 
     /** Drivers have bugs, so it first has to show that it gets the same scores as the processor. */
@@ -418,12 +430,12 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         long now = System.nanoTime();
         double seconds = (now - Math.max(this.lastRead, batch.start)) / 1.0e9;
         this.lastRead = now;
-        this.lastSeeds = batch.seeds.length;
-        this.allSeeds += batch.seeds.length;
+        this.lastSeeds = batch.count;
+        this.allSeeds += batch.count;
 
         if (batch.way != Way.WHOLE_SIEVE) {
             // The others take longer, and say nothing about the usual ones.
-            this.size.add(batch.seeds.length, seconds);
+            this.size.add(batch.count, seconds);
         }
 
         this.rest(seconds);
@@ -466,14 +478,9 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     }
 
     private void submit(long random, double needed, boolean lenient, int count, Way way, float margin) {
-        long[] seeds = new long[count];
-        int[] words = new int[count * FastGenerator.SEED_WORDS];
-        FastGenerator.makeSeeds(random, seeds, words);
         int slot = this.nextSlot;
         this.nextSlot = (slot + 1) % TURNS_AHEAD;
         long start = System.nanoTime();
-        GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 0, this.seedBuffers[slot]);
-        GL43C.glBufferSubData(GL43C.GL_SHADER_STORAGE_BUFFER, 0L, words);
         GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 3, this.resultBuffers[slot]);
         GL43C.glBufferSubData(GL43C.GL_SHADER_STORAGE_BUFFER, 0L, new int[4]);
 
@@ -492,7 +499,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
                 int nextSeeds = next == null ? this.mostLooks : next.mostSeeds;
                 int least = i == 2 ? (int) Math.clamp((needed - NEARLY_SAME) * FULL_SIEVE_SCORE, 0.0, FULL_SIEVE_SCORE)
                         : way != Way.SIEVE ? 0 : i == 0 ? this.share.needed() : this.share.neededFine();
-                stages.get(i).run(slot, count, before, least, nextOctaves, nextSeeds, margin, way == Way.WHOLE_SIEVE);
+                stages.get(i).run(slot, random, count, before, least, nextOctaves, nextSeeds, margin, way == Way.WHOLE_SIEVE);
                 before = stages.get(i);
             }
 
@@ -512,7 +519,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         }
 
         GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 1, this.buffers[0]);
-        GL43C.glUseProgram(this.shuffle);
+        this.shuffle.use(random);
         GL43C.glBindBufferBase(GL43C.GL_UNIFORM_BUFFER, 0, this.numberBuffers[0]);
         this.describe(count, stages);
 
@@ -525,7 +532,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         GL43C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT);
         GL43C.glBindBufferBase(GL43C.GL_UNIFORM_BUFFER, 0, this.numberBuffers[1]);
         GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 2, this.buffers[1]);
-        GL43C.glUseProgram(this.look);
+        this.look.use(random);
         this.describe(count, stages);
         GL43C.glUniform1i(1, this.probes);
         GL43C.glUniform1i(2, this.step);
@@ -545,7 +552,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         // The next batch uses the same memory for its tables.
         GL43C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT | GL43C.GL_BUFFER_UPDATE_BARRIER_BIT);
         GL43C.glFlush();
-        this.waiting.addLast(new Batch(seeds, slot, lenient, way, start));
+        this.waiting.addLast(new Batch(random, count, slot, lenient, way, start));
     }
 
     /** Tells the current program which seeds are left for the real look. */
@@ -584,7 +591,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
 
         for (int i = 0; i < results.length; i += 4) {
             int move = results[i + 1];
-            found.add(new SeedSearch.Match(batch.seeds[results[i]], (move % Shaders.ACROSS * 2 - Shaders.RANGE) * this.step,
+            found.add(new SeedSearch.Match(FastGenerator.seedAt(batch.random, results[i]), (move % Shaders.ACROSS * 2 - Shaders.RANGE) * this.step,
                     (move / Shaders.ACROSS * 2 - Shaders.RANGE) * this.step, results[i + 2] / FULL_SCORE, !batch.lenient));
         }
 
@@ -605,7 +612,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         int mostLeft = this.stages.size() > 2 ? this.stages.get(2).mostSeeds : this.mostLooks;
 
         if (isWhole && !batch.lenient) {
-            this.share.addWhole(batch.seeds.length, Arrays.copyOfRange(left, Math.min(left.length, LEFT_HEAD), left.length));
+            this.share.addWhole(batch.count, Arrays.copyOfRange(left, Math.min(left.length, LEFT_HEAD), left.length));
 
             for (int i = 0; i < results.length; i += 4) {
                 this.share.addFind(results[i + 2], results[i + 3] >>> 16, results[i + 3] & 0xFFFF);
@@ -619,7 +626,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     }
 
     /** Seeds that the card was given, and has not told about yet. */
-    private record Batch(long[] seeds, int slot, boolean lenient, Way way, long start) {
+    private record Batch(long random, int count, int slot, boolean lenient, Way way, long start) {
     }
 
     @Override
@@ -650,13 +657,12 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         try {
             if (GraphicsCard.isCurrent()) {
                 GL43C.glUseProgram(0);
-                GL43C.glDeleteProgram(this.shuffle);
-                GL43C.glDeleteProgram(this.look);
+                delete(this.shuffle);
+                delete(this.look);
                 this.stages.forEach(Stage::close);
                 GL43C.glDeleteBuffers(this.buffers);
                 GL43C.glDeleteBuffers(this.numberBuffers);
                 GL43C.glDeleteQueries(this.clocks);
-                GL43C.glDeleteBuffers(this.seedBuffers);
                 GL43C.glDeleteBuffers(this.resultBuffers);
                 GL.setCapabilities(null);
                 GraphicsCard.leave();

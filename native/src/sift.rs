@@ -3,7 +3,7 @@
 //! Whatever shuffles the table of an octave also calculates its noise at all of those places. So the table never leaves the
 //! fast memory, and the program after it only has to add up bytes.
 
-use crate::gpu::{FAST_MEMORY, THREADS, WHOLE_TABLES, float};
+use crate::gpu::{FAST_MEMORY, POSITIONS, SEEDS, THREADS, WHOLE_TABLES, float};
 use crate::kernel::Kernel;
 use crate::program::Program;
 use crate::search::RANGE;
@@ -475,7 +475,6 @@ impl Shuffle<'_> {
         let sloped = if has_slopes { "what.z == 1u" } else { "false" };
         let Self { chosen, count, seed, whole_code, .. } = self;
         let code = format!("{head}layout(local_size_x = {SHUFFLE_THREADS}) in;
-layout(std430, binding = 0) readonly buffer Seeds {{ uvec4 seeds[]; }};
 // Written four at a time, because every single write is a lot of work for the memory.
 layout(std430, binding = 1) writeonly buffer Tables {{ uvec4 result[]; }};
 layout(std140, binding = 0) uniform Names {{ uvec4 names[{names}]; }};
@@ -484,13 +483,13 @@ layout(location = 4) uniform ivec2 origin;
 {chosen}// All threads work on the same place of their own table at the same time. The numbers of different threads are next to each
 // other, because a card can only read numbers together that are.
 {shared}uint own;
-{RANDOM}{noise}{whole_functions}
+{SEEDS}{POSITIONS}{RANDOM}{noise}{whole_functions}
 void main() {{
     uint octave = gl_WorkGroupID.x;
     own = gl_LocalInvocationID.x;
     uint seed = gl_WorkGroupID.y * {SHUFFLE_THREADS}u + own;
     if (seed >= {count}) return;
-    uvec4 state = names[octave * 3u] ^ seeds[{seed}];
+    uvec4 state = names[octave * 3u] ^ positions({seed});
     a_low = state.x; a_high = state.y; b_low = state.z; b_high = state.w;
     if (names[octave * 3u + 2u].x == 1u) {{ next(); next(); }}
     uvec2 low = next_two();

@@ -102,7 +102,7 @@ final class Native {
 
     static native float[] picture(long scout, int sieve, int picture);
 
-    static native void seeds(long start, long[] seeds, int[] words);
+    static native long seedAt(long start, int index);
 
     static native void closeScout(long scout);
 }

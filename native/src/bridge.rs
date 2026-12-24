@@ -5,7 +5,7 @@ use crate::search::{EXACT_CELLS, EXACT_STEP, FINE_CELLS, FINE_STEP, Kind, Probe,
 use crate::tables::Table;
 use crate::terrain::Generator;
 use crate::world::World;
-use crate::random::{Positions, nth_seed};
+use crate::random::nth_seed;
 use jni::JNIEnv;
 use jni::objects::{JClass, JFloatArray, JIntArray, JLongArray, JString};
 use jni::sys::{jboolean, jfloat, jfloatArray, jint, jintArray, jlong, jstring};
@@ -384,18 +384,10 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_pictu
     }).0
 }
 
-/// Fills the first array with seeds, and the second one with what the graphics card needs: four numbers for each, and after
-/// those the two halves of every seed.
+/// The seed at one place of a batch, for whatever the graphics card found there.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_seeds(mut env: JNIEnv, _: JClass, start: jlong, seeds: JLongArray, words: JIntArray) {
-    guard(&mut env, |env| {
-        let count = env.get_array_length(&seeds).map_err(text)?;
-        let all: Vec<i64> = (0..count).map(|i| nth_seed(start, i)).collect();
-        let own = all.iter().flat_map(|&seed| [seed as u32, (seed as u64 >> 32) as u32]);
-        let numbers: Vec<jint> = all.iter().flat_map(|&seed| Positions::of_seed(seed).words()).chain(own).map(|word| word as jint).collect();
-        env.set_long_array_region(&seeds, 0, &all).map_err(text)?;
-        env.set_int_array_region(&words, 0, &numbers).map_err(text)
-    })
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_seedAt(_: JNIEnv, _: JClass, start: jlong, index: jint) -> jlong {
+    nth_seed(start, index)
 }
 
 #[unsafe(no_mangle)]

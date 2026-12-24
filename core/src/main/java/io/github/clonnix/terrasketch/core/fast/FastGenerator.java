@@ -15,9 +15,6 @@ import java.util.List;
  * runs, so all of them keep it alive until they are done.
  */
 public final class FastGenerator {
-    /** How many numbers the graphics card needs for a seed. */
-    public static final int SEED_WORDS = 6;
-
     private final long pointer;
 
     private FastGenerator(long pointer) {
@@ -50,17 +47,9 @@ public final class FastGenerator {
         }
     }
 
-    /**
-     * Makes random seeds.
-     *
-     * @param words gets the {@link #SEED_WORDS} numbers for each of them that the shaders need
-     */
-    public static void makeSeeds(long random, long[] seeds, int[] words) {
-        if (words.length != seeds.length * SEED_WORDS) {
-            throw new IllegalArgumentException("Every seed needs " + SEED_WORDS + " numbers");
-        }
-
-        Native.seeds(random, seeds, words);
+    /** Which seed a graphics card means. It makes its own ones, from the number of a batch and their place in it. */
+    public static long seedAt(long random, int index) {
+        return Native.seedAt(random, index);
     }
 
     /**

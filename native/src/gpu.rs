@@ -496,10 +496,36 @@ fn fast_functions(program: &Program, needed: &[bool], numbers: &mut Vec<[f32; 4]
     used.into_iter().fold(code, |code, (index, mask)| code + &fast_function(index, &program.fast[index], mask))
 }
 
-/// Where the graphics card finds the seeds themselves: behind the numbers that noise is made from.
-const WORLD: &str = "layout(std430, binding = 0) readonly buffer Seeds { uvec4 seeds[]; };
-uvec2 world;
-void find_world(uint seed) { uvec4 two = seeds[count + (seed >> 1)]; world = (seed & 1u) == 0u ? two.xy : two.zw; }
+/// Seeds follow from the first number of a batch and their place in it, the same way as in [`crate::random::nth_seed`]. So
+/// the card makes its own ones, and nothing has to be sent there.
+pub const SEEDS: &str = "uniform uvec2 first_seed;
+uvec2 seed_plus(uvec2 a, uvec2 b) { uint carry; uint low = uaddCarry(a.x, b.x, carry); return uvec2(low, a.y + b.y + carry); }
+uvec2 seed_times(uvec2 a, uvec2 b) { uint high, low; umulExtended(a.x, b.x, high, low); return uvec2(low, high + a.x * b.y + a.y * b.x); }
+uvec2 seed_mixed(uvec2 value) {
+    value = seed_times(value ^ uvec2(value.x >> 30 | value.y << 2, value.y >> 30), uvec2(0x1ce4e5b9u, 0xbf58476du));
+    value = seed_times(value ^ uvec2(value.x >> 27 | value.y << 5, value.y >> 27), uvec2(0x133111ebu, 0x94d049bbu));
+    return value ^ uvec2(value.x >> 31 | value.y << 1, value.y >> 31);
+}
+const uvec2 SEED_STEP = uvec2(0x7f4a7c15u, 0x9e3779b9u);
+uvec2 world_seed(uint index) { return seed_mixed(seed_plus(first_seed, seed_times(uvec2(index, 0u), SEED_STEP))); }
+";
+
+/// What all random numbers of a world start from: the first two of a generator with that seed.
+pub const POSITIONS: &str = "uvec2 seed_turn(uvec2 a, int by) { return uvec2(a.x << by | a.y >> 32 - by, a.y << by | a.x >> 32 - by); }
+uvec4 positions(uint index) {
+    uvec2 start = world_seed(index) ^ uvec2(0xf3bcc909u, 0x6a09e667u);
+    uvec2 a = seed_mixed(start), b = seed_mixed(seed_plus(start, SEED_STEP));
+    uvec2 first = seed_plus(seed_turn(seed_plus(a, b), 17), a);
+    b ^= a;
+    // Turning by 49 is the same as switching both halves and turning by 17.
+    a = seed_turn(a.yx, 17) ^ b ^ uvec2(b.x << 21, b.y << 21 | b.x >> 11);
+    b = seed_turn(b, 28);
+    return uvec4(first, seed_plus(seed_turn(seed_plus(a, b), 17), a));
+}
+";
+
+const WORLD: &str = "uvec2 world;
+void find_world(uint seed) { world = world_seed(seed); }
 ";
 
 /// The directions of the noise of the game as numbers with 2 bits for each: how much they go to the east, up, and to the south.
@@ -861,7 +887,6 @@ fn shuffle(program: &Program, tables: &Tables, region: &Region) -> (String, Vec<
     let whole = if tables.whole.is_empty() { String::new() } else { whole_table(tables.words, solid) };
     let code = format!("#version 430 core
 layout(local_size_x = {SHUFFLE_THREADS}) in;
-layout(std430, binding = 0) readonly buffer Seeds {{ uvec4 seeds[]; }};
 // Written four at a time, because every single write is a lot of work for the memory.
 layout(std430, binding = 1) writeonly buffer Tables {{ uvec4 result[]; }};
 layout(std140, binding = 0) uniform Names {{ uvec4 names[{names}]; }};
@@ -869,7 +894,7 @@ layout(location = 0) uniform uint count;
 {}// All threads work on the same place of their own table at the same time. The numbers of different threads are next to each
 // other, because a card can only read numbers together that are.
 shared uint table[{SHUFFLE_THREADS} * 64];
-{RANDOM}
+{SEEDS}{POSITIONS}{RANDOM}
 uint own;
 int up;
 int byte_at(int index) {{ return int(table[own + uint(index >> 2 & 63) * {SHUFFLE_THREADS}u] >> ((index & 3) << 3) & 255u); }}
@@ -900,7 +925,7 @@ void main() {{
     own = gl_LocalInvocationID.x;
     uint seed = gl_WorkGroupID.y * {SHUFFLE_THREADS}u + own;
     if (seed >= {seeds}) return;
-    state = names[octave * 3u] ^ seeds[{seed}];
+    state = names[octave * 3u] ^ positions({seed});
     if (names[octave * 3u + 2u].x == 1u) {{ next(); next(); }}
     uvec2 low = next();
     uvec2 high = next();
@@ -1235,9 +1260,9 @@ impl Writer<'_> {
 }
 
 /// What a program needs to know the seeds, and what it does with the number of one.
-fn world_of(program: &Program, seed: &str) -> (&'static str, String) {
+fn world_of(program: &Program, seed: &str) -> (String, String) {
     let has_fast = program.nodes.iter().any(|node| matches!(node.step, Step::Fast { .. }));
-    if program.cells.is_empty() && !has_fast { ("", String::new()) } else { (WORLD, format!("find_world({seed});")) }
+    if program.cells.is_empty() && !has_fast { (String::new(), String::new()) } else { (SEEDS.to_owned() + WORLD, format!("find_world({seed});")) }
 }
 
 /// Gives all variables and splines of a function names of their own.

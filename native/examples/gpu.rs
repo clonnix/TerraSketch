@@ -4,11 +4,11 @@
 mod drawing;
 
 use std::path::Path;
-use terrasketch::random::{Positions, nth_seed};
+use terrasketch::random::nth_seed;
 use terrasketch::search::{EXACT_CELLS, EXACT_STEP, FINE_CELLS, FINE_STEP, SIEVE_CELLS, SIEVE_STEP, Scout};
 use terrasketch::terrain::Generator;
 
-/// How many seeds are written, unless SEEDS says something else.
+/// How many seeds are compared.
 const SEEDS: i32 = 4096;
 
 fn main() {
@@ -22,10 +22,6 @@ fn main() {
         std::fs::write(folder.join("shuffle.glsl"), &shaders.shuffle).unwrap();
         std::fs::write(folder.join("look.glsl"), &shaders.look).unwrap();
         let bytes = |words: &[u32]| words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>();
-        let count = std::env::var("SEEDS").map_or(SEEDS, |text| text.parse().unwrap());
-        let seeds: Vec<u32> = (0..count).flat_map(|i| Positions::of_seed(nth_seed(7, i)).words())
-            .chain((0..count).flat_map(|i| [nth_seed(7, i) as u32, (nth_seed(7, i) as u64 >> 32) as u32])).collect();
-        std::fs::write(folder.join("seeds.bin"), bytes(&seeds)).unwrap();
         std::fs::write(folder.join("names.bin"), bytes(&shaders.names)).unwrap();
         std::fs::write(folder.join("numbers.bin"), bytes(&shaders.numbers.iter().map(|number| number.to_bits()).collect::<Vec<_>>())).unwrap();
         std::fs::write(folder.join("layout.txt"), format!("{} {} {} {} {} {}", shaders.octaves, sketch.origin_x, sketch.origin_z, sketch.columns, sketch.step, shaders.words)).unwrap();
