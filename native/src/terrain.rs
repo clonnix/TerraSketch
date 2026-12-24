@@ -24,8 +24,13 @@ const DETAIL: f32 = 0.1;
 /// is tried when the ground is not right anymore with the first.
 const TRIMMED_ERRORS: [i32; 4] = [5, 4, 3, 2];
 
-/// How much of what makes the ground different from place to place the sieve may lose. With more, it mostly guesses.
-const SIEVE_LOSS: f32 = 0.45;
+/// How many blocks the sieve may be off for most places, and how much of what makes the ground different from place to
+/// place it may lose. With more, it mostly guesses.
+const SIEVE_LIMITS: (i32, f32) = (20, 0.45);
+/// The same for small drawings. Those depend on short waves, and hardly on long ones.
+const SMALL_SIEVE_LIMITS: (i32, f32) = (12, 0.2);
+/// Drawings are small when the places where they look at the ground are closer together than this.
+const SMALL_STEP: i32 = 128;
 
 /// Places that tell which part of the formulas says the most about the ground.
 const GUIDE_SEEDS: i64 = 32;
@@ -56,6 +61,8 @@ pub struct Generator {
     pub glimpse: Program,
     /// An even rougher one for sorting out seeds, with only the octaves that matter the most. Empty when there are no estimates.
     pub sieve: Program,
+    /// The same for small drawings.
+    pub small_sieve: Program,
     /// That part of `glimpse` and `sieve`. For most generators, it is what they call the depth.
     pub depth: Id,
     /// What biomes follow from: temperature, vegetation, continents, erosion, depth and ridges. Empty when it has a
@@ -101,6 +108,7 @@ impl Generator {
             climate_roots,
             glimpse: Program::default(),
             sieve: Program::default(),
+            small_sieve: Program::default(),
             depth: 0,
             steps: Vec::new(),
             error: i32::MAX,
@@ -132,7 +140,9 @@ impl Generator {
             if generator.error <= LARGEST_ERROR {
                 generator.glimpse = generator.without_cells(generator.glimpse.clone());
                 generator.trim();
-                generator.sieve = generator.sieve();
+                let ways = generator.ways();
+                generator.sieve = generator.make_sieve(&ways, SIEVE_LIMITS);
+                generator.small_sieve = generator.make_sieve(&ways, SMALL_SIEVE_LIMITS);
                 return Ok(generator);
             }
         }
@@ -330,18 +340,18 @@ impl Generator {
 
     /// Leaves out as many octaves as possible while the ground is still high in about the same places. The seeds that get
     /// through this are looked at with all octaves after it.
-    fn sieve(&self) -> Program {
+    fn make_sieve(&self, ways: &[Influences], limits: (i32, f32)) -> Program {
         let real = self.heights_at(&self.glimpse, &self.places());
         let average = real.iter().sum::<i32>() as f32 / real.len() as f32;
         let spread = real.iter().map(|&height| (height as f32 - average).powi(2)).sum::<f32>();
-        self.ways().iter().map(|influences| {
+        ways.iter().map(|influences| {
             let (mut low, mut high) = (0, influences.len());
 
             while low < high {
                 let middle = (low + high).div_ceil(2);
                 let (program, error) = self.without_of(&real, influences, middle);
                 let lost = real.iter().zip(self.heights_at(&program, &self.places())).map(|(a, b)| ((a - b) as f32).powi(2)).sum::<f32>();
-                if error <= LARGEST_ERROR && lost <= spread * SIEVE_LOSS { low = middle } else { high = middle - 1 }
+                if error <= limits.0 && lost <= spread * limits.1 { low = middle } else { high = middle - 1 }
             }
 
             self.without_of(&real, influences, low).0
@@ -532,6 +542,11 @@ impl Generator {
 
     fn usual_height(&self, depth: f32) -> i32 {
         height_after(&self.steps, depth)
+    }
+
+    /// The formulas for sorting out seeds, for a drawing that looks at the ground every so many blocks.
+    pub fn sieve_for(&self, step: i32) -> &Program {
+        if step < SMALL_STEP { &self.small_sieve } else { &self.sieve }
     }
 
     /// Whether the ground can be estimated. Otherwise the real height is always used.

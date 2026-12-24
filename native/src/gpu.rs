@@ -517,14 +517,13 @@ pub fn write(generator: &Generator, sketch: &Sketch) -> Result<Shaders, String> 
     let (look, fine, numbers, tables) = look(generator, &region, sketch)?;
     let (shuffle, names) = shuffle(&generator.glimpse, &tables, &region, true);
     let sieve = match sketch.lattice(SIEVE_STEP, SIEVE_CELLS) {
-        Some(lattice) if !generator.sieve.nodes.is_empty() => Some(sieve(generator, &lattice)?),
+        Some(lattice) if !generator.sieve_for(sketch.step).nodes.is_empty() => Some(sieve(generator, generator.sieve_for(sketch.step), &lattice)?),
         _ => None,
     };
     Ok(Shaders { sieve, fine, shuffle, look, octaves: generator.glimpse.octaves, words: tables.words, names, numbers })
 }
 
-fn sieve(generator: &Generator, lattice: &Lattice) -> Result<Sieve, String> {
-    let program = &generator.sieve;
+fn sieve(generator: &Generator, program: &Program, lattice: &Lattice) -> Result<Sieve, String> {
     let region = Region { origin: [lattice.origin_x, lattice.origin_z], columns: lattice.columns, rows: lattice.rows, step: lattice.step, is_lattice: true };
     let mut numbers = Vec::new();
     let (ground, tables) = ground(generator, program, &region, CORNER_MEMORY, &mut numbers)?;

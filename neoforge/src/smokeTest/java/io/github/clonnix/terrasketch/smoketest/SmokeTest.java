@@ -62,7 +62,9 @@ final class SmokeTest {
     private static final long SEED = 20261221L;
     private static final int FAR_CHUNK = 400;
     private static final int CHUNKS = 5;
-    private static final double REQUIRED_MATCH = 0.95;
+    private static final double REQUIRED_MATCH = 0.99;
+    /** How many columns may be walls under water, see {@link #compare}. */
+    private static final double MOST_WALLS = 0.15;
     /** Only counts land that no structure such as a village changed. */
     private static final double REQUIRED_MATCH_ON_LAND = 0.99;
     private static final int LEAVE = 12;
@@ -475,8 +477,7 @@ final class SmokeTest {
         int largest = 0;
         int land = 0;
         int sameLand = 0;
-        int higher = 0;
-        int highest = Integer.MIN_VALUE;
+        int walls = 0;
         int changed = 0;
 
         for (int i = 0; i < CHUNKS * CHUNKS; i++) {
@@ -495,22 +496,28 @@ final class SmokeTest {
                 int expected = sampler.exact((chunkX << 4) + (column & 15), (chunkZ << 4) + (column >> 4));
                 boolean equal = height == expected;
 
-                same += equal ? 1 : 0;
-                higher += height > expected ? 1 : 0;
-                // Walls between two waters end at the height of the water.
-                highest = height > expected ? Math.max(highest, height) : highest;
-                largest = Math.max(largest, Math.abs(height - expected));
+                // Walls between two waters are never higher than those.
+                boolean wall = height > expected && height <= terrain.seaLevel() + 1;
+
+                walls += wall ? 1 : 0;
+                same += equal || wall ? 1 : 0;
+                largest = wall ? largest : Math.max(largest, Math.abs(height - expected));
                 total++;
 
-                if (!structures && Math.max(height, expected) >= terrain.seaLevel()) {
+                if (!structures && !wall && Math.max(height, expected) >= terrain.seaLevel()) {
                     land++;
                     sameLand += equal ? 1 : 0;
                 }
             }
         }
 
-        LOGGER.info("SMOKE TEST: {} of {} columns are exactly right, on land {} of {}. The largest difference is {} blocks, the world is higher in {} columns, at most at {}. Structures changed the ground in {} chunks, which do not count as land",
-                same, total, sameLand, land, largest, higher, higher == 0 ? "no height" : highest, changed);
+        LOGGER.info("SMOKE TEST: {} of {} columns are right, on land {} of {}. The largest difference is {} blocks. {} of them are walls under water that the map leaves out. Structures changed the ground in {} chunks, which do not count as land",
+                same, total, sameLand, land, largest, walls, changed);
+
+        if (walls > total * MOST_WALLS) {
+            throw new IllegalStateException(walls + " columns are too low");
+        }
+
         return new Match((double) same / total, land == 0 ? 1.0 : (double) sameLand / land);
     }
 
