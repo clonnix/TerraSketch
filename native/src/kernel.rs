@@ -110,11 +110,6 @@ impl Kernel {
             curves.iter_mut().enumerate().for_each(|(point, curves)| curves[curve] = best[point] / common[point] / largest);
         }
 
-        if std::env::var("TABLES").is_ok() {
-            let all: f32 = places.iter().map(|place| place.2.iter().zip(&common).map(|(rate, common)| (rate * common).powi(2)).sum::<f32>()).sum();
-            eprintln!("{} places, {:.2} % of the curves is lost", places.len(), left.iter().map(|one| length(one).powi(2)).sum::<f32>() / all * 100.0);
-        }
-
         let groups = (0..groups.len()).map(|group| places.iter().zip(&shares).filter(|(place, _)| place.0 == group).map(|(place, shares)| (place.1, *shares)).collect()).collect();
         Self { from, to, curves, groups }
     }

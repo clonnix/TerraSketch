@@ -1334,10 +1334,8 @@ impl Functions<'_> {
 
         if let Some(kernel) = self.kernel.filter(|_| writer.is_lattice) {
             for (_, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id]) {
-                if let Step::Cells { cells, .. } = node.step {
-                    if !std::mem::replace(&mut cells_known[cells], true) {
-                        let _ = writeln!(code, "    Nearest n{cells} = {};", nearest(&program.cells[cells])?);
-                    }
+                if let Step::Cells { cells, .. } = node.step && !std::mem::replace(&mut cells_known[cells], true) {
+                    let _ = writeln!(code, "    Nearest n{cells} = {};", nearest(&program.cells[cells])?);
                 }
             }
 
@@ -1370,10 +1368,8 @@ impl Functions<'_> {
         }
 
         for (id, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id] && !writer.is_lattice) {
-            if let Step::Cells { cells, .. } = node.step {
-                if !std::mem::replace(&mut cells_known[cells], true) {
-                    let _ = writeln!(code, "    Nearest n{cells} = {};", nearest(&program.cells[cells])?);
-                }
+            if let Step::Cells { cells, .. } = node.step && !std::mem::replace(&mut cells_known[cells], true) {
+                let _ = writeln!(code, "    Nearest n{cells} = {};", nearest(&program.cells[cells])?);
             }
 
             let value = match places.get(&id) {

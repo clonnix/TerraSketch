@@ -575,12 +575,6 @@ impl<'a> Graph<'a> {
 
             let last: Vec<String> = (self.nodes.len() - CURVES..self.nodes.len()).map(|node| self.name(node)).collect();
             let _ = writeln!(code, "    return vec4({});", last.join(", "));
-            if std::env::var("TABLES").is_ok() {
-                for ((cut, ends), fit) in groups.iter().zip(&fits) {
-                    eprintln!("{} -> {} numbers, size {:?}, {:.2} % off", cut.iter().map(|&axis| self.name(axis)).collect::<Vec<_>>().join(", "), ends.len(), fit.1, fit.0 * 100.0);
-                }
-            }
-
             for (i, table) in tables.iter().enumerate().filter(|(_, table)| table.kind == Kind::Lines) {
                 code = code.replace(&format!("ROWS_{i}"), &format!("{}.0", table.size[1]));
             }
