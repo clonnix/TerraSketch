@@ -24,6 +24,7 @@
 - The graphics card only calculates the parts of a noise that a drawing can touch. Most waves of terrain mods are so long that those are a few of its 65536 cells, so this is two to four times faster
 - Tested with Still Life, which has the same heights as Lithosphere
 - Searching with the graphics card is several times faster again with every terrain mod. Whatever shuffles the numbers of a noise also finishes the noise, most of the formulas became pictures that a card reads in one step, and the whole drawing became a few numbers for each place
+- The graphics card gets many more batches in advance, so it no longer waits for the game between two pictures
 - A third sieve looks at every cell of the grid before the real look, so only seeds that are nearly certain get one
 - Exact comparisons are about two to nine times faster with every terrain mod: noise stops as soon as it is certain whether a block is solid, places are prepared eight at a time, and the drawing is only moved where that can still make the world the best one
 - Without a graphics card, up to twice as many seeds get checked

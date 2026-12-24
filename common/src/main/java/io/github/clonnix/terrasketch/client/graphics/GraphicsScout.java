@@ -30,8 +30,16 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     private static final long LOOK_MEMORY = 64L << 20;
     private static final int MOST_RESULTS = 4096;
     private static final int THREADS = 32;
-    /** How many batches are with the card at the same time. */
-    private static final int TURNS_AHEAD = 3;
+    /**
+     * How many batches are with the card at the same time. The game only leaves some room between the pictures that it draws,
+     * and the card has nothing to do for the rest of that when it runs out of batches. So there have to be enough for so many
+     * seconds of its time.
+     */
+    private static final int FEWEST_AHEAD = 3;
+    private static final int MOST_AHEAD = 24;
+    private static final double TIME_AHEAD = 0.035;
+    /** What older batches are still worth after a new one. */
+    private static final double MEMORY = 0.9;
     private static final int FIRST_SEEDS = 256;
     /** The numbers in front of the list of seeds that got through the sieve: how many there are, and what comes after them. */
     private static final int CHOSEN_HEAD = 8;
@@ -81,12 +89,16 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     private final int[] numberBuffers = new int[2];
     private SieveShare share;
     /** For every batch: the sieve, the finer one, and everything after that. */
-    private final int[] clocks = new int[TURNS_AHEAD * CLOCKS];
+    private final int[] clocks = new int[MOST_AHEAD * CLOCKS];
     private final long[] times = new long[CLOCKS];
-    private final int[] resultBuffers = new int[TURNS_AHEAD];
+    private final int[] resultBuffers = new int[MOST_AHEAD];
     private final ArrayDeque<Batch> waiting = new ArrayDeque<>();
     private BatchSize size;
     private int nextSlot;
+    /** How long the card itself is busy with a batch, in seconds. */
+    private double busy = TIME_AHEAD;
+    private double readTime;
+    private long turns;
     private int lastSeeds;
     private long lastRead;
     private long allSeeds;
@@ -142,7 +154,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
             GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 2, this.buffers[1]);
             GL43C.glBufferData(GL43C.GL_SHADER_STORAGE_BUFFER, words, GL43C.GL_STATIC_DRAW);
 
-            for (int i = 0; i < TURNS_AHEAD; i++) {
+            for (int i = 0; i < MOST_AHEAD; i++) {
                 this.fill(this.resultBuffers[i], 16L + MOST_RESULTS * 16L);
             }
 
@@ -168,7 +180,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         private final int[] numbers = new int[2];
         private final int[] pictures;
         /** Which seeds of a batch got through. */
-        private final int[] lists = new int[TURNS_AHEAD];
+        private final int[] lists = new int[MOST_AHEAD];
 
         Stage(Sieve sieve, int number, int mostSeeds) {
             this.sieve = sieve;
@@ -420,7 +432,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
 
         this.submit(random, needed, lenient, Math.min(this.size.next(), most), way, NEARLY_BEST);
 
-        if (this.waiting.size() < TURNS_AHEAD) {
+        if (this.waiting.size() < this.ahead()) {
             this.lastSeeds = 0;
             return List.of();
         }
@@ -432,6 +444,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         this.lastRead = now;
         this.lastSeeds = batch.count;
         this.allSeeds += batch.count;
+        this.turns++;
 
         if (batch.way != Way.WHOLE_SIEVE) {
             // The others take longer, and say nothing about the usual ones.
@@ -447,6 +460,10 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         }
 
         return found;
+    }
+
+    private int ahead() {
+        return Math.clamp((int) Math.ceil(TIME_AHEAD / Math.max(this.busy, 1.0e-6)), FEWEST_AHEAD, MOST_AHEAD);
     }
 
     /** Leaves as much of the card to others as the player wants. */
@@ -479,7 +496,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
 
     private void submit(long random, double needed, boolean lenient, int count, Way way, float margin) {
         int slot = this.nextSlot;
-        this.nextSlot = (slot + 1) % TURNS_AHEAD;
+        this.nextSlot = (slot + 1) % MOST_AHEAD;
         long start = System.nanoTime();
         GL43C.glBindBufferBase(GL43C.GL_SHADER_STORAGE_BUFFER, 3, this.resultBuffers[slot]);
         GL43C.glBufferSubData(GL43C.GL_SHADER_STORAGE_BUFFER, 0L, new int[4]);
@@ -566,10 +583,12 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     private double time(int slot, int step) {
         long time = GL43C.glGetQueryObjectui64(this.clocks[slot * CLOCKS + step], GL43C.GL_QUERY_RESULT);
         this.times[step] += time;
+        this.readTime += time / 1.0e9;
         return time / 1.0e9;
     }
 
     private List<SeedSearch.Match> read(Batch batch) {
+        this.readTime = 0.0;
         GL43C.glBindBuffer(GL43C.GL_SHADER_STORAGE_BUFFER, this.resultBuffers[batch.slot]);
         // Waits until the card is done.
         int[] head = new int[4];
@@ -599,6 +618,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
             this.learn(batch, results, checking, looking);
         }
 
+        this.busy = this.busy * MEMORY + this.readTime * (1.0 - MEMORY);
         return found;
     }
 
@@ -640,9 +660,10 @@ final class GraphicsScout implements SeedSearch.BulkScout {
 
     private void tellSpeed() {
         if (this.allSeeds > 0L) {
-            TerraSketch.LOGGER.info("The graphics card looked at {} seeds, {} per second, about {} at once. A seed takes {} microseconds and a turn {} more. "
+            TerraSketch.LOGGER.info("The graphics card looked at {} seeds, {} per second, in {} batches, about {} at once and {} of those waiting. It was busy for {}% of the time. A seed takes {} microseconds and a turn {} more. "
                             + "The card itself says {} for the sieve, {} for the finer one, and {} for everything after that. {}",
-                    this.allSeeds, (long) (this.allSeeds * 1.0e9 / (System.nanoTime() - this.opened)), this.size.usual(),
+                    this.allSeeds, (long) (this.allSeeds * 1.0e9 / (System.nanoTime() - this.opened)), this.turns, this.size.usual(), this.ahead(),
+                    (long) (Arrays.stream(this.times).sum() * 100.0 / (System.nanoTime() - this.opened)),
                     String.format(Locale.ROOT, "%.2f", this.size.perSeed() * 1.0e6), (long) (this.size.perTurn() * 1.0e6),
                     this.perSeed(0), this.perSeed(1), this.perSeed(2), this.share == null ? "There is no sieve"
                             : String.format(Locale.ROOT, "The sieve lets %.1f%% through and the finer one %.1f%%, with ", this.share.share() * 100.0, this.share.fineShare() * 100.0)
