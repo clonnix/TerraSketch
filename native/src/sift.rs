@@ -4,6 +4,7 @@
 //! fast memory, and the program after it only has to add up bytes.
 
 use crate::gpu::{THREADS, WHOLE_TABLES, float};
+use crate::kernel::Kernel;
 use crate::program::Program;
 use crate::search::RANGE;
 use std::fmt::Write;
@@ -432,45 +433,61 @@ void main() {{
 /// What a program that sorts out seeds does besides that: the buffers that it reads and writes, how it finds the seed, and
 /// what happens with it after that.
 pub struct Sift<'a> {
-    /// The code that knows how high the ground is, and how many numbers that reads.
+    /// The code that knows how much a place is like the drawing, and how many numbers that reads.
     pub ground: &'a str,
     pub numbers: usize,
-    pub sea_level: i32,
     pub places: Places,
-    /// How many probes there is memory for, and how many moves there are between two places of the lattice.
-    pub probes: usize,
-    pub moves_between: usize,
-    /// This many blocks above or below the drawing are as bad as any more.
-    pub fade: f32,
+    pub kernel: &'a Kernel,
     pub buffers: &'a str,
     pub begin: &'a str,
     pub end: &'a str,
 }
 
 impl Sift<'_> {
-    /// A program that calculates all heights of a lattice, and tries the drawing at every second cell of the grid.
+    /// A program that looks at all places of a lattice, and tries the drawing at every second cell of the grid.
     pub fn write(&self) -> String {
-        let Self { ground, numbers, sea_level, places, buffers, begin, end, .. } = self;
+        let Self { ground, numbers, places, kernel, buffers, begin, end } = self;
         let across = (RANGE + 1) as usize;
-        // Every second one is like the black fields of a chess board, which is enough for a rough look, and every thread has one.
-        let (part, first, stride) = if self.moves_between == 2 {
-            ("(at.y & 1) * 2 + (at.x & 1)", format!("(at.y >> 1) * {} + (at.x >> 1)", places.columns), 2)
+        let columns = places.columns;
+        let sum = |group: usize| kernel.groups[group].iter().map(|([x, z], shares)| {
+            format!("            + dot(rates[first + {}], vec4({}))\n", *z as usize * columns + *x as usize, shares.map(float).join(", "))
+        }).collect::<String>();
+        let moves = if kernel.groups.len() == 2 {
+            // Every second one is like the black fields of a chess board, which is enough for a rough look: at places of the
+            // lattice, or in the middle of four of them. All threads that work together do the same.
+            let (even, odd) = (across.div_ceil(2), across / 2);
+            format!("    int first;
+    float score = 0.0;
+    if (thread < {0}u) {{
+        first = int(thread) / {even} * {columns} + int(thread) % {even};
+        score = 0.0
+{1};
+    }} else if (thread < {2}u) {{
+        first = int(thread - {0}u) / {odd} * {columns} + int(thread - {0}u) % {odd};
+        score = 0.0
+{3};
+    }}
+    atomicMax(best, uint(clamp(score, 0.0, 1.0) * 65535.0));
+", even * even, sum(0), even * even + odd * odd, sum(1))
         } else {
-            ("0", format!("at.y * {} + at.x", places.columns), 1)
+            format!("    for (int move = int(thread); move < {0}; move += {THREADS}) {{
+        int first = move / {across} * {columns} + move % {across};
+        float score = 0.0
+{1};
+        scores[move] = uint(clamp(score, 0.0, 1.0) * 65535.0);
+        atomicMax(best, scores[move]);
+    }}
+", across * across, sum(0))
         };
         format!("{HEAD}layout(local_size_x = {THREADS}) in;
 layout(std430, binding = 1) readonly buffer Tables {{ uint shuffled[]; }};
 layout(std140, binding = 0) uniform Numbers {{ vec4 numbers[{numbers}]; }};
-// Every probe has five of these. The first one is the height, how far that may be off, whether it is a river, and the weight.
-// The others are for moves by half of a cell: which place of the lattice it is, and how far it is behind that.
-layout(std140, binding = 1) uniform Probes {{ vec4 probes[{all_probes}]; }};
-{buffers}layout(location = 1) uniform int probe_count;
-layout(location = 2) uniform uint needed;
+{buffers}layout(location = 2) uniform uint needed;
 layout(location = 4) uniform ivec2 origin;
-shared float heights[{cells}];
-shared uint scores[{moves}];
+// What every place could add to the score, as the parts of a few basic curves.
+shared vec4 rates[{cells}];
+shared uint scores[{moves_memory}];
 shared uint best;
-const float SEA = {sea_level}.0;
 uint start;
 {READ}
 {ground}
@@ -480,31 +497,12 @@ void main() {{
     barrier();
     for (int i = int(thread); i < {cells}; i += {THREADS}) {{
         lattice = ivec2(i % {columns}, i / {columns});
-        heights[i] = estimate(origin + lattice * {step});
+        rates[i] = rates_at(origin + lattice * {step});
     }}
     if (thread == 0u) best = 0u;
     barrier();
-    for (int move = int(thread) * {stride}; move < {moves}; move += {THREADS} * {stride}) {{
-        ivec2 at = ivec2(move % {across}, move / {across});
-        int part = {part} + 1, first = {first};
-        float score = 0.0;
-        for (int p = 0; p < probe_count; p++) {{
-            vec4 what = probes[p * 5], spot = probes[p * 5 + part];
-            int cell = first + floatBitsToInt(spot.x);
-            float north = heights[cell], south = heights[cell + {columns}];
-            north += (heights[cell + 1] - north) * spot.y;
-            south += (heights[cell + {columns} + 1] - south) * spot.y;
-            float height = north + (south - north) * spot.z;
-            // Much more forgiving than the real look, because the height can be a few hundred blocks away from where it should be.
-            float rate = clamp(what.y - abs(height - what.x) * {fade}, 0.0, 1.0);
-            if (what.z != 0.0) rate = height < SEA - 1.0 ? 1.0 : clamp(1.0 - (height - SEA) / 96.0, 0.0, 0.7);
-            score += what.w * rate;
-        }}
-        scores[move] = uint(clamp(score, 0.0, 65535.0));
-        atomicMax(best, scores[move]);
-    }}
-    barrier();
+{moves}    barrier();
 {end}}}
-", all_probes = self.probes * 5, cells = places.columns * places.rows, columns = places.columns, step = places.step, moves = across * across, fade = float(1.0 / self.fade))
+", moves_memory = if kernel.groups.len() == 2 { 1 } else { across * across }, cells = places.columns * places.rows, step = places.step)
     }
 }

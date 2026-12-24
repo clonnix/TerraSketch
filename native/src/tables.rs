@@ -5,6 +5,7 @@
 //! because such a table is a little off between its points.
 
 use crate::gpu::float;
+use crate::kernel::{CURVES, Kernel};
 use crate::program::{Id, Program, SplineValue, Step};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -58,6 +59,8 @@ enum Part {
     Total,
     /// Which height the depth means.
     Height,
+    /// One of the curves of the drawing for this height.
+    Curve(usize),
 }
 
 struct Node {
@@ -68,6 +71,7 @@ struct Node {
 pub struct Graph<'a> {
     program: &'a Program,
     steps: &'a [(f32, f32)],
+    kernel: &'a Kernel,
     nodes: Vec<Node>,
     /// Which node belongs to a step of the program, and to a spline.
     of_step: HashMap<Id, usize>,
@@ -82,10 +86,11 @@ fn part_of(locations: &[f32], at: f32) -> (usize, usize, bool) {
 
 impl<'a> Graph<'a> {
     /// `is_read` says which steps are something else than a calculation, and `constant` which of those are always the same.
-    pub fn new(program: &'a Program, root: Id, steps: &'a [(f32, f32)], constant: &dyn Fn(Id) -> Option<f32>, is_read: &dyn Fn(Id) -> bool) -> Self {
-        let mut graph = Self { program, steps, nodes: Vec::new(), of_step: HashMap::new(), of_spline: HashMap::new() };
+    pub fn new(program: &'a Program, root: Id, steps: &'a [(f32, f32)], kernel: &'a Kernel, constant: &dyn Fn(Id) -> Option<f32>, is_read: &dyn Fn(Id) -> bool) -> Self {
+        let mut graph = Self { program, steps, kernel, nodes: Vec::new(), of_step: HashMap::new(), of_spline: HashMap::new() };
         let depth = graph.add_step(root, constant, is_read);
-        graph.add(Part::Height, vec![depth]);
+        let height = graph.add(Part::Height, vec![depth]);
+        (0..CURVES).for_each(|curve| { graph.add(Part::Curve(curve), vec![height]); });
         graph
     }
 
@@ -185,6 +190,7 @@ impl<'a> Graph<'a> {
                 let (low, high) = (self.steps[after - 1], self.steps[after]);
                 low.1 + (a - low.0) / (high.0 - low.0) * (high.1 - low.1)
             }
+            Part::Curve(curve) => self.kernel.at(a)[curve],
             Part::Math(ref step) => match *step {
                 Step::Add(..) => a + from[1],
                 Step::Multiply(..) => a * from[1],
@@ -255,7 +261,7 @@ impl<'a> Graph<'a> {
                     _ => "0.0".into(),
                 }
             }
-            Part::Read(_) | Part::Share { .. } | Part::Rest { .. } | Part::Height => "0.0".into(),
+            Part::Read(_) | Part::Share { .. } | Part::Rest { .. } | Part::Height | Part::Curve(_) => "0.0".into(),
         }
     }
 
@@ -263,7 +269,7 @@ impl<'a> Graph<'a> {
     fn work(&self, node: &Node) -> f32 {
         match node.part {
             Part::Constant(_) | Part::Read(_) => 0.0,
-            Part::Share { .. } | Part::Rest { .. } | Part::Height => 1e6,
+            Part::Share { .. } | Part::Rest { .. } | Part::Height | Part::Curve(_) => 1e6,
             Part::Total => (node.from.len() / 2) as f32,
             Part::Math(ref step) => match step {
                 Step::Mix(..) | Step::ShrinkNegative(..) => 3.0,
@@ -422,7 +428,7 @@ impl<'a> Graph<'a> {
         best
     }
 
-    /// Decides what becomes a table, and writes code that ends with the height. `examples` has the numbers of the
+    /// Decides what becomes a table, and writes code that ends with the curves of the drawing. `examples` has the numbers of the
     /// steps from [`Self::reads`] for some places, and `read` the code for one of those, with the steps that it needs by name
     /// and that were not needed before.
     pub fn write(&self, examples: &[Vec<f32>], read: &mut dyn FnMut(Id) -> Result<(Vec<Id>, String), String>) -> Result<(String, Vec<Table>), String> {
@@ -451,7 +457,7 @@ impl<'a> Graph<'a> {
                 let mut best = (self.work(node) + below(&node.from), None);
 
                 for cut in cuts[i].iter().filter(|cut| !cut.is_empty() && cut[..] != [i]) {
-                    let share = if matches!(node.part, Part::Share { .. } | Part::Rest { .. }) { TOGETHER } else { 1.0 };
+                    let share = if matches!(node.part, Part::Share { .. } | Part::Rest { .. } | Part::Curve(_)) { TOGETHER } else { 1.0 };
                     let own = TABLE_WORK[cut.len() - 1] * share * dear + if bad.iter().any(|bad| bad.1 == i && bad.0 == *cut) { 1e5 } else { 0.0 };
 
                     if own + below(cut) < best.0 {
@@ -463,7 +469,7 @@ impl<'a> Graph<'a> {
             }
 
             let mut needed = vec![false; self.nodes.len()];
-            needed[self.nodes.len() - 1] = true;
+            needed[self.nodes.len() - CURVES..].fill(true);
 
             for i in (0..self.nodes.len()).rev().filter(|&i| !matches!(self.nodes[i].part, Part::Constant(_))) {
                 if needed[i] {
@@ -567,7 +573,8 @@ impl<'a> Graph<'a> {
                 }
             }
 
-            let _ = writeln!(code, "    return {};", self.name(self.nodes.len() - 1));
+            let last: Vec<String> = (self.nodes.len() - CURVES..self.nodes.len()).map(|node| self.name(node)).collect();
+            let _ = writeln!(code, "    return vec4({});", last.join(", "));
             if std::env::var("TABLES").is_ok() {
                 for ((cut, ends), fit) in groups.iter().zip(&fits) {
                     eprintln!("{} -> {} numbers, size {:?}, {:.2} % off", cut.iter().map(|&axis| self.name(axis)).collect::<Vec<_>>().join(", "), ends.len(), fit.1, fit.0 * 100.0);

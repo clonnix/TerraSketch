@@ -352,8 +352,8 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_sieve
     guard(&mut env, |env| {
         let open: &mut OpenScout = unsafe { borrow(scout) };
         let words: Vec<jint> = open.sketch.lattice(if fine == 0 { SIEVE_STEP } else { FINE_STEP }, if fine == 0 { SIEVE_CELLS } else { FINE_CELLS }).map_or(Vec::new(), |lattice| {
-            let layout = [lattice.columns, lattice.rows, lattice.origin_x, lattice.origin_z, lattice.step, lattice.count as i32];
-            layout.into_iter().chain(lattice.probes.iter().map(|&word| word as jint)).collect()
+            let layout = [lattice.columns, lattice.rows, lattice.origin_x, lattice.origin_z, lattice.step];
+            layout.to_vec()
         });
         let array = env.new_int_array(words.len() as jint).map_err(text)?;
         env.set_int_array_region(&array, 0, &words).map_err(text)?;

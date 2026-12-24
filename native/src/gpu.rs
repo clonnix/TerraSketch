@@ -5,7 +5,8 @@ use crate::fast::{FastKind, FastMetric, FastShape, Fractal, HASH, POINTS, PRIME_
 use crate::noise::LANES;
 use crate::program::{Id, Program, SplineValue, Spot, Step};
 use crate::random::{JavaRandom, Name};
-use crate::search::{FINE_CELLS, FINE_FADE, FINE_STEP, Lattice, PROBE_WORDS, RANGE, SIEVE_CELLS, SIEVE_FADE, SIEVE_STEP, Sketch};
+use crate::kernel::Kernel;
+use crate::search::{FINE_CELLS, FINE_STEP, Lattice, RANGE, SIEVE_CELLS, SIEVE_STEP, Sketch};
 use crate::sift::{self, Places, Plane, Shuffle, Sift, Sum};
 use crate::tables::{Graph, Kind, Table};
 use crate::world::World;
@@ -522,7 +523,7 @@ pub fn write(generator: &Generator, sketch: &Sketch) -> Result<Shaders, String> 
         return Err("there are no estimates".into());
     }
 
-    let region = Region { origin: [sketch.origin_x, sketch.origin_z], columns: sketch.columns, rows: sketch.rows, step: sketch.step, places: None };
+    let region = Region { origin: [sketch.origin_x, sketch.origin_z], columns: sketch.columns, rows: sketch.rows, step: sketch.step, places: None, kernel: None };
     let (look, numbers, tables) = look(generator, &region, sketch)?;
     let (shuffle, names) = shuffle(&generator.glimpse, &tables, &region);
     let rough = generator.sieve_for(sketch.step);
@@ -542,7 +543,10 @@ pub fn write(generator: &Generator, sketch: &Sketch) -> Result<Shaders, String> 
 /// what the second program does besides looking.
 fn sieve(generator: &Generator, program: &Program, lattice: &Lattice, is_rough: bool) -> Result<Sieve, String> {
     let places = Places { origin: [lattice.origin_x, lattice.origin_z], columns: lattice.columns as usize, rows: lattice.rows as usize, step: lattice.step };
-    let region = Region { origin: places.origin, columns: lattice.columns, rows: lattice.rows, step: lattice.step, places: Some(places) };
+    let usual: Vec<f32> = generator.steps.iter().map(|step| step.1).collect();
+    // Every second move is like the black fields of a chess board: at a place of the rough lattice, or in the middle of four.
+    let kernel = Kernel::new(lattice, &usual, generator.sea_level as f32, if is_rough { &[0.0, 0.5] } else { &[0.0] });
+    let region = Region { origin: places.origin, columns: lattice.columns, rows: lattice.rows, step: lattice.step, places: Some(places), kernel: Some(&kernel) };
     let mut numbers = Vec::new();
     let (ground, tables, sums, pictures) = ground(generator, program, &region, 0, &mut numbers)?;
     let solid = if tables.size == SOLID_SIZE { SOLID_TABLE } else { "" };
@@ -603,11 +607,8 @@ shared uint bits[8];
     let sift = Sift {
         ground: &ground,
         numbers: numbers.len().max(1),
-        sea_level: generator.sea_level,
         places,
-        probes: lattice.probes.len() / PROBE_WORDS,
-        moves_between: if is_rough { SIEVE_STEP as usize / 2 } else { FINE_STEP as usize / 2 },
-        fade: if is_rough { SIEVE_FADE } else { FINE_FADE },
+        kernel: &kernel,
         buffers: &buffers,
         begin: &format!("    uint seed = gl_WorkGroupID.x;\n    {begin}\n    start = seed * {}u;\n    {find}\n", tables.words),
         end: &end,
@@ -617,13 +618,14 @@ shared uint bits[8];
 }
 
 /// The columns that a program looks at.
-struct Region {
+struct Region<'a> {
     origin: [i32; 2],
     columns: i32,
     rows: i32,
     step: i32,
     /// For programs that always look at all of them. Those get finished noise.
     places: Option<Places>,
+    kernel: Option<&'a Kernel>,
 }
 
 /// One octave that is read at the columns of the region.
@@ -1221,6 +1223,7 @@ struct Functions<'a> {
     sums: Vec<Sum>,
     /// Which height a depth usually means, and what becomes a picture.
     steps: &'a [(f32, f32)],
+    kernel: Option<&'a Kernel>,
     tables: Vec<Table>,
     program: &'a Program,
     sea_level: i32,
@@ -1279,14 +1282,14 @@ impl Functions<'_> {
         if is_elsewhere {
             let _ = writeln!(code, "float at_{root}(vec3 here) {{\n    vec3 column = vec3(floor(here.x * 0.25) * 4.0, 0.0, floor(here.z * 0.25) * 4.0);");
         } else {
-            let name = if writer.is_lattice { "estimate" } else { "depth" };
-            let _ = writeln!(code, "float {name}(ivec2 place) {{\n    vec3 here = vec3(place.x, {}, place.y), column = vec3(place.x & ~3, 0, place.y & ~3);", self.sea_level);
+            let name = if writer.is_lattice { "vec4 rates_at" } else { "float depth" };
+            let _ = writeln!(code, "{name}(ivec2 place) {{\n    vec3 here = vec3(place.x, {}, place.y), column = vec3(place.x & ~3, 0, place.y & ~3);", self.sea_level);
         }
 
         let places = writer.read_plain(&mut code, numbers);
         let mut cells_known = vec![false; program.cells.len()];
 
-        if writer.is_lattice {
+        if let Some(kernel) = self.kernel.filter(|_| writer.is_lattice) {
             for (_, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id]) {
                 if let Step::Cells { cells, .. } = node.step {
                     if !std::mem::replace(&mut cells_known[cells], true) {
@@ -1302,7 +1305,7 @@ impl Functions<'_> {
                 _ if empty.contains(&(id as usize)) => Some(0.0),
                 _ => None,
             };
-            let graph = Graph::new(program, root, self.steps, &constant, &|id| !Graph::is_math(&program.nodes[id as usize].step));
+            let graph = Graph::new(program, root, self.steps, kernel, &constant, &|id| !Graph::is_math(&program.nodes[id as usize].step));
             let mut named = vec![false; program.nodes.len()];
             let (formula, tables) = graph.write(&examples(program, self.sea_level, &graph.reads()), &mut |id| {
                 let step = &program.nodes[id as usize].step;
@@ -1412,7 +1415,7 @@ fn describe(pictures: &[Table]) -> String {
 /// Code that estimates the height of the ground, how many numbers it needs for each octave, and the noise that has to be
 /// finished before for a lattice.
 fn ground(generator: &Generator, program: &Program, region: &Region, corner_memory: usize, numbers: &mut Vec<[f32; 4]>) -> Result<(String, Tables, Vec<Sum>, Vec<Table>), String> {
-    let mut functions = Functions { is_lattice: region.places.is_some(), sums: Vec::new(), steps: &generator.steps, tables: Vec::new(), program, sea_level: generator.sea_level, code: String::new(), known: Vec::new(), has_solid: false, layers: Vec::new(), others: Vec::new() };
+    let mut functions = Functions { is_lattice: region.places.is_some(), sums: Vec::new(), steps: &generator.steps, kernel: region.kernel, tables: Vec::new(), program, sea_level: generator.sea_level, code: String::new(), known: Vec::new(), has_solid: false, layers: Vec::new(), others: Vec::new() };
     functions.write(generator.depth, false, numbers)?;
     let Functions { mut code, has_solid, layers, others, mut sums, tables: pictures, .. } = functions;
     let mut tables = Tables::new(&layers, &others, has_solid, region, corner_memory, numbers);
