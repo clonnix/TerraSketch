@@ -32,14 +32,14 @@ class G:
         if on:
             s.st(P['sv'],needed=int(max(0,sieve)*65535));B['g'].bind_to_storage_buffer(1);B['sp'].bind_to_storage_buffer(6);s.U['sieve-names'].bind_to_uniform_block(0)
             with q[0]:P['ssh'].run(s.soc,(s.n+63)//64)
-            c.memory_barrier();s.U['sieve-numbers'].bind_to_uniform_block(0)
+            c.memory_barrier();s.U['sieve-numbers'].bind_to_uniform_block(0);s.U['sieve-numbers'].bind_to_storage_buffer(4)
             with q[1]:P['sv'].run(s.n)
             c.memory_barrier()
         B['t'].bind_to_storage_buffer(1);s.U['names'].bind_to_uniform_block(0)
         with q[2]:
             if on:P['sh'].run_indirect(B[5],4)
             else:P['sh'].run(s.oc,(s.n+63)//64)
-        c.memory_barrier();s.U['numbers'].bind_to_uniform_block(0)
+        c.memory_barrier();s.U['numbers'].bind_to_uniform_block(0);s.U['numbers'].bind_to_storage_buffer(4)
         if fine is not None:
             s.st(P['fn'],needed=int(max(0,fine)*65535),margin=margin);B['fp'].bind_to_storage_buffer(6)
             with q[3]:
