@@ -2,23 +2,20 @@
 layout(local_size_x = 128) in;
 struct Probe { ivec4 what; vec4 part; };
 layout(std430, binding = 1) readonly buffer Tables { uint shuffled[]; };
-layout(std430, binding = 5) buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
 layout(std430, binding = 6) readonly buffer Probes { Probe probes[]; };
+layout(std430, binding = 5) buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
 layout(location = 0) uniform uint count;
+layout(location = 6) uniform uint most;
 layout(location = 1) uniform int probe_count;
 layout(location = 2) uniform uint needed;
 // The columns and rows of the lattice.
 layout(location = 3) uniform ivec2 size;
 layout(location = 4) uniform ivec2 origin;
 layout(location = 5) uniform int step_size;
-layout(location = 6) uniform uint most;
-// Moves that are this much worse than the best one still get a look.
-layout(location = 8) uniform float margin;
 layout(std140, binding = 0) uniform Numbers { vec4 numbers[1050]; };
 shared float heights[512];
-shared float parts[128];
+shared uint scores[225];
 shared uint best;
-shared uint close[2];
 const float SEA = 63.0;
 uint start;
 // Whole tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
@@ -662,28 +659,22 @@ void main() {
         lattice = i % size.x * size.y + i / size.x;
         heights[i] = float(estimate(origin + ivec2(i % size.x, i / size.x) * step_size));
     }
-    if (thread == 0u) { best = 0u; close[0] = 0u; close[1] = 0u; }
+    if (thread == 0u) best = 0u;
     barrier();
-    // Half of the threads take the even probes, and the others take the odd ones.
-    int move = int(thread) % 64;
-    int shift = move / 8 * size.x + move % 8;
-    float score = 0.0;
-    for (int p = int(thread) / 64; p < probe_count; p += 2) {
-        Probe probe = probes[p];
-        int cell = probe.what.w + shift;
-        float height = mix(mix(heights[cell], heights[cell + 1], probe.part.x), mix(heights[cell + size.x], heights[cell + size.x + 1], probe.part.x), probe.part.y);
-        score += probe.part.z * rate(probe.what.x, height, float(probe.what.y), float(probe.what.z));
+    for (int move = int(thread); move < 225; move += 128) {
+        vec2 far = vec2(move % 15, move / 15) * 0.5;
+        float score = 0.0;
+        for (int p = 0; p < probe_count; p++) {
+            Probe probe = probes[p];
+            vec2 at = probe.part.xy + far, before = floor(at);
+            at -= before;
+            int cell = probe.what.w + int(before.y) * size.x + int(before.x);
+            float height = mix(mix(heights[cell], heights[cell + 1], at.x), mix(heights[cell + size.x], heights[cell + size.x + 1], at.x), at.y);
+            score += probe.part.z * rate(probe.what.x, height, float(probe.what.y), float(probe.what.z));
+        }
+        scores[move] = uint(clamp(score, 0.0, 1.0) * 65535.0);
+        atomicMax(best, scores[move]);
     }
-    parts[thread] = score;
-    barrier();
-    uint own = 0u;
-    if (thread < 64u) {
-        for (uint i = thread + 64u; i < 128u; i += 64u) score += parts[i];
-        own = uint(clamp(score, 0.0, 1.0) * 65535.0);
-        atomicMax(best, own);
-    }
-    barrier();
-    if (thread < 64u && float(own) >= float(best) - margin * 65535.0) atomicOr(close[thread >> 5], 1u << (thread & 31u));
     barrier();
     if (thread == 0u) {
         // How many seeds have which score tells what the next ones need.
@@ -691,9 +682,7 @@ void main() {
         if (best < needed) return;
         uint slot = atomicAdd(kept, 1u);
         if (slot >= most) return;
-        chosen[slot * 3u] = seed | best << 16;
-        chosen[slot * 3u + 1u] = close[0];
-        chosen[slot * 3u + 2u] = close[1];
+        chosen[slot] = seed | best << 16;
         atomicMax(shuffles[1], (slot + 64u) / 64u);
         atomicMax(looks[0], slot + 1u);
     }

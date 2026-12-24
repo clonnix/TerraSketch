@@ -13,16 +13,16 @@ layout(location = 5) uniform uint most_results;
 layout(std140, binding = 0) uniform Numbers { vec4 numbers[1080]; };
 layout(location = 6) uniform ivec2 origin;
 layout(location = 7) uniform int columns;
-// The coarse probes come first, and only seeds with more than this go on to the others.
-layout(location = 8) uniform float coarse_needed;
 // Which seeds are left if there was a sieve, with the score that they had there.
 layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
 layout(location = 10) uniform uint most_chosen;
 uint seed_count() { return most_chosen == 0u ? count : min(kept, most_chosen); }
-uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot * 3u] & 65535u; }
-uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot * 3u] >> 16; }
-// The moves of the sieve that are worth a look, one bit for each.
-uvec2 close_at(uint slot) { return most_chosen == 0u ? uvec2(~0u) : uvec2(chosen[slot * 3u + 1u], chosen[slot * 3u + 2u]); }
+uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot] & 65535u; }
+uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot] >> 16; }
+// Which seeds are left after the fine sieve, and one bit for every move that is worth a look.
+layout(std430, binding = 7) readonly buffer Close { uint left_seeds; uint groups[3]; uint close[]; };
+layout(location = 11) uniform uint most_close;
+uint list;
 // The ground at the cells of the grid, two in one number. The highest bit of each half says that it is known, or that it
 // is in the queue.
 shared uint heights[1024];
@@ -35,15 +35,17 @@ shared uint best;
 const int SEA = 63;
 uint start;
 // Whole tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
-uint four(int octave, int index) { return shuffled[start + 4096u + uint(octave * 196 + index)]; }
+uint four(int octave, int index) { return shuffled[start + 3072u + uint(octave * 196 + index)]; }
 // Where each of them starts is needed every time, and is only a few numbers.
-shared vec4 offsets[7];
+shared vec4 offsets[8];
 shared uint corners[1536];
-uvec2 window(int at) { return uvec2(shuffled[start + uint(at * 2)], shuffled[start + uint(at * 2 + 1)]); }
+shared uvec2 near_words[1536];
+uvec2 window(int at) { return near_words[at]; }
 void unpack_corners(uint thread);
 void fetch(uint thread) {
-    for (uint i = thread; i < 7u; i += 128u) {
-        uint at = start + 4096u + i * 196u + 192u;
+    for (uint i = thread; i < 1536u; i += 128u) near_words[i] = uvec2(shuffled[start + i * 2u], shuffled[start + i * 2u + 1u]);
+    for (uint i = thread; i < 8u; i += 128u) {
+        uint at = start + 3072u + i * 196u + 192u;
         offsets[i] = uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
     }
     barrier();
@@ -658,21 +660,11 @@ int estimate(ivec2 place) {
 int ground(int cell) { return int(heights[cell >> 1] >> ((cell & 1) << 4) & 32767u) - 8192; }
 int sides_of(Probe probe) { return probe.what.x == 5 ? 0 : probe.cells.w == 0 && (probe.what.x == 3 || probe.what.x == 4) ? 3 : 1; }
 int cell_of(int number) { return (number / 15 * 2 - 14) * columns + number % 15 * 2 - 14; }
-// Every move of the sieve stands for the ones around it. It only tried every second one of these in each direction.
-bool is_close(int number, uvec2 close) {
-    ivec2 at = ivec2(number % 15, number / 15);
-    for (int i = 0; i < 4; i++) {
-        ivec2 other = at + ivec2(i & 1, i >> 1) >> 1;
-        int move = other.y * 8 + other.x;
-        if ((close[move >> 5] >> (move & 31) & 1u) != 0u) return true;
-    }
-    return false;
-}
-void take(int number, int now, uvec2 close) {
-    if (!is_close(number, close)) return;
+void take(int number) {
+    if (most_close != 0u && (close[list + 1u + uint(number >> 5)] >> (number & 31) & 1u) == 0u) return;
     uint slot = atomicAdd(left, 1u);
-    moves[now][slot] = number;
-    scores[now][slot] = 0.0;
+    moves[0][slot] = number;
+    scores[0][slot] = 0.0;
 }
 // Puts the cells that a probe needs and nobody knows in the queue, until it is full.
 void ask(Probe probe, int now, uint thread, uint alive, uint full) {
@@ -705,16 +697,21 @@ float rate(int kind, int height, int sides, int wanted, int off, float depth) {
 void main() {
     uint thread = gl_LocalInvocationID.x;
     uint seed = gl_WorkGroupID.x;
+    if (most_close != 0u) {
+        // Only for what the fine sieve left.
+        list = seed * 9u;
+        if (seed >= min(left_seeds, most_close)) return;
+        seed = close[list];
+    }
     if (seed >= seed_count()) return;
-    start = seed * 5468u;
+    start = seed * 4640u;
     
-    uvec2 close = close_at(seed);
     fetch(thread);
     for (uint i = thread; i < 1024u; i += 128u) heights[i] = 0u;
     float possible = 1.0;
     if (thread == 0u) { left = 0u; best = 0u; queued = 0u; }
     barrier();
-    for (int i = int(thread); i < 225; i += 128) take(i, 0, close);
+    for (int i = int(thread); i < 225; i += 128) take(i);
     barrier();
     uint alive = left;
     barrier();
@@ -723,22 +720,8 @@ void main() {
     int now = 0;
     // The heights for all probes before this one are known, for every move that is left.
     int ready = 0;
-    bool coarse = probes[0].weight_depth.z == 1;
     for (int p = 0; p < probe_count; p++) {
         Probe probe = probes[p];
-        if (coarse && probe.weight_depth.z == 0) {
-            // Starts again with all moves, and what the coarse probes asked for is still known.
-            coarse = false;
-            for (int i = int(thread); i < 225; i += 128) take(i, now, close);
-            barrier();
-            alive = left;
-            barrier();
-            if (thread == 0u) left = 0u;
-            possible = 1.0;
-            ready = p;
-            if (thread == 0u) atomicAdd(passed, 1u);
-            barrier();
-        }
         if (p >= ready) {
             // Calculating a height is nearly all of the work, and takes the same time for one thread as for all of them.
             // So the missing ones are collected first, and what the next probes need fills up the last turn.
@@ -749,7 +732,7 @@ void main() {
             barrier();
             if (asked > 0u) {
                 uint full = (asked + 128u - 1u) / 128u * 128u;
-                for (int more = 0; more < 12 && ready < probe_count && asked < full && (probes[ready].weight_depth.z == 1) == coarse; more++) {
+                for (int more = 0; more < 12 && ready < probe_count && asked < full; more++) {
                     ask(probes[ready], now, thread, alive, full);
                     barrier();
                     asked = queued;
@@ -771,8 +754,7 @@ void main() {
         float weight = intBitsToFloat(probe.weight_depth.x);
         possible -= weight;
         // A move that is far behind never gets enough from what is left, even if that is not impossible yet.
-        float limit = coarse ? coarse_needed : needed;
-        float hope = possible * mix(limit, 1.0, 0.5);
+        float hope = possible * mix(needed, 1.0, 0.5);
         for (uint i = thread; i < alive; i += 128u) {
             int number = moves[now][i];
             float score = scores[now][i];
@@ -785,7 +767,7 @@ void main() {
                 if (sides_of(probe) == 3) sides = max(ground(move + probe.cells.y), ground(move + probe.cells.z));
                 score += weight * rate(kind, height, sides, probe.what.y, probe.what.z, intBitsToFloat(probe.weight_depth.y));
             }
-            if (score + hope > limit) {
+            if (score + hope > needed) {
                 uint slot = atomicAdd(left, 1u);
                 moves[1 - now][slot] = number;
                 scores[1 - now][slot] = score;

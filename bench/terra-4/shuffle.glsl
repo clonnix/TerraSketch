@@ -3,16 +3,14 @@ layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer Seeds { uvec4 seeds[]; };
 // Written four at a time, because every single write is a lot of work for the memory.
 layout(std430, binding = 1) writeonly buffer Tables { uvec4 result[]; };
-layout(std140, binding = 0) uniform Names { uvec4 names[102]; };
+layout(std140, binding = 0) uniform Names { uvec4 names[98]; };
 layout(location = 0) uniform uint count;
 // Which seeds are left if there was a sieve, with the score that they had there.
 layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
 layout(location = 10) uniform uint most_chosen;
 uint seed_count() { return most_chosen == 0u ? count : min(kept, most_chosen); }
-uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot * 3u] & 65535u; }
-uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot * 3u] >> 16; }
-// The moves of the sieve that are worth a look, one bit for each.
-uvec2 close_at(uint slot) { return most_chosen == 0u ? uvec2(~0u) : uvec2(chosen[slot * 3u + 1u], chosen[slot * 3u + 2u]); }
+uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot] & 65535u; }
+uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot] >> 16; }
 // All threads work on the same place of their own table at the same time. The numbers of different threads are next to each
 // other, because a card can only read numbers together that are.
 shared uint table[64 * 64];
@@ -109,7 +107,7 @@ void main() {
     for (uint layer = own_layers.x; layer < own_layers.y; layer++) {
         uvec4 what = names[74u + layer * 2u];
         vec3 layout_of = uintBitsToFloat(names[74u + layer * 2u + 1u].xyz);
-        uint start = seed * 580u + what.x;
+        uint start = seed * 486u + what.x;
         int cells = int(what.y);
         ivec2 clear = what.z == 1u ? ivec2(~3) : ivec2(~0);
         ready_count = 0u;
@@ -143,7 +141,7 @@ void main() {
         while ((ready_count & 3u) != 0u) put(0u);
     }
     if (own_layers.z != 0xffffffffu) {
-        uint start = seed * 580u + own_layers.z;
+        uint start = seed * 486u + own_layers.z;
         // The last lookup only decides between 16 directions, so those of two neighbours fit in one byte.
         for (uint i = 0u; i < 64u; i += 4u) result[start + (i >> 2)] = uvec4(two_ways(i), two_ways(i + 1u), two_ways(i + 2u), two_ways(i + 3u));
         // Most noise is read at height 0 only, where the first two of three lookups are always the same ones.
