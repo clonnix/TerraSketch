@@ -230,10 +230,11 @@ int whole(float value) { return floatBitsToInt(value + WHOLE) - 0x4b400000; }
 ivec4 whole(vec4 value) { return floatBitsToInt(value + WHOLE) - 0x4b400000; }
 // The cell of a place, and how far it is from the middle of that.
 int split(float place, out float middle) {
-    precise float near = place + WHOLE;
-    precise float back = near - WHOLE;
-    middle = place - back;
-    return floatBitsToInt(near);
+    // Adding a large number and taking it away again would be a bit faster, but compilers of NVIDIA leave both out, even when they
+    // must not. Then every place is in the middle of its cell, and no score means anything.
+    float cell = roundEven(place);
+    middle = place - cell;
+    return int(cell);
 }
 // How much the end of a cell counts, and how fast that changes.
 float blend_of(float middle) { return middle * (middle * middle * (middle * middle * 6.0 - 5.0) + 1.875) + 0.5; }
