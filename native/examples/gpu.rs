@@ -5,7 +5,7 @@ mod drawing;
 
 use std::path::Path;
 use terrasketch::random::{Positions, nth_seed};
-use terrasketch::search::{FINE_CELLS, FINE_STEP, Lattice, SIEVE_CELLS, SIEVE_STEP, Scout};
+use terrasketch::search::{FINE_CELLS, FINE_STEP, SIEVE_CELLS, SIEVE_STEP, Scout};
 use terrasketch::terrain::Generator;
 
 /// How many seeds are written, unless SEEDS says something else.
@@ -31,22 +31,17 @@ fn main() {
         std::fs::write(folder.join("layout.txt"), format!("{} {} {} {} {} {}", shaders.octaves, sketch.origin_x, sketch.origin_z, sketch.columns, sketch.step, shaders.words)).unwrap();
         std::fs::write(folder.join("probes.bin"), bytes(&sketch.words())).unwrap();
 
-        let layout_of = |lattice: &Lattice| [lattice.columns, lattice.rows, lattice.origin_x, lattice.origin_z, lattice.step].map(|number| number.to_string()).join(" ");
-
-        if let (Some(fine), Some(lattice)) = (&shaders.fine, sketch.lattice(FINE_STEP, FINE_CELLS)) {
-            std::fs::write(folder.join("fine.glsl"), fine).unwrap();
-            std::fs::write(folder.join("fine-probes.bin"), bytes(&lattice.probes)).unwrap();
-            std::fs::write(folder.join("fine-layout.txt"), layout_of(&lattice)).unwrap();
-        }
-
-        if let (Some(sieve), Some(lattice)) = (&shaders.sieve, sketch.lattice(SIEVE_STEP, SIEVE_CELLS)) {
-            std::fs::write(folder.join("sieve-shuffle.glsl"), &sieve.shuffle).unwrap();
-            std::fs::write(folder.join("sieve.glsl"), &sieve.sift).unwrap();
-            std::fs::write(folder.join("sieve-names.bin"), bytes(&sieve.names)).unwrap();
-            std::fs::write(folder.join("sieve-numbers.bin"), bytes(&sieve.numbers.iter().map(|number| number.to_bits()).collect::<Vec<_>>())).unwrap();
-            std::fs::write(folder.join("sieve-probes.bin"), bytes(&lattice.probes)).unwrap();
-            std::fs::write(folder.join("sieve-layout.txt"), format!("{} {} {}", sieve.octaves, sieve.words, layout_of(&lattice))).unwrap();
-            println!("sieve: {} octaves, {} words, {} by {} cells, {} probes", sieve.octaves, sieve.words, lattice.columns, lattice.rows, lattice.probes.len() / 8);
+        for (name, sieve, lattice) in [("sieve", &shaders.sieve, sketch.lattice(SIEVE_STEP, SIEVE_CELLS)), ("fine", &shaders.fine, sketch.lattice(FINE_STEP, FINE_CELLS))] {
+            let (Some(sieve), Some(lattice)) = (sieve, lattice) else { continue };
+            let path = |part: &str| folder.join(format!("{name}{part}"));
+            std::fs::write(path("-shuffle.glsl"), &sieve.shuffle).unwrap();
+            std::fs::write(path(".glsl"), &sieve.sift).unwrap();
+            std::fs::write(path("-names.bin"), bytes(&sieve.names)).unwrap();
+            std::fs::write(path("-numbers.bin"), bytes(&sieve.numbers.iter().map(|number| number.to_bits()).collect::<Vec<_>>())).unwrap();
+            std::fs::write(path("-probes.bin"), bytes(&lattice.probes)).unwrap();
+            let layout = [sieve.octaves as i32, sieve.words as i32, lattice.columns, lattice.rows, lattice.origin_x, lattice.origin_z, lattice.step, lattice.count as i32];
+            std::fs::write(path("-layout.txt"), layout.map(|number| number.to_string()).join(" ")).unwrap();
+            println!("{name}: {} octaves, {} words, {} by {} cells, {} probes", sieve.octaves, sieve.words, lattice.columns, lattice.rows, lattice.count);
         }
 
         println!("{} numbers, {} octaves, {} words, {} probes, {} letters", shaders.numbers.len(), shaders.octaves, shaders.words, sketch.probes.len(), shaders.look.len());

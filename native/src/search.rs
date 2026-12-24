@@ -21,6 +21,12 @@ pub const FINE_STEP: i32 = 2;
 pub const SIEVE_CELLS: usize = 512;
 pub const FINE_CELLS: usize = 1536;
 const SIEVE_PROBES: usize = 45;
+/// Heights that are more wrong than this are not worse anymore. Every fourth cell can miss more than every second one.
+pub const SIEVE_FADE: f32 = 120.0;
+pub const FINE_FADE: f32 = 60.0;
+/// How many numbers a probe has for the graphics card, and for how many probes there is always room.
+pub const PROBE_WORDS: usize = 20;
+const PROBE_STEPS: usize = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -111,7 +117,8 @@ pub struct Lattice {
     pub origin_x: i32,
     pub origin_z: i32,
     pub step: i32,
-    /// Eight numbers for each probe.
+    pub count: usize,
+    /// Twenty numbers for each probe, and some room for more of them.
     pub probes: Vec<u32>,
 }
 
@@ -141,13 +148,26 @@ impl Sketch {
             let cell = (distance / every_cell).min(size - 1 - moves);
             (cell, (distance - cell * every_cell) as f32 / every_cell as f32)
         };
-        let probes = kept.iter().flat_map(|probe| {
+        // Two moves are between two places of the rough lattice, so every other one is half of a place further.
+        let half = 2.0 / every_cell as f32 % 1.0;
+        let fade = if every_cell == SIEVE_STEP { SIEVE_FADE } else { FINE_FADE };
+        let mut probes: Vec<u32> = kept.iter().flat_map(|probe| {
             let (x, z) = place(probe);
             let ((x, part_x), (z, part_z)) = (split(x - from_x, columns), split(z - from_z, rows));
-            [probe.kind as u32, probe.height as u32, probe.height_off as u32, (z * columns + x) as u32, part_x.to_bits(), part_z.to_bits(), (probe.weight / all).to_bits(), 0]
+            let off = 1.0 + probe.height_off as f32 / fade;
+            let what = [probe.height as f32, off, f32::from(u8::from(probe.kind == Kind::River)), probe.weight / all * 65535.0];
+            let spots = [(0.0, 0.0), (half, 0.0), (0.0, half), (half, half)].into_iter().flat_map(move |(east, south)| {
+                let (east, south) = (part_x + east, part_z + south);
+                let cell = (z + south.floor() as i32) * columns + x + east.floor() as i32;
+                [cell as u32, east.fract().to_bits(), south.fract().to_bits(), 0]
+            });
+            what.map(f32::to_bits).into_iter().chain(spots)
         }).collect();
+        let count = kept.len();
+        // The program is the same for drawings with a few more or less of them.
+        probes.resize(count.next_multiple_of(PROBE_STEPS) * PROBE_WORDS, 0);
         let block = |origin: i32, from: i32| origin + (from - RANGE) * self.step;
-        Some(Lattice { columns, rows, origin_x: block(self.origin_x, from_x), origin_z: block(self.origin_z, from_z), step: self.step * every_cell, probes })
+        Some(Lattice { columns, rows, origin_x: block(self.origin_x, from_x), origin_z: block(self.origin_z, from_z), step: self.step * every_cell, count, probes })
     }
 }
 

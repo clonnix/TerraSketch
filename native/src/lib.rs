@@ -9,5 +9,6 @@ pub mod noise;
 pub mod program;
 pub mod random;
 pub mod search;
+mod sift;
 pub mod terrain;
 pub mod world;

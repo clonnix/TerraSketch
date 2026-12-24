@@ -4,7 +4,8 @@ use crate::cells::{CellShape, Metric, Wanted, X_STEP, Z_STEP};
 use crate::fast::{FastKind, FastMetric, FastShape, Fractal, HASH, POINTS, PRIME_X, PRIME_Y, PRIME_Z, SECOND};
 use crate::program::{Id, Program, SplineValue, Spot, Step};
 use crate::random::{JavaRandom, Name};
-use crate::search::{FINE_CELLS, FINE_STEP, Lattice, RANGE, SIEVE_CELLS, SIEVE_STEP, Sketch};
+use crate::search::{FINE_CELLS, FINE_FADE, FINE_STEP, Lattice, PROBE_WORDS, RANGE, SIEVE_CELLS, SIEVE_FADE, SIEVE_STEP, Sketch};
+use crate::sift::{self, Places, Plane, Shuffle, Sift, Sum};
 use crate::terrain::Generator;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -34,7 +35,7 @@ const FAST_MEMORY: usize = 32 * 1024;
 const CELL_STEPS: usize = 512;
 /// So many threads look at one seed together. A card can only have a few seeds in its fast memory at once, so with fewer
 /// threads most of it would wait.
-const THREADS: usize = 128;
+pub const THREADS: usize = 128;
 const SHUFFLE_THREADS: usize = 64;
 /// How many different scores of the sieve are counted, and how many of both sieves together.
 const SIEVE_SCORES: usize = 1024;
@@ -49,7 +50,7 @@ pub struct Shaders {
     /// What sorts out most seeds before the others get to them, if that is possible.
     pub sieve: Option<Sieve>,
     /// Sorts out most of the seeds that are left, and knows where the drawing fits best in the others.
-    pub fine: Option<String>,
+    pub fine: Option<Sieve>,
     pub shuffle: String,
     pub look: String,
     /// The threads that shuffle work on the same octave of many seeds, so there are so many groups of them for those.
@@ -62,7 +63,7 @@ pub struct Shaders {
     pub numbers: Vec<f32>,
 }
 
-/// The same for a much faster look at every fourth cell, with only the octaves that matter the most.
+/// The same for a much faster look at every fourth cell with only the octaves that matter the most, or at every second one.
 pub struct Sieve {
     pub shuffle: String,
     pub sift: String,
@@ -175,8 +176,6 @@ float rarity(float value, bool wide) {
 
 /// Most waves are so long that a drawing only touches a few of their cells, so only those are ever calculated.
 const WINDOWS: &str = "
-// Which place of the lattice this is, for layers that have one number for each of those.
-int lattice;
 struct Window { vec2 at; vec3 corner, east, south, both; };
 // What a corner adds to the east, at itself, and to the south, in one number. Those become the digits of numbers between 1 and
 // 2, because a card needs much longer to turn a whole number into one with a fraction.
@@ -202,22 +201,16 @@ Window window_of(int code, int corners_at, vec2 place) {
     int first = code >> 7, cells = code & 63;
     bool is_unpacked = HAS_CORNERS && (!HAS_LINES || (code & 64) != 0);
     place += is_unpacked ? heads[first] : uintBitsToFloat(window(first));
-    vec2 cell = floor(place);
-    if (!HAS_LATTICE || cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
+    vec2 cell = clamp(floor(place), 0.0, float(cells - 1));
     ivec2 c = ivec2(cell);
     if (is_unpacked) {
         int at = corners_at + c.x * (cells + 1) + c.y;
         return Window(place - cell, unpack_corner(corners[at]), unpack_corner(corners[at + cells + 1]), unpack_corner(corners[at + 1]), unpack_corner(corners[at + cells + 2]));
     }
     vec2 height = uintBitsToFloat(window(first + 1));
-    ivec4 all;
-    if (HAS_LATTICE && cells == 0) {
-        all = ivec4(window(first + 2 + (lattice >> 1))[lattice & 1]) >> ivec4(0, 8, 16, 24);
-    } else {
-        int part = c.y / PART, parts = (cells + PART - 1) / PART;
-        int line = first + 2 + c.x * parts + part;
-        all = ivec4(window(line), window(line + parts)) >> (c.y - part * PART << 2);
-    }
+    int part = c.y / PART, parts = (cells + PART - 1) / PART;
+    int line = first + 2 + c.x * parts + part;
+    ivec4 all = ivec4(window(line), window(line + parts)) >> (c.y - part * PART << 2);
     vec3 under = vec3(1.0, height.x, 1.0) * (1.0 - height.y), over = vec3(1.0, height.x - 1.0, 1.0) * height.y;
     return Window(place - cell, way(all.x) * under + way(all.y) * over, way(all.z) * under + way(all.w) * over,
         way(all.x >> 4) * under + way(all.y >> 4) * over, way(all.z >> 4) * under + way(all.w >> 4) * over);
@@ -243,18 +236,27 @@ vec3 sloped_window(int code, int corners_at, vec2 place) {
 }
 ";
 
-const CLOSE: &str = "// Which seeds are left after the fine sieve with the score that they had there, and one bit for every move that is worth a look.
-layout(std430, binding = 7) readonly buffer Close { uint left_seeds; uint groups[3]; uint both[16384]; uint close[]; };
-layout(location = 11) uniform uint most_close;
-uint list;
-";
-
+/// The seeds for the fine sieve: those that the rough one left, or all of them.
 const CHOSEN: &str = "// Which seeds are left if there was a sieve, with the score that they had there.
 layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
 layout(location = 10) uniform uint most_chosen;
 uint seed_count() { return most_chosen == 0u ? count : min(kept, most_chosen); }
 uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot] & 65535u; }
 uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot] >> 16; }
+";
+
+/// The same for the real look, after both sieves.
+const LEFT: &str = "// Which seeds are left if there was a sieve, with the score that they had there.
+layout(std430, binding = 5) readonly buffer Chosen { uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[1024]; uint chosen[]; };
+layout(location = 10) uniform uint most_chosen;
+// Which of those are left after the fine sieve with the score that they had there, and one bit for every move that is worth a look.
+layout(std430, binding = 7) readonly buffer Close { uint left_seeds; uint groups[3]; uint left_shuffles[3]; uint more_padding; uint both[16384]; uint close[]; };
+layout(location = 11) uniform uint most_close;
+uint list;
+uint seed_count() { return most_close != 0u ? min(left_seeds, most_close) : most_chosen != 0u ? min(kept, most_chosen) : count; }
+uint chosen_at(uint slot) { return most_close != 0u ? close[slot * 9u] & 65535u : slot; }
+uint seed_at(uint slot) { return most_chosen == 0u ? chosen_at(slot) : chosen[chosen_at(slot)] & 65535u; }
+uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[chosen_at(slot)] >> 16; }
 ";
 
 /// Only for formulas that have noise at other heights than 0.
@@ -503,7 +505,7 @@ fn ways() -> String {
 }
 
 /// A number that the shader language reads as one with a fraction.
-fn float(value: f32) -> String {
+pub fn float(value: f32) -> String {
     if value.is_finite() { format!("{value:?}") } else if value > 0.0 { "1e30".into() } else { "-1e30".into() }
 }
 
@@ -512,31 +514,48 @@ pub fn write(generator: &Generator, sketch: &Sketch) -> Result<Shaders, String> 
         return Err("there are no estimates".into());
     }
 
-    // The lattice of the fine sieve can end one cell after the grid.
-    let region = Region { origin: [sketch.origin_x, sketch.origin_z], columns: sketch.columns + 1, rows: sketch.rows + 1, step: sketch.step, is_lattice: false };
-    let (look, fine, numbers, tables) = look(generator, &region, sketch)?;
-    let (shuffle, names) = shuffle(&generator.glimpse, &tables, &region, true);
-    let sieve = match sketch.lattice(SIEVE_STEP, SIEVE_CELLS) {
-        Some(lattice) if !generator.sieve_for(sketch.step).nodes.is_empty() => Some(sieve(generator, generator.sieve_for(sketch.step), &lattice)?),
-        _ => None,
-    };
+    let region = Region { origin: [sketch.origin_x, sketch.origin_z], columns: sketch.columns, rows: sketch.rows, step: sketch.step, places: None };
+    let (look, numbers, tables) = look(generator, &region, sketch)?;
+    let (shuffle, names) = shuffle(&generator.glimpse, &tables, &region);
+    let rough = generator.sieve_for(sketch.step);
+    let mut both = [None, None];
+
+    if !rough.nodes.is_empty() {
+        for (made, (program, every_cell, cells)) in both.iter_mut().zip([(rough, SIEVE_STEP, SIEVE_CELLS), (&generator.glimpse, FINE_STEP, FINE_CELLS)]) {
+            *made = sketch.lattice(every_cell, cells).map(|lattice| sieve(generator, program, &lattice, every_cell == SIEVE_STEP)).transpose()?;
+        }
+    }
+
+    let [sieve, fine] = both;
     Ok(Shaders { sieve, fine, shuffle, look, octaves: generator.glimpse.octaves, words: tables.words, names, numbers })
 }
 
-fn sieve(generator: &Generator, program: &Program, lattice: &Lattice) -> Result<Sieve, String> {
-    let region = Region { origin: [lattice.origin_x, lattice.origin_z], columns: lattice.columns, rows: lattice.rows, step: lattice.step, is_lattice: true };
+/// Makes both programs of a sieve. `chosen` is for finding the seeds, `words` for the numbers of a seed, and the others are
+/// what the second program does besides looking.
+fn sieve(generator: &Generator, program: &Program, lattice: &Lattice, is_rough: bool) -> Result<Sieve, String> {
+    let places = Places { origin: [lattice.origin_x, lattice.origin_z], columns: lattice.columns as usize, rows: lattice.rows as usize, step: lattice.step };
+    let region = Region { origin: places.origin, columns: lattice.columns, rows: lattice.rows, step: lattice.step, places: Some(places) };
     let mut numbers = Vec::new();
-    let (ground, tables) = ground(generator, program, &region, CORNER_MEMORY, &mut numbers)?;
-    let (shuffle, names) = shuffle(program, &tables, &region, false);
-    let (world, find) = world_of(program, "seed");
-    let sift = sift_with(&ground, numbers.len(), generator.sea_level, SIEVE_STEP, SIEVE_CELLS, &format!("layout(std430, binding = 5) buffer Chosen {{ uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[{SIEVE_SCORES}]; uint chosen[]; }};
+    let (ground, tables, sums) = ground(generator, program, &region, 0, &mut numbers)?;
+    let solid = if tables.size == SOLID_SIZE { SOLID_TABLE } else { "" };
+    let whole_code = if tables.whole.is_empty() { String::new() } else { whole_table(tables.words, solid) };
+    let (shuffle, names) = Shuffle {
+        program,
+        sums: &sums,
+        places,
+        words: tables.words,
+        chosen: if is_rough { "" } else { CHOSEN },
+        count: if is_rough { "count" } else { "seed_count()" },
+        seed: if is_rough { "seed" } else { "seed_at(seed)" },
+        whole: &|octave| tables.place_of(octave),
+        whole_code: &whole_code,
+    }.write();
+    let (world, find) = world_of(program, if is_rough { "seed" } else { "seed_at(seed)" });
+    let (buffers, begin, end) = if is_rough {
+        (format!("layout(std430, binding = 5) buffer Chosen {{ uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[{SIEVE_SCORES}]; uint chosen[]; }};
 layout(location = 0) uniform uint count;
 {world}layout(location = 6) uniform uint most;
-"), &format!("    uint seed = gl_WorkGroupID.x;
-    if (seed >= count) return;
-    start = seed * {}u;
-    {find}
-", tables.words), &format!("    if (thread == 0u) {{
+"), "if (seed >= count) return;", format!("    if (thread == 0u) {{
         // How many seeds have which score tells what the next ones need.
         atomicAdd(counts[best * {SIEVE_SCORES}u >> 16], 1u);
         if (best < needed) return;
@@ -546,69 +565,47 @@ layout(location = 0) uniform uint count;
         atomicMax(shuffles[1], (slot + {SHUFFLE_THREADS}u) / {SHUFFLE_THREADS}u);
         atomicMax(looks[0], slot + 1u);
     }}
-"));
+"))
+    } else {
+        let moves = (RANGE + 1) * (RANGE + 1);
+        (format!("layout(location = 0) uniform uint count;
+{world}{CHOSEN}layout(std430, binding = 7) buffer Close {{ uint left_seeds; uint groups[3]; uint left_shuffles[3]; uint more_padding; uint both[{BOTH_SCORES} * {BOTH_SCORES}]; uint close[]; }};
+layout(location = 6) uniform uint most;
+// Moves that are this much worse than the best one still get a look.
+layout(location = 8) uniform float margin;
+// Whether to count which scores seeds have in both sieves.
+layout(location = 9) uniform bool learns;
+shared uint bits[8];
+"), "if (seed >= seed_count()) return;\n    if (thread < 8u) bits[thread] = 0u;", format!("    if (thread == 0u && learns) atomicAdd(both[(score_at(seed) * {BOTH_SCORES}u >> 16) * {BOTH_SCORES}u + (best * {BOTH_SCORES}u >> 16)], 1u);
+    if (best < needed) return;
+    for (uint move = thread; move < {moves}u; move += {THREADS}u) {{
+        if (float(scores[move]) >= float(best) - margin * 65535.0) atomicOr(bits[move >> 5], 1u << (move & 31u));
+    }}
+    barrier();
+    if (thread == 0u) {{
+        uint slot = atomicAdd(left_seeds, 1u);
+        if (slot >= most) return;
+        close[slot * 9u] = seed | best << 16;
+        for (uint i = 0u; i < 8u; i++) close[slot * 9u + 1u + i] = bits[i];
+        atomicMax(groups[0], slot + 1u);
+        atomicMax(left_shuffles[1], (slot + {SHUFFLE_THREADS}u) / {SHUFFLE_THREADS}u);
+    }}
+"))
+    };
+    let sift = Sift {
+        ground: &ground,
+        numbers: numbers.len().max(1),
+        sea_level: generator.sea_level,
+        places,
+        probes: lattice.probes.len() / PROBE_WORDS,
+        moves_between: if is_rough { SIEVE_STEP as usize / 2 } else { FINE_STEP as usize / 2 },
+        fade: if is_rough { SIEVE_FADE } else { FINE_FADE },
+        buffers: &buffers,
+        begin: &format!("    uint seed = gl_WorkGroupID.x;\n    {begin}\n    start = seed * {}u;\n    {find}\n", tables.words),
+        end: &end,
+    }.write();
+    numbers.resize(numbers.len().max(1), [0.0; 4]);
     Ok(Sieve { shuffle, sift, octaves: program.octaves, words: tables.words, names, numbers: numbers.concat() })
-}
-
-/// A program that calculates all heights of a lattice, and tries the drawing at every second cell of the grid.
-///
-/// `buffers` is what it reads and writes besides the drawing, `begin` finds the seed, and `end` decides what happens with it.
-fn sift_with(ground: &str, numbers: usize, sea_level: i32, every_cell: i32, cells: usize, buffers: &str, begin: &str, end: &str) -> String {
-    let across = RANGE + 1;
-    let moves = across * across;
-    // Every second one is like the black fields of a chess board, which is enough for a rough look, and every thread has one.
-    let every_move = if every_cell == SIEVE_STEP { 2 } else { 1 };
-    format!("#version 430 core
-layout(local_size_x = {THREADS}) in;
-struct Probe {{ ivec4 what; vec4 part; }};
-layout(std430, binding = 1) readonly buffer Tables {{ uint shuffled[]; }};
-layout(std430, binding = 6) readonly buffer Probes {{ Probe probes[]; }};
-{buffers}layout(location = 1) uniform int probe_count;
-layout(location = 2) uniform uint needed;
-// The columns and rows of the lattice.
-layout(location = 3) uniform ivec2 size;
-layout(location = 4) uniform ivec2 origin;
-layout(location = 5) uniform int step_size;
-layout(std140, binding = 0) uniform Numbers {{ vec4 numbers[{numbers}]; }};
-shared float heights[{cells}];
-shared uint scores[{moves}];
-shared uint best;
-const float SEA = {sea_level}.0;
-uint start;
-{ground}
-// How much a height between four others is like the drawing. Much more forgiving than the real look, because the height can
-// be a few hundred blocks away from where it should be.
-float rate(int kind, float height, float wanted, float off) {{
-    if (kind == 4) return height < SEA - 1.0 ? 1.0 : clamp(1.0 - (height - SEA) / 96.0, 0.0, 0.7);
-    return clamp(1.0 - (abs(height - wanted) - off) / {}, 0.0, 1.0);
-}}
-void main() {{
-    uint thread = gl_LocalInvocationID.x;
-{begin}    fetch(thread);
-    barrier();
-    for (int i = int(thread); i < size.x * size.y; i += {THREADS}) {{
-        lattice = i % size.x * size.y + i / size.x;
-        heights[i] = float(estimate(origin + ivec2(i % size.x, i / size.x) * step_size));
-    }}
-    if (thread == 0u) best = 0u;
-    barrier();
-    for (int move = int(thread) * {every_move}; move < {moves}; move += {THREADS} * {every_move}) {{
-        vec2 far = vec2(move % {across}, move / {across}) * {};
-        float score = 0.0;
-        for (int p = 0; p < probe_count; p++) {{
-            Probe probe = probes[p];
-            vec2 at = probe.part.xy + far, before = floor(at);
-            at -= before;
-            int cell = probe.what.w + int(before.y) * size.x + int(before.x);
-            float height = mix(mix(heights[cell], heights[cell + 1], at.x), mix(heights[cell + size.x], heights[cell + size.x + 1], at.x), at.y);
-            score += probe.part.z * rate(probe.what.x, height, float(probe.what.y), float(probe.what.z));
-        }}
-        scores[move] = uint(clamp(score, 0.0, 1.0) * 65535.0);
-        atomicMax(best, scores[move]);
-    }}
-    barrier();
-{end}}}
-", if every_cell == SIEVE_STEP { "120.0" } else { "60.0" }, float(2.0 / every_cell as f32))
 }
 
 /// The columns that a program looks at.
@@ -617,8 +614,8 @@ struct Region {
     columns: i32,
     rows: i32,
     step: i32,
-    /// Whether it always looks at all of them, so a layer never needs more cells than there are columns.
-    is_lattice: bool,
+    /// For programs that always look at all of them. Those get finished noise.
+    places: Option<Places>,
 }
 
 /// One octave that is read at the columns of the region.
@@ -633,7 +630,7 @@ struct Layer {
 /// The cells of a layer that the region touches.
 struct Window {
     octave: usize,
-    /// Where it starts, and how many cells there are in each direction. Zero when there is one for each column of a lattice.
+    /// Where it starts, and how many cells there are in each direction.
     at: usize,
     cells: usize,
     is_column: bool,
@@ -664,6 +661,11 @@ fn rounded(words: usize) -> usize {
 }
 
 impl Tables {
+    /// Where the whole table of an octave is, in groups of four numbers. None of them has the largest number.
+    fn place_of(&self, octave: usize) -> u32 {
+        self.whole.binary_search(&octave).map_or(u32::MAX, |place| ((self.window_words + place * self.size) / 4) as u32)
+    }
+
     /// Decides for every layer how it is read, and writes that into the numbers.
     fn new(layers: &[Layer], others: &[usize], has_solid: bool, region: &Region, corner_memory: usize, numbers: &mut Vec<[f32; 4]>) -> Self {
         let mut windows = Vec::new();
@@ -676,15 +678,11 @@ impl Tables {
             let cells = (((far + 3) as f32 * frequency.abs()) as usize).saturating_add(2);
             // Two numbers for every part of a line, for the corners below and above.
             let count = (cells + 1).saturating_mul(cells.div_ceil(PART) * 2);
-            let lattice = (region.columns * region.rows) as usize;
-            let (cells, count) = if region.is_lattice && count > lattice {
-                (0, lattice)
-            } else if cells <= WINDOW_CELLS {
-                (cells, count)
-            } else {
+
+            if cells > WINDOW_CELLS {
                 whole.push(octave as usize);
                 continue;
-            };
+            }
 
             numbers[layer.row][3] = (at * 64 + cells) as f32;
             windows.push(Window { octave: octave as usize, at, cells, is_column: layer.is_column, frequency, shift: layer.shift });
@@ -703,7 +701,7 @@ impl Tables {
         let mut small: Vec<(usize, usize)> = layers.iter().filter(|layer| numbers[layer.row][3] >= 0.0).map(|layer| (numbers[layer.row][3] as usize % 64, layer.row)).filter(|layer| layer.0 > 0).collect();
         small.sort_unstable();
         // A look only needs about a quarter of its columns.
-        let reads = (region.columns * region.rows) as usize * 4 / if region.is_lattice { 1 } else { 4 };
+        let reads = (region.columns * region.rows) as usize;
         let mut corners: Vec<[f32; 2]> = Vec::new();
         let mut heads: Vec<[f32; 2]> = Vec::new();
 
@@ -743,8 +741,38 @@ impl Tables {
     }
 }
 
-/// Seeds are either all of them, or only the chosen ones.
-fn shuffle(program: &Program, tables: &Tables, region: &Region, chosen: bool) -> (String, Vec<u32>) {
+/// What is written down of a table that is needed as a whole. Expects `byte_at`, a number of the table.
+pub const WHOLE_TABLES: &str = "uint four(uint index) { return table[own + index * 64u]; }
+uint two_ways(uint i) {
+    uint word = four(i) & 0x0f0f0f0fu;
+    return word | (word >> 8 | four(i + 1u & 63u) << 24 & 0x0f000000u) << 4;
+}
+uint two_pairs(uint i) {
+    int a = byte_at(int(i)) + up, b = byte_at(int(i) + 1) + up;
+    return uint(byte_at(a) | byte_at(a + 1) << 8 | byte_at(b) << 16 | byte_at(b + 1) << 24);
+}
+";
+
+/// The same with the numbers that noise at other heights needs.
+const SOLID_TABLE: &str = "        for (uint i = 0u; i < 64u; i += 4u) result[start_of + FLATu + (i >> 2)] = uvec4(four(i), four(i + 1u), four(i + 2u), four(i + 3u));
+        result[start_of + FLATu + 16u] = uvec4(floatBitsToUint(offset.y), 0u, 0u, 0u);
+";
+
+/// Code that writes down the whole table of an octave if something needs it. `words` is how many numbers a seed has.
+fn whole_table(words: usize, solid: &str) -> String {
+    format!("    if (own_planes.z != 0xffffffffu) {{
+        uint start_of = seed * {}u + own_planes.z;
+        // The last lookup only decides between 16 directions, so those of two neighbours fit in one byte.
+        for (uint i = 0u; i < 64u; i += 4u) result[start_of + (i >> 2)] = uvec4(two_ways(i), two_ways(i + 1u), two_ways(i + 2u), two_ways(i + 3u));
+        // Most noise is read at height 0 only, where the first two of three lookups are always the same ones.
+        for (uint i = 0u; i < 256u; i += 8u) result[start_of + 16u + (i >> 3)] = uvec4(two_pairs(i), two_pairs(i + 2u), two_pairs(i + 4u), two_pairs(i + 6u));
+        result[start_of + 48u] = floatBitsToUint(vec4(offset.x, height, offset.z, blend));
+{}    }}
+", words / 4, solid.replace("FLAT", &(FLAT_SIZE / 4).to_string()))
+}
+
+/// Shuffles the octaves for the seeds that get a real look.
+fn shuffle(program: &Program, tables: &Tables, region: &Region) -> (String, Vec<u32>) {
     let words = |name: &Name| name.words();
     let mut names: Vec<[u32; 4]> = Vec::new();
 
@@ -764,8 +792,7 @@ fn shuffle(program: &Program, tables: &Tables, region: &Region, chosen: bool) ->
     for octave in 0..octaves {
         let first = tables.windows.partition_point(|window| window.octave < octave);
         let end = tables.windows.partition_point(|window| window.octave <= octave);
-        let place = tables.whole.binary_search(&octave).map_or(u32::MAX, |place| ((tables.window_words + place * tables.size) / 4) as u32);
-        names.push([first as u32, end as u32, place, 0]);
+        names.push([first as u32, end as u32, tables.place_of(octave), 0]);
     }
 
     names.push([region.origin[0] as u32, region.origin[1] as u32, region.columns as u32, region.rows as u32]);
@@ -775,22 +802,8 @@ fn shuffle(program: &Program, tables: &Tables, region: &Region, chosen: bool) ->
         [(window.at / 4) as u32, window.cells as u32, u32::from(window.is_column), 0],
         [window.frequency.to_bits(), window.shift[0].to_bits(), window.shift[1].to_bits(), 0],
     ]));
-    let solid = if tables.size == SOLID_SIZE {
-        format!("        for (uint i = 0u; i < 64u; i += 4u) result[start + {}u + (i >> 2)] = uvec4(four(i), four(i + 1u), four(i + 2u), four(i + 3u));
-        result[start + {}u] = uvec4(floatBitsToUint(offset.y), 0u, 0u, 0u);
-", FLAT_SIZE / 4, FLAT_SIZE / 4 + 16)
-    } else {
-        String::new()
-    };
-    let whole = if tables.whole.is_empty() { String::new() } else { format!("    if (own_layers.z != 0xffffffffu) {{
-        uint start = seed * {0}u + own_layers.z;
-        // The last lookup only decides between 16 directions, so those of two neighbours fit in one byte.
-        for (uint i = 0u; i < 64u; i += 4u) result[start + (i >> 2)] = uvec4(two_ways(i), two_ways(i + 1u), two_ways(i + 2u), two_ways(i + 3u));
-        // Most noise is read at height 0 only, where the first two of three lookups are always the same ones.
-        for (uint i = 0u; i < 256u; i += 8u) result[start + 16u + (i >> 3)] = uvec4(two_pairs(i), two_pairs(i + 2u), two_pairs(i + 4u), two_pairs(i + 6u));
-        result[start + 48u] = floatBitsToUint(vec4(offset.x, height, offset.z, blend));
-{solid}    }}
-", tables.words / 4) };
+    let solid = if tables.size == SOLID_SIZE { SOLID_TABLE } else { "" };
+    let whole = if tables.whole.is_empty() { String::new() } else { whole_table(tables.words, solid) };
     let code = format!("#version 430 core
 layout(local_size_x = {SHUFFLE_THREADS}) in;
 layout(std430, binding = 0) readonly buffer Seeds {{ uvec4 seeds[]; }};
@@ -804,17 +817,8 @@ shared uint table[{SHUFFLE_THREADS} * 64];
 {RANDOM}
 uint own;
 int up;
-uint four(uint index) {{ return table[own + index * {SHUFFLE_THREADS}u]; }}
-int entry(int index) {{ index &= 255; return int(four(uint(index >> 2)) >> ((index & 3) << 3) & 255u); }}
-uint two_ways(uint i) {{
-    uint word = four(i) & 0x0f0f0f0fu;
-    return word | (word >> 8 | four(i + 1u & 63u) << 24 & 0x0f000000u) << 4;
-}}
-uint two_pairs(uint i) {{
-    int a = entry(int(i)) + up, b = entry(int(i) + 1) + up;
-    return uint(entry(a) | entry(a + 1) << 8 | entry(b) << 16 | entry(b + 1) << 24);
-}}
-ivec2 above(int x) {{ int at = entry(x) + up; return ivec2(entry(at), entry(at + 1)); }}
+int byte_at(int index) {{ return int(table[own + uint(index >> 2 & 63) * {SHUFFLE_THREADS}u] >> ((index & 3) << 3) & 255u); }}
+{WHOLE_TABLES}ivec2 above(int x) {{ int at = byte_at(x) + up; return ivec2(byte_at(at), byte_at(at + 1)); }}
 // The directions of up to 8 corners behind each other, with 4 bits for each. Those are next to each other in the table.
 uint line(int from, int count) {{
     uint all = 0u;
@@ -829,7 +833,6 @@ uint line(int from, int count) {{
     }}
     return all;
 }}
-uint two_at(int at) {{ return uint(entry(at) & 15 | (entry(at + 1) & 15) << 4); }}
 uvec4 ready;
 uint ready_count, ready_place;
 void put(uint word) {{
@@ -861,10 +864,10 @@ void main() {{
         table[first] ^= (a ^ b) << ((i & 3u) << 3);
         table[second] ^= (a ^ b) << ((other & 3u) << 3);
     }}
-    uvec4 own_layers = names[{octaves}u * 3u + octave];
+    uvec4 own_planes = names[{octaves}u * 3u + octave];
     ivec4 region = ivec4(names[{octaves}u * 4u]);
     int step_size = int(names[{octaves}u * 4u + 1u].x);
-    for (uint layer = own_layers.x; layer < own_layers.y; layer++) {{
+    for (uint layer = own_planes.x; layer < own_planes.y; layer++) {{
         uvec4 what = names[{first_window}u + layer * 2u];
         vec3 layout_of = uintBitsToFloat(names[{first_window}u + layer * 2u + 1u].xyz);
         uint start = seed * {words}u + what.x;
@@ -872,20 +875,6 @@ void main() {{
         ivec2 clear = what.z == 1u ? ivec2(~3) : ivec2(~0);
         ready_count = 0u;
         ready_place = start + 1u;
-        if (cells == 0) {{
-            // One cell for each place of the lattice.
-            result[start] = floatBitsToUint(vec4(offset.xz, height, blend));
-            for (int column = 0; column < region.z; column++) {{
-                int x = int(floor((float(region.x + column * step_size & clear.x) + layout_of.y) * layout_of.x + offset.x));
-                ivec2 west = above(x), east = above(x + 1);
-                for (int row = 0; row < region.w; row++) {{
-                    int z = int(floor((float(region.y + row * step_size & clear.y) + layout_of.z) * layout_of.x + offset.z));
-                    put(two_at(west.x + z) | two_at(west.y + z) << 8 | two_at(east.x + z) << 16 | two_at(east.y + z) << 24);
-                }}
-            }}
-            while ((ready_count & 3u) != 0u) put(0u);
-            continue;
-        }}
         vec2 place = vec2((layout_of.x < 0.0 ? region.xy + (region.zw - 1) * step_size : region.xy) & clear) + layout_of.yz;
         vec2 cell = floor(place * layout_of.x + offset.xz);
         ivec2 base = ivec2(cell);
@@ -901,7 +890,7 @@ void main() {{
         while ((ready_count & 3u) != 0u) put(0u);
     }}
 {whole}}}
-", if chosen { CHOSEN } else { "" }, names = names.len(), seeds = if chosen { "seed_count()" } else { "count" }, seed = if chosen { "seed_at(seed)" } else { "seed" }, words = tables.words / 4);
+", LEFT, names = names.len(), seeds = "seed_count()", seed = "seed_at(seed)", words = tables.words / 4);
     (code, names.concat())
 }
 
@@ -917,6 +906,8 @@ struct Writer<'a> {
     /// What follows from the slope of another noise: the step, which of the sloped noises, and how many blocks further.
     nearby: Vec<(usize, usize, [f32; 2])>,
     solid: Cell<bool>,
+    /// Whether something else already calculated the plain noises.
+    is_lattice: bool,
     /// Whether this is for places that others are moved to, which can be at any height.
     is_elsewhere: bool,
     /// The octaves that are only read at the columns of the region, and the rows of all others.
@@ -1022,6 +1013,14 @@ impl Writer<'_> {
     /// Reads all plain noises, and says where the result of each step is.
     fn read_plain(&self, code: &mut String, numbers: &mut Vec<[f32; 4]>) -> HashMap<usize, String> {
         let mut places = HashMap::new();
+
+        if self.is_lattice {
+            *code += PLANES;
+            places.extend(self.plain.iter().enumerate().map(|(i, plain)| (plain.id, format!("sum_{i}"))));
+            places.extend(self.sloped.iter().enumerate().map(|(i, plain)| (plain.id, format!("slope_{i}.x"))));
+            places.extend(self.nearby.iter().map(|&(id, from, [x, z])| (id, format!("slope_{from}.x + slope_{from}.y * {} + slope_{from}.z * {}", float(x), float(z)))));
+            return places;
+        }
 
         for (list, result, kind, function) in [(&self.plain, "sums", "float", "flat_noise"), (&self.sloped, "slopes", "vec3", "sloped_noise")] {
             if list.is_empty() {
@@ -1205,8 +1204,13 @@ fn renamed(code: &str, prefix: &str) -> String {
     result
 }
 
+/// Where the code that reads finished noise belongs.
+const PLANES: &str = "    // All plain noise.\n";
+
 /// Everything that is needed to write one formula after another.
 struct Functions<'a> {
+    is_lattice: bool,
+    sums: Vec<Sum>,
     program: &'a Program,
     sea_level: i32,
     code: String,
@@ -1236,7 +1240,7 @@ impl Functions<'_> {
             }
         }
 
-        let mut writer = Writer { program, sea_level: self.sea_level, plain: Vec::new(), sloped: Vec::new(), nearby: Vec::new(), solid: Cell::new(false), is_elsewhere, layers: Vec::new(), others: RefCell::default() };
+        let mut writer = Writer { program, sea_level: self.sea_level, plain: Vec::new(), sloped: Vec::new(), nearby: Vec::new(), solid: Cell::new(false), is_lattice: self.is_lattice && !is_elsewhere, is_elsewhere, layers: Vec::new(), others: RefCell::default() };
         let mut code = String::new();
         let used: Vec<String> = needed.iter().enumerate().filter(|(_, needed)| **needed).map(|(id, _)| format!("v{id}")).collect();
 
@@ -1282,6 +1286,22 @@ impl Functions<'_> {
 
         let _ = writeln!(code, "    return v{root};\n}}");
         self.has_solid |= writer.solid.get();
+
+        if writer.is_lattice {
+            let layers = std::mem::take(&mut writer.layers);
+
+            for (list, name, is_sloped) in [(&writer.plain, "sum", false), (&writer.sloped, "slope", true)] {
+                self.sums.extend(list.iter().enumerate().map(|(i, plain)| Sum {
+                    name: format!("{name}_{i}"),
+                    is_sloped,
+                    planes: layers.iter().filter(|layer| (plain.what[0] as usize..plain.what[1] as usize).contains(&layer.row)).map(|layer| {
+                        let [frequency, weight, octave, _] = numbers[layer.row];
+                        Plane { octave: octave as usize, at: 0, frequency, weight, shift: layer.shift, is_column: layer.is_column, is_sloped }
+                    }).collect(),
+                }));
+            }
+        }
+
         self.layers.append(&mut writer.layers);
         self.others.append(writer.others.get_mut());
         self.code += &if is_elsewhere { renamed(&code, &format!("p{root}_")) } else { code };
@@ -1309,12 +1329,26 @@ fn halves(number: i64) -> String {
     format!("uvec2({}u, {}u)", number as u32, (number as u64 >> 32) as u32)
 }
 
-/// Code that estimates the height of the ground, and how many numbers it needs for each octave.
-fn ground(generator: &Generator, program: &Program, region: &Region, corner_memory: usize, numbers: &mut Vec<[f32; 4]>) -> Result<(String, Tables), String> {
-    let mut functions = Functions { program, sea_level: generator.sea_level, code: String::new(), known: Vec::new(), has_solid: false, layers: Vec::new(), others: Vec::new() };
+/// Code that estimates the height of the ground, how many numbers it needs for each octave, and the noise that has to be
+/// finished before for a lattice.
+fn ground(generator: &Generator, program: &Program, region: &Region, corner_memory: usize, numbers: &mut Vec<[f32; 4]>) -> Result<(String, Tables, Vec<Sum>), String> {
+    let mut functions = Functions { is_lattice: region.places.is_some(), sums: Vec::new(), program, sea_level: generator.sea_level, code: String::new(), known: Vec::new(), has_solid: false, layers: Vec::new(), others: Vec::new() };
     functions.write(generator.depth, false, numbers)?;
-    let Functions { code, has_solid, layers, others, .. } = functions;
-    let tables = Tables::new(&layers, &others, has_solid, region, corner_memory, numbers);
+    let Functions { mut code, has_solid, layers, others, mut sums, .. } = functions;
+    let mut tables = Tables::new(&layers, &others, has_solid, region, corner_memory, numbers);
+
+    if let Some(places) = &region.places {
+        for sum in &mut sums {
+            for plane in &mut sum.planes {
+                plane.at = tables.window_words;
+                tables.window_words += places.plane_words() * if sum.is_sloped { 3 } else { 1 };
+            }
+        }
+
+        tables.words += tables.window_words;
+        code = code.replacen(PLANES, &sift::read(&sums, places), 1);
+    }
+
     let fast = fast_functions(program, &program.needed(generator.depth), numbers);
     let cells = fast + &if program.cells.is_empty() {
         String::new()
@@ -1338,7 +1372,7 @@ fn ground(generator: &Generator, program: &Program, region: &Region, corner_memo
     let has = |kind: &dyn Fn(usize) -> bool| layers.iter().any(|layer| numbers[layer.row][3] >= 0.0 && kind(numbers[layer.row][3] as usize)).to_string();
     let (before, after) = NOISE.split_once("// The octaves of a noise").unwrap_or((NOISE, ""));
     let noise = [before, WINDOWS, "// The octaves of a noise", after].concat().replace("WAYS", &ways()).replace("PART", &PART.to_string())
-        .replace("HAS_LATTICE", &has(&|code| code % 64 == 0)).replace("HAS_LINES", &has(&|code| code & 64 == 0)).replace("HAS_CORNERS", &has(&|code| code & 64 != 0))
+        .replace("HAS_LINES", &has(&|code| code & 64 == 0)).replace("HAS_CORNERS", &has(&|code| code & 64 != 0))
         .replace("HEADS", &tables.heads.to_string()).replace("HEAD_ROWS", &tables.head_rows.to_string()).replace("CORNERS", &tables.corners.to_string()).replace("CORNER_ROWS", &tables.corner_rows.to_string()).replace("THREADS", &THREADS.to_string())
         .replace("FLAT_LAYER", &layer("window_perlin", "flat_perlin")).replace("SLOPED_LAYER", &layer("sloped_window", "sloped_perlin")) + &if has_solid { SOLID_NOISE.replace("FLAT_SIZE", &FLAT_SIZE.to_string()) } else { String::new() };
     let unpack = if tables.corners == 0 { "" } else { "    unpack_corners(thread);\n" };
@@ -1377,10 +1411,10 @@ int estimate(ivec2 place) {{
     return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
 }}
 ", whole.max(1), tables.corners.max(1), tables.heads.max(1));
-    Ok((code, tables))
+    Ok((code, tables, sums))
 }
 
-fn look(generator: &Generator, region: &Region, sketch: &Sketch) -> Result<(String, Option<String>, Vec<f32>, Tables), String> {
+fn look(generator: &Generator, region: &Region, sketch: &Sketch) -> Result<(String, Vec<f32>, Tables), String> {
     let mut numbers = Vec::new();
     let across = RANGE + 1;
     let moves = across * across;
@@ -1393,9 +1427,9 @@ fn look(generator: &Generator, region: &Region, sketch: &Sketch) -> Result<(Stri
         return Err("the drawing is so large that only the processor can search".into());
     }
 
-    let (ground, tables) = ground(generator, &generator.glimpse, region, CORNER_MEMORY.min(FAST_MEMORY - used), &mut numbers)?;
+    let (ground, tables, _) = ground(generator, &generator.glimpse, region, CORNER_MEMORY.min(FAST_MEMORY - used), &mut numbers)?;
 
-    let (world, find) = world_of(&generator.glimpse, "seed_at(seed)");
+    let (world, find) = world_of(&generator.glimpse, "seed_at(slot)");
     let look = format!("#version 430 core
 layout(local_size_x = {THREADS}) in;
 struct Probe {{ ivec4 what; ivec4 cells; ivec4 weight_depth; }};
@@ -1411,7 +1445,7 @@ layout(location = 5) uniform uint most_results;
 layout(std140, binding = 0) uniform Numbers {{ vec4 numbers[{}]; }};
 layout(location = 6) uniform ivec2 origin;
 layout(location = 7) uniform int columns;
-{CHOSEN}{CLOSE}// The ground at the cells of the grid, two in one number. The highest bit of each half says that it is known, or that it
+{LEFT}// The ground at the cells of the grid, two in one number. The highest bit of each half says that it is known, or that it
 // is in the queue.
 shared uint heights[{}];
 shared uint queue[{queue}];
@@ -1462,15 +1496,10 @@ float rate(int kind, int height, int sides, int wanted, int off, float depth) {{
 }}
 void main() {{
     uint thread = gl_LocalInvocationID.x;
-    uint seed = gl_WorkGroupID.x;
-    if (most_close != 0u) {{
-        // Only for what the fine sieve left.
-        list = seed * 9u;
-        if (seed >= min(left_seeds, most_close)) return;
-        seed = close[list] & 65535u;
-    }}
-    if (seed >= seed_count()) return;
-    start = seed * {}u;
+    uint slot = gl_WorkGroupID.x;
+    if (slot >= seed_count()) return;
+    list = slot * 9u;
+    start = slot * {}u;
     {find}
     fetch(thread);
     for (uint i = thread; i < {}u; i += {THREADS}u) heights[i] = 0u;
@@ -1551,37 +1580,10 @@ void main() {{
     for (uint i = thread; i < alive; i += {THREADS}u) atomicMax(best, uint(clamp(scores[now][i], 0.0, 1.0) * 1048575.0) << 8 | uint(moves[now][i]));
     barrier();
     if (thread == 0u) {{
-        uint slot = atomicAdd(found, 1u);
-        if (slot < most_results) results[slot] = uvec4(seed_at(seed), best & 255u, best >> 8, score_at(seed) << 16 | (most_close == 0u ? 0u : close[list] >> 16));
+        uint place = atomicAdd(found, 1u);
+        if (place < most_results) results[place] = uvec4(seed_at(slot), best & 255u, best >> 8, score_at(slot) << 16 | (most_close == 0u ? 0u : close[list] >> 16));
     }}
 }}
 ", numbers.len(), cells / 2, generator.sea_level, tables.words, cells / 2);
-    let fine = sketch.lattice(FINE_STEP, FINE_CELLS).map(|lattice| sift_with(&ground, numbers.len(), generator.sea_level, FINE_STEP, ((lattice.columns * lattice.rows) as usize).next_multiple_of(256), &format!("layout(location = 0) uniform uint count;
-{world}{CHOSEN}layout(std430, binding = 7) buffer Close {{ uint left_seeds; uint groups[3]; uint both[{BOTH_SCORES} * {BOTH_SCORES}]; uint close[]; }};
-layout(location = 6) uniform uint most;
-// Moves that are this much worse than the best one still get a look.
-layout(location = 8) uniform float margin;
-// Whether to count which scores seeds have in both sieves.
-layout(location = 9) uniform bool learns;
-shared uint bits[8];
-"), &format!("    uint seed = gl_WorkGroupID.x;
-    if (seed >= seed_count()) return;
-    start = seed * {}u;
-    {find}
-    if (thread < 8u) bits[thread] = 0u;
-", tables.words), &format!("    if (thread == 0u && learns) atomicAdd(both[(score_at(seed) * {BOTH_SCORES}u >> 16) * {BOTH_SCORES}u + (best * {BOTH_SCORES}u >> 16)], 1u);
-    if (best < needed) return;
-    for (uint move = thread; move < {moves}u; move += {THREADS}u) {{
-        if (float(scores[move]) >= float(best) - margin * 65535.0) atomicOr(bits[move >> 5], 1u << (move & 31u));
-    }}
-    barrier();
-    if (thread == 0u) {{
-        uint slot = atomicAdd(left_seeds, 1u);
-        if (slot >= most) return;
-        close[slot * 9u] = seed | best << 16;
-        for (uint i = 0u; i < 8u; i++) close[slot * 9u + 1u + i] = bits[i];
-        atomicMax(groups[0], slot + 1u);
-    }}
-")));
-    Ok((look, fine, numbers.concat(), tables))
+    Ok((look, numbers.concat(), tables))
 }
