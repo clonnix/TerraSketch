@@ -1498,7 +1498,7 @@ fn ground(generator: &Generator, program: &Program, region: &Region, corner_memo
     let mut places = region.places;
 
     if let Some(places) = &mut places {
-        *places = places.split_for(&sums, !tables.whole.is_empty()).ok_or("there is not enough fast memory")?;
+        *places = places.split_for(&sums).ok_or("there is not enough fast memory")?;
 
         for sum in &mut sums {
             for plane in &mut sum.planes {

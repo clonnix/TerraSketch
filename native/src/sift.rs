@@ -7,10 +7,19 @@ use crate::gpu::{FAST_MEMORY, POSITIONS, SEEDS, THREADS, WHOLE_TABLES, float};
 use crate::kernel::Kernel;
 use crate::program::Program;
 use crate::search::RANGE;
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 /// Threads that shuffle at the same time. Each one has a table of its own in the fast memory.
 pub const SHUFFLE_THREADS: usize = 32;
+/// Teams of so many threads that read the same tables and share the noise that is made from them. One team mostly waits for
+/// what it reads, and a second one hardly needs more memory. More of them were slower on a real card.
+const TEAMS: usize = 2;
+/// That only helps when there is enough to share: so many columns of noise for every table.
+const SHARED_COLUMNS: usize = 35;
+/// How many cells there is room for then, and the most memory of a group in bytes. With more, a card has room for too few.
+const TEAM_CELLS: usize = 7;
+const TEAM_MEMORY: usize = 24 << 10;
 /// Numbers in the fast memory for each of them, for the places where the last lookups of every column start. Then the table
 /// itself is not needed anymore, and the directions can take its place.
 const MOST_BASES: usize = 16;
@@ -60,26 +69,51 @@ pub struct Places {
 /// What has to be in the fast memory for every thread that shuffles. A card has about 100 KB of that for each of its units, so
 /// how many seeds those work on at once only depends on this. With too few, they mostly wait for their own results.
 struct Room {
-    /// Whether the places where the last lookups start are in there instead of the table itself.
-    keeps_bases: bool,
+    teams: usize,
+    extra: Extra,
     /// How many cells there is room for.
     cells: usize,
 }
 
+/// What else is in there, so less has to be calculated for every lookup.
+#[derive(Clone, Copy, PartialEq)]
+enum Extra {
+    Nothing,
+    /// The places where the last lookups of every column start. The table itself is not needed after that.
+    Bases,
+    /// A second table with the directions.
+    Ways,
+}
+
 impl Places {
     /// Splits the rows into strips. Each of those is calculated on its own, so it needs less memory.
-    pub fn split_for(mut self, sums: &[Sum], has_whole: bool) -> Option<Self> {
+    pub fn split_for(mut self, sums: &[Sum]) -> Option<Self> {
         self.strip = self.rows.div_ceil(self.rows.div_ceil(MOST_ROWS)).next_multiple_of(4);
-        self.room(sums, has_whole).map(|_| self)
+        self.room(sums).map(|_| self)
     }
 
-    fn room(&self, sums: &[Sum], has_whole: bool) -> Option<Room> {
+    fn room(&self, sums: &[Sum]) -> Option<Room> {
         let planes = || sums.iter().flat_map(|sum| &sum.planes);
-        let most_planes = planes().map(|plane| planes().filter(|other| other.octave == plane.octave).count()).max().unwrap_or(0);
-        // A table that is needed as a whole has to stay.
-        let keeps_bases = !has_whole && most_planes * self.columns <= MOST_BASES;
-        let used = 64 + self.strip + if keeps_bases { most_planes * self.columns } else { 0 };
-        (used * SHUFFLE_THREADS * 4 < FAST_MEMORY).then_some(Room { keeps_bases, cells: MOST_CELLS })
+        let of_octave = |octave: usize| planes().filter(move |plane| plane.octave == octave);
+        let most_planes = planes().map(|plane| of_octave(plane.octave).count()).max().unwrap_or(0);
+        let octaves = planes().map(|plane| plane.octave).collect::<BTreeSet<_>>().len().max(1);
+        // Slopes are about as much work as the noise itself.
+        let columns = planes().map(|plane| if plane.is_sloped { 2 } else { 1 }).sum::<usize>() * self.columns * self.rows.div_ceil(self.strip);
+        let (teams, cells) = if columns / octaves < SHARED_COLUMNS { (1, MOST_CELLS) } else { (TEAMS, TEAM_CELLS) };
+        let kinds = if planes().any(|plane| plane.is_sloped) { 2 } else { 1 };
+        let bases = most_planes * self.columns;
+        let size = |extra: usize| (64 + extra + teams * (self.strip + kinds * (cells + 1))) * SHUFFLE_THREADS * 4;
+        let extra = if teams == 1 {
+            if bases <= MOST_BASES { Extra::Bases } else { Extra::Nothing }
+        } else if size(bases) <= TEAM_MEMORY {
+            Extra::Bases
+        } else if size(64) <= TEAM_MEMORY {
+            Extra::Ways
+        } else {
+            Extra::Nothing
+        };
+        let used = size(match extra { Extra::Nothing => 0, Extra::Bases => bases, Extra::Ways => 64 });
+        (used <= FAST_MEMORY).then_some(Room { teams, extra, cells })
     }
 
     /// The rows of a column fill whole numbers, with four of them in each.
@@ -214,6 +248,9 @@ uint directions_of(uint a) {
 // Those for four corners that are next to each other.
 uint directions(int index) {
     uint at = uint(index) << 3;
+#ifdef KEEPS_WAYS
+    return after(ways_of[own | at + 32u & 0x7e0u], ways_of[own | at & 0x7e0u], index << 3 & 31);
+#endif
     uint four = after(table[own | at + 32u & 0x7e0u], table[own | at & 0x7e0u], index << 3 & 31);
 #ifdef KEEPS_BASES
     return four;
@@ -221,8 +258,8 @@ uint directions(int index) {
     return directions_of(four);
 #endif
 }
-void find_directions() {
-    for (uint i = 0u; i < 64u; i++) table[own | i << 5] = directions_of(table[own | i << 5]);
+void find_directions(uint team) {
+    for (uint i = team; i < 64u; i += TEAMSu) WAYS_TABLE[own | i << 5] = directions_of(table[own | i << 5]);
 }
 // A whole number in the lowest digits of one with a fraction, which is a lot faster than the usual way.
 const float WHOLE = 12582912.0;
@@ -294,7 +331,7 @@ void find_rows(ivec2 clear, int lowest) {
     for (int row = 0; row < ROWS; row++) {
         float middle;
         int cell = split((float(origin.y + (first_row + row) * step_size & clear.y) + layer.z) * layer.x + start.z, middle);
-        rows[own | uint(row) << 5] = uint(cell - lowest & 255) | uint(whole(blend_of(middle) * 4095.0)) << 8 | uint(whole((middle + 0.5) * 4095.0)) << 20;
+        rows[mine | uint(row) << SHIFTu] = uint(cell - lowest & 255) | uint(whole(blend_of(middle) * 4095.0)) << 8 | uint(whole((middle + 0.5) * 4095.0)) << 20;
     }
 }
 // A corner is two numbers with 16 bits in one.
@@ -329,30 +366,30 @@ void write_plane(uint first, uint first_base, int most_corners, ivec2 clear, boo
             for (int i = 0; i < most_corners; i += 4) {
                 uvec4 ways = uvec4(directions(base.x + i), directions(base.y + i), directions(base.z + i), directions(base.w + i));
                 ivec4 even = corners(ways, is_sloped), odd = corners(ways >> 8, is_sloped);
-                uint at = own | uint(i) << 5;
+                uint at = mine | uint(i) << SHIFTu;
                 edges[at] = uint(even.x & 0xffff | even.y << 16);
-                edges[at + 32u] = uint(odd.x & 0xffff | odd.y << 16);
-                edges[at + 64u] = uint(even.x + 32768) >> 16 | uint(even.y + 32768) & 0xffff0000u;
-                edges[at + 96u] = uint(odd.x + 32768) >> 16 | uint(odd.y + 32768) & 0xffff0000u;
+                edges[at + LINEu] = uint(odd.x & 0xffff | odd.y << 16);
+                edges[at + LINEu * 2u] = uint(even.x + 32768) >> 16 | uint(even.y + 32768) & 0xffff0000u;
+                edges[at + LINEu * 3u] = uint(odd.x + 32768) >> 16 | uint(odd.y + 32768) & 0xffff0000u;
                 if (is_sloped) {
                     slope_edges[at] = uint(even.z & 0xffff | even.w << 16);
-                    slope_edges[at + 32u] = uint(odd.z & 0xffff | odd.w << 16);
-                    slope_edges[at + 64u] = uint(even.z + 32768) >> 16 | uint(even.w + 32768) & 0xffff0000u;
-                    slope_edges[at + 96u] = uint(odd.z + 32768) >> 16 | uint(odd.w + 32768) & 0xffff0000u;
+                    slope_edges[at + LINEu] = uint(odd.z & 0xffff | odd.w << 16);
+                    slope_edges[at + LINEu * 2u] = uint(even.z + 32768) >> 16 | uint(even.w + 32768) & 0xffff0000u;
+                    slope_edges[at + LINEu * 3u] = uint(odd.z + 32768) >> 16 | uint(odd.w + 32768) & 0xffff0000u;
                 }
             }
         }
         for (int word = 0; word < COLUMN_WORDS; word++) {
             uint value = 0u, east = 0u, south = 0u;
             for (int k = 0; k < 4; k++) {
-                uint row = rows[own | uint(word * 4 + k) << 5];
+                uint row = rows[mine | uint(word * 4 + k) << SHIFTu];
                 int cell = int(row & 255u), blend = int(row >> 8 & 4095u), rest = 4096 - blend, behind = int(row >> 20);
                 ivec4 low, high;
                 if (HAS_CORNERS && most_corners > 0) {
-                    uint at = own | uint(cell) << 5;
+                    uint at = mine | uint(cell) << SHIFTu;
                     low.xy = corner_of(edges[at]);
-                    high.xy = corner_of(edges[at + 32u]);
-                    if (is_sloped) { low.zw = corner_of(slope_edges[at]); high.zw = corner_of(slope_edges[at + 32u]); }
+                    high.xy = corner_of(edges[at + LINEu]);
+                    if (is_sloped) { low.zw = corner_of(slope_edges[at]); high.zw = corner_of(slope_edges[at + LINEu]); }
                 } else if (HAS_PLACES) {
                     uvec4 ways = uvec4(directions(base.x + cell), directions(base.y + cell), directions(base.z + cell), directions(base.w + cell));
                     ivec4 sum = corners(ways & 0xffu | ways << 8 & 0xff0000u, is_sloped);
@@ -414,7 +451,7 @@ impl Shuffle<'_> {
         }
 
         let places = &self.places;
-        let room = places.room(self.sums, !self.whole_code.is_empty())?;
+        let room = places.room(self.sums)?;
         let octaves = names.len() / 3;
         let mut planes: Vec<&Plane> = self.sums.iter().flat_map(|sum| &sum.planes).collect();
         // Those with corners and those with slopes are always together, so the threads take the same way.
@@ -442,20 +479,22 @@ impl Shuffle<'_> {
         }
 
         let most_corners = corners.iter().copied().max().unwrap_or(0);
+        let Room { teams, extra, .. } = room;
         let memory = |name: &str, kind: &str, count: usize| if count == 0 { format!("{kind} {name}[1];\n") } else { format!("shared {kind} {name}[{}];\n", SHUFFLE_THREADS * count) };
-        let Room { keeps_bases, .. } = room;
+        let (line, shift) = (SHUFFLE_THREADS * teams, 5 + teams.ilog2());
+        let (keeps_bases, keeps_ways) = (extra == Extra::Bases, extra == Extra::Ways);
         let has_slopes = planes.iter().any(|plane| plane.is_sloped);
         let rows = places.strip;
         let edges = most_corners.next_multiple_of(4);
-        let shared = memory("table", "uint", 64) + &memory("bases", "uint", if keeps_bases { most_planes * places.columns } else { 0 })
-            + &memory("rows", "uint", rows)
-            + &memory("edges", "uint", edges) + &memory("slope_edges", "uint", if has_slopes { edges } else { 0 });
+        let shared = memory("table", "uint", 64) + &memory("ways_of", "uint", if keeps_ways { 64 } else { 0 }) + &memory("bases", "uint", if keeps_bases { most_planes * places.columns } else { 0 })
+            + &memory("rows", "uint", rows * teams)
+            + &memory("edges", "uint", edges * teams) + &memory("slope_edges", "uint", if has_slopes { edges * teams } else { 0 });
         let noise = NOISE.replace("SLOPE_PART", &((4096.0 * SLOPE_GAIN / VALUE_GAIN) as i32).to_string()).replace("VALUE_SCALE", &float(VALUE_GAIN * 128.0)).replace("SLOPE_SCALE", &float(SLOPE_GAIN * 128.0))
             .replace("HAS_CORNERS", &(most_corners > 0).to_string()).replace("HAS_PLACES", &corners.contains(&0).to_string())
             .replace("COLUMN_WORDS", &places.column_words().to_string()).replace("PLANE_WORDS", &places.plane_words().to_string())
             .replace("COLUMNS", &places.columns.to_string()).replace("ROWS", &rows.to_string())
-            .replace("step_size", &places.step.to_string());
-        let find_bases = if keeps_bases { format!("    for (uint i = own_planes.x, many = 0u; i < own_planes.y; i += {strips}u) {{
+            .replace("step_size", &places.step.to_string()).replace("SHIFTu", &format!("{shift}u")).replace("WAYS_TABLE", if keeps_ways { "ways_of" } else { "table" }).replace("TEAMSu", &format!("{teams}u")).replace("LINEu", &format!("{line}u"));
+        let find_bases = if keeps_bases { format!("    for (uint i = own_planes.x + team * {strips}u, many = team * {}u; i < own_planes.y && works; i += {strips}u * {teams}u, many += {}u) {{
         layer = vec4(uintBitsToFloat(names[{first_plane}u + i * 2u].xyz), 0.0);
         int clear = int(names[{first_plane}u + i * 2u + 1u].y);
         for (int column = 0; column < {}; column++, many++) {{
@@ -465,12 +504,14 @@ impl Shuffle<'_> {
             bases[own | many << 5] = uint(west.x | west.y << 8 | east.x << 16 | east.y << 24);
         }}
     }}
-    find_directions();
-", places.columns, places.step) } else { String::new() };
-        let head = format!("{HEAD}{}", if keeps_bases { "#define KEEPS_BASES\n" } else { "" });
+    barrier();
+    if (works) find_directions(team);
+    barrier();
+", places.columns, places.columns * (teams - 1), places.columns, places.step) } else if keeps_ways { "    if (works) find_directions(team);\n    barrier();\n".to_string() } else { String::new() };
+        let head = format!("{HEAD}{}", if keeps_bases { "#define KEEPS_BASES\n" } else if keeps_ways { "#define KEEPS_WAYS\n" } else { "" });
         let sloped = if has_slopes { "what.z == 1u" } else { "false" };
         let Self { chosen, count, seed, whole_code, .. } = self;
-        let code = format!("{head}layout(local_size_x = {SHUFFLE_THREADS}) in;
+        let code = format!("{head}layout(local_size_x = {line}) in;
 // Written four at a time, because every single write is a lot of work for the memory.
 layout(std430, binding = 1) writeonly buffer Tables {{ uvec4 result[]; }};
 layout(std140, binding = 0) uniform Names {{ uvec4 names[{names}]; }};
@@ -478,13 +519,17 @@ layout(location = 0) uniform uint count;
 layout(location = 4) uniform ivec2 origin;
 {chosen}// All threads work on the same place of their own table at the same time. The numbers of different threads are next to each
 // other, because a card can only read numbers together that are.
-{shared}uint own;
+{shared}// Which seed a thread works on, and its own place in what only its team uses.
+uint own, mine;
 {SEEDS}{POSITIONS}{RANDOM}{noise}{whole_functions}
 void main() {{
     uint octave = gl_WorkGroupID.x;
-    own = gl_LocalInvocationID.x;
+    mine = gl_LocalInvocationID.x;
+    own = mine & 31u;
+    uint team = mine >> 5;
     uint seed = gl_WorkGroupID.y * {SHUFFLE_THREADS}u + own;
-    if (seed >= {count}) return;
+    bool works = seed < {count};
+    if (works) {{
     uvec4 state = names[octave * 3u] ^ positions({seed});
     a_low = state.x; a_high = state.y; b_low = state.z; b_high = state.w;
     if (names[octave * 3u + 2u].x == 1u) {{ next(); next(); }}
@@ -492,12 +537,14 @@ void main() {{
     uvec2 high = next_two();
     state = names[octave * 3u + 1u] ^ uvec4(low, high);
     a_low = state.x; a_high = state.y; b_low = state.z; b_high = state.w;
+    }}
     vec3 offset;
     offset.x = next_offset();
     offset.y = next_offset();
     offset.z = next_offset();
     up = int(offset.y);
     float height = fract(offset.y), blend = height * height * height * (height * (height * 6.0 - 15.0) + 10.0);
+    if (works && team == 0u) {{
     for (uint i = 0u; i < 64u; i++) table[own | i << 5] = i * 0x04040404u + 0x03020100u;
     for (uint i = 0u; i < 256u; i += 4u) {{
         uint at = own | i << 3;
@@ -507,20 +554,22 @@ void main() {{
         word |= take(i + 3u, at, 24);
         table[at] = word;
     }}
+    }}
+    barrier();
     uvec4 own_planes = names[{octaves}u * 3u + octave];
     // Cells are found by rounding to the closest whole number, so everything moves by half of one.
     start = offset - 0.5;
     level = vec2(1.0 - blend, blend);
     rise = vec2(height, height - 1.0);
-{find_bases}
-    for (uint i = own_planes.x; i < own_planes.y; i++) {{
+{whole_code}{find_bases}
+    for (uint i = own_planes.x + team; i < own_planes.y && works; i += {teams}u) {{
         uvec4 one = names[{first_plane}u + i * 2u], what = names[{first_plane}u + i * 2u + 1u];
         layer = vec4(uintBitsToFloat(one.xyz), 0.0);
         first_row = int(what.w >> 16);
         write_plane(seed * {words}u + one.w, (what.w & 65535u) * {columns}u, int(what.x), ivec2(what.y), {sloped});
     }}
-{whole_code}}}
-", whole_functions = if whole_code.is_empty() { String::new() } else { format!("int byte_at(int index) {{ return entry(index); }}\n{WHOLE_TABLES}") }, names = names.len(), words = self.words, columns = places.columns);
+}}
+", whole_code = if whole_code.is_empty() { String::new() } else { format!("    if (works && team == 0u) {{\n{whole_code}    }}\n") }, whole_functions = if whole_code.is_empty() { String::new() } else { format!("int byte_at(int index) {{ return entry(index); }}\n{WHOLE_TABLES}") }, names = names.len(), words = self.words, columns = places.columns);
         Some((code, names.concat()))
     }
 }
