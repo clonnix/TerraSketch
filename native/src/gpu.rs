@@ -534,7 +534,7 @@ pub fn write(generator: &Generator, sketch: &Sketch) -> Result<Shaders, String> 
         let all = [(Stage::Rough, rough, SIEVE_STEP, SIEVE_CELLS), (Stage::Fine, &generator.glimpse, FINE_STEP, FINE_CELLS), (Stage::Exact, &generator.glimpse, EXACT_STEP, EXACT_CELLS)];
 
         for (made, (stage, program, every_cell, cells)) in made.iter_mut().zip(all) {
-            *made = sketch.lattice(every_cell, cells).map(|lattice| sieve(generator, program, &lattice, stage)).transpose()?.flatten();
+            *made = sketch.lattice(every_cell, cells).and_then(|lattice| sieve(generator, program, &lattice, stage).ok());
 
             // Every one needs what the one before it left.
             if made.is_none() {
@@ -555,16 +555,17 @@ enum Stage {
 }
 
 /// Makes both programs of a sieve. `chosen` is for finding the seeds, `words` for the numbers of a seed, and the others are
-/// what the second program does besides looking. None if there is not enough fast memory.
-fn sieve(generator: &Generator, program: &Program, lattice: &Lattice, stage: Stage) -> Result<Option<Sieve>, String> {
+/// what the second program does besides looking.
+fn sieve(generator: &Generator, program: &Program, lattice: &Lattice, stage: Stage) -> Result<Sieve, String> {
     let is_rough = stage == Stage::Rough;
-    let places = Places { origin: [lattice.origin_x, lattice.origin_z], columns: lattice.columns as usize, rows: lattice.rows as usize, step: lattice.step };
+    let places = Places { origin: [lattice.origin_x, lattice.origin_z], columns: lattice.columns as usize, rows: lattice.rows as usize, step: lattice.step, strip: 0 };
     let usual: Vec<f32> = generator.steps.iter().map(|step| step.1).collect();
     // Every second move is like the black fields of a chess board: at a place of the rough lattice, or in the middle of four.
     let kernel = Kernel::new(lattice, &usual, generator.sea_level as f32, if is_rough { &[0.0, 0.5] } else { &[0.0] });
     let region = Region { origin: places.origin, columns: lattice.columns, rows: lattice.rows, step: lattice.step, places: Some(places), kernel: Some(&kernel) };
     let mut numbers = Vec::new();
-    let (ground, tables, sums, pictures) = ground(generator, program, &region, 0, &mut numbers)?;
+    let (ground, tables, Lattices { sums, pictures, places }) = ground(generator, program, &region, 0, &mut numbers)?;
+    let places = places.unwrap_or_default();
     let solid = if tables.size == SOLID_SIZE { SOLID_TABLE } else { "" };
     let whole_code = if tables.whole.is_empty() { String::new() } else { whole_table(tables.words, solid) };
     let listed = match stage {
@@ -582,7 +583,7 @@ fn sieve(generator: &Generator, program: &Program, lattice: &Lattice, stage: Sta
         seed: listed.2,
         whole: &|octave| tables.place_of(octave),
         whole_code: &whole_code,
-    }.write() else { return Ok(None) };
+    }.write() else { return Err("there is not enough fast memory".into()) };
     let (world, find) = world_of(program, listed.2);
     let (buffers, begin, end) = if is_rough {
         (format!("layout(std430, binding = 5) buffer Chosen {{ uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[{SIEVE_SCORES}]; uint chosen[]; }};
@@ -656,7 +657,7 @@ shared uint bits[8];
         end: &end,
     }.write();
     numbers.resize(numbers.len().max(1), [0.0; 4]);
-    Ok(Some(Sieve { shuffle, sift, octaves: program.octaves, words: tables.words, names, numbers: numbers.concat(), tables: pictures }))
+    Ok(Sieve { shuffle, sift, octaves: program.octaves, words: tables.words, names, numbers: numbers.concat(), tables: pictures })
 }
 
 /// The columns that a program looks at.
@@ -1445,6 +1446,13 @@ fn halves(number: i64) -> String {
     format!("uvec2({}u, {}u)", number as u32, (number as u64 >> 32) as u32)
 }
 
+/// What only programs for a lattice have: finished noise, pictures, and how the places are split.
+struct Lattices {
+    sums: Vec<Sum>,
+    pictures: Vec<Table>,
+    places: Option<Places>,
+}
+
 /// How a program knows its pictures.
 fn describe(pictures: &[Table]) -> String {
     pictures.iter().enumerate().map(|(i, table)| format!("layout(binding = {i}) uniform {} table_{i};\n", match table.kind {
@@ -1456,13 +1464,17 @@ fn describe(pictures: &[Table]) -> String {
 
 /// Code that estimates the height of the ground, how many numbers it needs for each octave, and the noise that has to be
 /// finished before for a lattice.
-fn ground(generator: &Generator, program: &Program, region: &Region, corner_memory: usize, numbers: &mut Vec<[f32; 4]>) -> Result<(String, Tables, Vec<Sum>, Vec<Table>), String> {
+fn ground(generator: &Generator, program: &Program, region: &Region, corner_memory: usize, numbers: &mut Vec<[f32; 4]>) -> Result<(String, Tables, Lattices), String> {
     let mut functions = Functions { is_lattice: region.places.is_some(), sums: Vec::new(), steps: &generator.steps, kernel: region.kernel, tables: Vec::new(), program, sea_level: generator.sea_level, code: String::new(), known: Vec::new(), has_solid: false, layers: Vec::new(), others: Vec::new() };
     functions.write(generator.depth, false, numbers)?;
     let Functions { mut code, has_solid, layers, others, mut sums, tables: pictures, .. } = functions;
     let mut tables = Tables::new(&layers, &others, has_solid, region, corner_memory, numbers);
 
-    if let Some(places) = &region.places {
+    let mut places = region.places;
+
+    if let Some(places) = &mut places {
+        *places = places.split_for(&sums, !tables.whole.is_empty()).ok_or("there is not enough fast memory")?;
+
         for sum in &mut sums {
             for plane in &mut sum.planes {
                 plane.at = tables.window_words;
@@ -1541,7 +1553,7 @@ int pairs(int octave, int index) {{ return int(four(octave, 64 + (index >> 1)) >
 {noise}
 {cells}{pictures}{code}
 {estimate}", whole.max(1), tables.corners.max(1), tables.heads.max(1), pictures = describe(&pictures));
-    Ok((code, tables, sums, pictures))
+    Ok((code, tables, Lattices { sums, pictures, places }))
 }
 
 fn look(generator: &Generator, region: &Region, sketch: &Sketch) -> Result<(String, Vec<f32>, Tables), String> {

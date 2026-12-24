@@ -17,6 +17,8 @@ const MOST_BASES: usize = 64;
 /// Long waves have the same corners for many places, so what those add to a column is calculated first. This many cells
 /// in one direction are possible, as long as that saves some work.
 const MOST_CELLS: usize = 24;
+/// Fewer are not enough for most waves.
+const USUAL_CELLS: usize = 12;
 /// About how many steps three cells of a column are, and how many more four places need without them.
 const CORNER_WORK: usize = 137;
 const PLACE_WORK: usize = 340;
@@ -45,28 +47,62 @@ pub struct Sum {
 }
 
 /// Which places there are.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Places {
     pub origin: [i32; 2],
     pub columns: usize,
     pub rows: usize,
     pub step: i32,
+    /// How many rows are calculated at once.
+    pub strip: usize,
+}
+
+/// What has to be in the fast memory for every thread that shuffles.
+struct Room {
+    /// Whether the places where the last lookups start are in there instead of the table itself.
+    keeps_bases: bool,
+    /// How many cells there is room for.
+    cells: usize,
 }
 
 impl Places {
+    /// Splits the rows into as few strips as possible. Each of those is calculated on its own, so it needs less memory. None
+    /// if that is still too much.
+    pub fn split_for(mut self, sums: &[Sum], has_whole: bool) -> Option<Self> {
+        (1..=4).find_map(|strips| {
+            self.strip = self.rows.div_ceil(strips).next_multiple_of(4);
+            self.room(sums, has_whole).filter(|room| strips == 4 || room.cells >= USUAL_CELLS).map(|_| self)
+        })
+    }
+
+    fn room(&self, sums: &[Sum], has_whole: bool) -> Option<Room> {
+        let planes = || sums.iter().flat_map(|sum| &sum.planes);
+        let most_planes = planes().map(|plane| planes().filter(|other| other.octave == plane.octave).count()).max().unwrap_or(0);
+        // A table that is needed as a whole has to stay.
+        let keeps_bases = !has_whole && most_planes * self.columns <= MOST_BASES;
+        let kinds = if planes().any(|plane| plane.is_sloped) { 2 } else { 1 };
+        let used = if keeps_bases { 64 + most_planes * self.columns } else { 128 } + self.strip * 2 * kinds;
+        let left = (FAST_MEMORY / 4 / SHUFFLE_THREADS).checked_sub(used)?;
+        Some(Room { keeps_bases, cells: MOST_CELLS.min(left / 2 / kinds / 3 * 3) })
+    }
+
     /// The rows of a column fill whole numbers, with four of them in each.
     fn column_words(&self) -> usize {
-        self.rows.div_ceil(4)
+        self.strip / 4
+    }
+
+    fn strip_words(&self) -> usize {
+        (self.columns * self.column_words()).next_multiple_of(4)
     }
 
     pub fn plane_words(&self) -> usize {
-        (self.columns * self.column_words()).next_multiple_of(4)
+        self.strip_words() * self.rows.div_ceil(self.strip)
     }
 
     /// How many corners a column has at most, if that is less work than calculating those of every place, and if there is
     /// memory for so many cells.
     fn corners(&self, plane: &Plane, most_cells: usize) -> usize {
-        let cells = (((self.rows - 1) as i32 * self.step + 3) as f32 * plane.frequency.abs()) as usize + 2;
+        let cells = (((self.strip - 1) as i32 * self.step + 3) as f32 * plane.frequency.abs()) as usize + 2;
         if cells <= most_cells && cells.div_ceil(3) * CORNER_WORK < self.column_words() * PLACE_WORK { cells + 1 } else { 0 }
     }
 }
@@ -79,7 +115,8 @@ pub fn read(sums: &[Sum], places: &Places) -> String {
         return code;
     }
 
-    let _ = writeln!(code, "    first_word = start + uint(lattice.x * {} + (lattice.y >> 2));\n    turn = (lattice.y & 3) << 3;", places.column_words());
+    let (row, strip) = if places.strip < places.rows { (format!("lattice.y % {}", places.strip), format!("lattice.y / {} * {} + ", places.strip, places.strip_words())) } else { ("lattice.y".into(), String::new()) };
+    let _ = writeln!(code, "    int row = {row};\n    first_word = start + uint({strip}lattice.x * {} + (row >> 2));\n    turn = (row & 3) << 3;", places.column_words());
     // Whole numbers are added up faster, because only the sum has to become one with a fraction.
     let one = |sum: &Sum, part: usize| {
         let gain = if part == 0 { VALUE_GAIN } else { SLOPE_GAIN };
@@ -206,6 +243,8 @@ int high_of(int both) { return both + 32768 >> 16; }
 
 vec4 layer;
 vec3 start;
+// Which row this strip starts with.
+int first_row;
 // How much the corners below and above count, and how far those are from height 0.
 vec2 level, rise;
 // How much a step of a direction counts, to the east, up, and to the south. The four are the corners in the west below and
@@ -254,7 +293,7 @@ ivec4 corners(uvec4 ways, bool is_sloped) {
 void find_rows(ivec2 clear, int lowest, bool is_sloped) {
     for (int row = 0; row < ROWS; row++) {
         float middle;
-        int cell = split((float(origin.y + row * step_size & clear.y) + layer.z) * layer.x + start.z, middle);
+        int cell = split((float(origin.y + (first_row + row) * step_size & clear.y) + layer.z) * layer.x + start.z, middle);
         float blend = blend_of(middle), rest = 1.0 - blend;
         vec2 far = vec2(middle + 0.5, middle - 0.5);
         uint at = own | uint(row) << 5;
@@ -277,7 +316,7 @@ void write_plane(uint first, uint first_base, int most_corners, ivec2 clear, boo
     int lowest = 0;
     if (HAS_CORNERS && most_corners > 0) {
         float unused;
-        int z = layer.x < 0.0 ? origin.y + LAST_ROW & clear.y : origin.y & clear.y;
+        int z = origin.y + (layer.x < 0.0 ? first_row + ROWS - 1 : first_row) * step_size & clear.y;
         lowest = split((float(z) + layer.z) * layer.x + start.z, unused);
     }
     find_rows(clear, lowest, is_sloped);
@@ -378,40 +417,39 @@ impl Shuffle<'_> {
             }
         }
 
+        let places = &self.places;
+        let room = places.room(self.sums, !self.whole_code.is_empty())?;
         let octaves = names.len() / 3;
         let mut planes: Vec<&Plane> = self.sums.iter().flat_map(|sum| &sum.planes).collect();
         // Those with corners and those with slopes are always together, so the threads take the same way.
         planes.sort_by_key(|plane| plane.octave);
 
+        let strips = places.rows.div_ceil(places.strip);
+
         for octave in 0..octaves {
-            let first = planes.partition_point(|plane| plane.octave < octave);
-            let end = planes.partition_point(|plane| plane.octave <= octave);
+            let first = planes.partition_point(|plane| plane.octave < octave) * strips;
+            let end = planes.partition_point(|plane| plane.octave <= octave) * strips;
             names.push([first as u32, end as u32, (self.whole)(octave), 0]);
         }
 
         let first_plane = names.len();
-        let places = &self.places;
-        let has_slopes = planes.iter().any(|plane| plane.is_sloped);
-        let most_planes = (0..octaves).map(|octave| planes.iter().filter(|plane| plane.octave == octave).count()).max().unwrap_or(0);
-        // A table that is needed as a whole has to stay.
-        let keeps_bases = self.whole_code.is_empty() && most_planes * places.columns <= MOST_BASES;
-        let rows = places.column_words() * 4;
-        let kinds = if has_slopes { 2 } else { 1 };
-        // Everything else that has to be in the fast memory, in numbers for every thread.
-        let used = if keeps_bases { 64 + most_planes * places.columns } else { 128 } + rows * 2 * kinds;
+        let corners: Vec<usize> = planes.iter().map(|plane| places.corners(plane, room.cells)).collect();
+        let mut most_planes = 0;
 
-        if used * SHUFFLE_THREADS * 4 > FAST_MEMORY {
-            return None;
+        for (i, (plane, &corners)) in planes.iter().zip(&corners).enumerate() {
+            let number = i - planes.partition_point(|other| other.octave < plane.octave);
+            most_planes = most_planes.max(number + 1);
+            names.extend((0..strips).flat_map(|strip| [
+                [plane.frequency.to_bits(), plane.shift[0].to_bits(), plane.shift[1].to_bits(), (plane.at + strip * places.strip_words()) as u32],
+                [corners as u32, if plane.is_column { !3 } else { !0 }, u32::from(plane.is_sloped), (number | (strip * places.strip) << 16) as u32],
+            ]));
         }
 
-        let most_cells = MOST_CELLS.min((FAST_MEMORY / 4 / SHUFFLE_THREADS - used) / 2 / kinds / 3 * 3);
-        let corners: Vec<usize> = planes.iter().map(|plane| places.corners(plane, most_cells)).collect();
-        names.extend(planes.iter().zip(&corners).flat_map(|(plane, &corners)| [
-            [plane.frequency.to_bits(), plane.shift[0].to_bits(), plane.shift[1].to_bits(), plane.at as u32],
-            [corners as u32, if plane.is_column { !3 } else { !0 }, u32::from(plane.is_sloped), 0],
-        ]));
         let most_corners = corners.iter().copied().max().unwrap_or(0);
         let memory = |name: &str, kind: &str, count: usize| if count == 0 { format!("{kind} {name}[1];\n") } else { format!("shared {kind} {name}[{}];\n", SHUFFLE_THREADS * count) };
+        let Room { keeps_bases, .. } = room;
+        let has_slopes = planes.iter().any(|plane| plane.is_sloped);
+        let rows = places.strip;
         let pairs = most_corners.saturating_sub(1).next_multiple_of(3);
         let shared = memory("table", "uint", if keeps_bases { 64 } else { 128 }) + &memory("bases", "uint", if keeps_bases { most_planes * places.columns } else { 0 })
             + &memory("rows", "ivec2", rows) + &memory("slope_rows", "ivec2", if has_slopes { rows } else { 0 })
@@ -420,9 +458,9 @@ impl Shuffle<'_> {
             .replace("DIRECTIONS + ", if keeps_bases { "" } else { "2048u + " })
             .replace("HAS_CORNERS", &(most_corners > 0).to_string()).replace("HAS_PLACES", &corners.contains(&0).to_string())
             .replace("COLUMN_WORDS", &places.column_words().to_string()).replace("PLANE_WORDS", &places.plane_words().to_string())
-            .replace("COLUMNS", &places.columns.to_string()).replace("LAST_ROW", &((places.rows - 1) as i32 * places.step).to_string()).replace("ROWS", &rows.to_string())
+            .replace("COLUMNS", &places.columns.to_string()).replace("ROWS", &rows.to_string())
             .replace("step_size", &places.step.to_string());
-        let find_bases = if keeps_bases { format!("    for (uint i = own_planes.x, many = 0u; i < own_planes.y; i++) {{
+        let find_bases = if keeps_bases { format!("    for (uint i = own_planes.x, many = 0u; i < own_planes.y; i += {strips}u) {{
         layer = vec4(uintBitsToFloat(names[{first_plane}u + i * 2u].xyz), 0.0);
         int clear = int(names[{first_plane}u + i * 2u + 1u].y);
         for (int column = 0; column < {}; column++, many++) {{
@@ -483,7 +521,8 @@ void main() {{
     for (uint i = own_planes.x; i < own_planes.y; i++) {{
         uvec4 one = names[{first_plane}u + i * 2u], what = names[{first_plane}u + i * 2u + 1u];
         layer = vec4(uintBitsToFloat(one.xyz), 0.0);
-        write_plane(seed * {words}u + one.w, (i - own_planes.x) * {columns}u, int(what.x), ivec2(what.y), {sloped});
+        first_row = int(what.w >> 16);
+        write_plane(seed * {words}u + one.w, (what.w & 65535u) * {columns}u, int(what.x), ivec2(what.y), {sloped});
     }}
 {whole_code}}}
 ", whole_functions = if whole_code.is_empty() { String::new() } else { format!("int byte_at(int index) {{ return entry(index); }}\n{WHOLE_TABLES}") }, names = names.len(), words = self.words, columns = places.columns);
