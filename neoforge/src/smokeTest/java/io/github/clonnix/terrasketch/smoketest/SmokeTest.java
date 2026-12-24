@@ -656,7 +656,7 @@ final class SmokeTest {
         LOGGER.error("SMOKE TEST: step {} takes too long", this.step);
 
         try {
-            Object preview = read(this.minecraft.screen, "preview");
+            Object preview = read(this.lastScreen, "preview");
             Object world = read(preview, "world");
             Object store = call(preview, "store");
             LOGGER.error("SMOKE TEST: tiles missing: {}, meshes missing: {}, chunks missing: {}, compared: {}", store != null && (boolean) call(store, "isBusy"),
