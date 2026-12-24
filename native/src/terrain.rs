@@ -141,7 +141,8 @@ impl Generator {
                 generator.glimpse = generator.without_cells(generator.glimpse.clone());
                 generator.trim();
                 let ways = generator.ways();
-                generator.sieve = generator.make_sieve(&ways, SIEVE_LIMITS);
+                let limits = std::env::var("LIMITS").map_or(SIEVE_LIMITS, |text| { let mut parts = text.split(' '); (parts.next().unwrap().parse().unwrap(), parts.next().unwrap().parse().unwrap()) });
+                generator.sieve = generator.make_sieve(&ways, limits);
                 generator.small_sieve = generator.make_sieve(&ways, SMALL_SIEVE_LIMITS);
                 return Ok(generator);
             }

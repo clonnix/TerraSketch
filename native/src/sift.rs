@@ -3,7 +3,7 @@
 //! Whatever shuffles the table of an octave also calculates its noise at all of those places. So the table never leaves the
 //! fast memory, and the program after it only has to add up bytes.
 
-use crate::gpu::{THREADS, WHOLE_TABLES, float};
+use crate::gpu::{FAST_MEMORY, THREADS, WHOLE_TABLES, float};
 use crate::kernel::Kernel;
 use crate::program::Program;
 use crate::search::RANGE;
@@ -63,10 +63,11 @@ impl Places {
         (self.columns * self.column_words()).next_multiple_of(4)
     }
 
-    /// How many corners a column has at most, if that is less work than calculating those of every place.
-    fn corners(&self, plane: &Plane) -> usize {
+    /// How many corners a column has at most, if that is less work than calculating those of every place, and if there is
+    /// memory for so many cells.
+    fn corners(&self, plane: &Plane, most_cells: usize) -> usize {
         let cells = (((self.rows - 1) as i32 * self.step + 3) as f32 * plane.frequency.abs()) as usize + 2;
-        if cells <= MOST_CELLS && cells.div_ceil(3) * CORNER_WORK < self.column_words() * PLACE_WORK { cells + 1 } else { 0 }
+        if cells <= most_cells && cells.div_ceil(3) * CORNER_WORK < self.column_words() * PLACE_WORK { cells + 1 } else { 0 }
     }
 }
 
@@ -363,8 +364,8 @@ pub struct Shuffle<'a> {
 }
 
 impl Shuffle<'_> {
-    /// The program and the numbers that it reads.
-    pub fn write(&self) -> (String, Vec<u32>) {
+    /// The program and the numbers that it reads, if there is enough fast memory for it.
+    pub fn write(&self) -> Option<(String, Vec<u32>)> {
         let mut names: Vec<[u32; 4]> = Vec::new();
 
         for noise in &self.program.noises {
@@ -389,19 +390,28 @@ impl Shuffle<'_> {
         }
 
         let first_plane = names.len();
-        let corners: Vec<usize> = planes.iter().map(|plane| self.places.corners(plane)).collect();
+        let places = &self.places;
+        let has_slopes = planes.iter().any(|plane| plane.is_sloped);
+        let most_planes = (0..octaves).map(|octave| planes.iter().filter(|plane| plane.octave == octave).count()).max().unwrap_or(0);
+        // A table that is needed as a whole has to stay.
+        let keeps_bases = self.whole_code.is_empty() && most_planes * places.columns <= MOST_BASES;
+        let rows = places.column_words() * 4;
+        let kinds = if has_slopes { 2 } else { 1 };
+        // Everything else that has to be in the fast memory, in numbers for every thread.
+        let used = if keeps_bases { 64 + most_planes * places.columns } else { 128 } + rows * 2 * kinds;
+
+        if used * SHUFFLE_THREADS * 4 > FAST_MEMORY {
+            return None;
+        }
+
+        let most_cells = MOST_CELLS.min((FAST_MEMORY / 4 / SHUFFLE_THREADS - used) / 2 / kinds / 3 * 3);
+        let corners: Vec<usize> = planes.iter().map(|plane| places.corners(plane, most_cells)).collect();
         names.extend(planes.iter().zip(&corners).flat_map(|(plane, &corners)| [
             [plane.frequency.to_bits(), plane.shift[0].to_bits(), plane.shift[1].to_bits(), plane.at as u32],
             [corners as u32, if plane.is_column { !3 } else { !0 }, u32::from(plane.is_sloped), 0],
         ]));
         let most_corners = corners.iter().copied().max().unwrap_or(0);
-        let has_slopes = planes.iter().any(|plane| plane.is_sloped);
-        let places = &self.places;
-        let most_planes = (0..octaves).map(|octave| planes.iter().filter(|plane| plane.octave == octave).count()).max().unwrap_or(0);
-        // A table that is needed as a whole has to stay.
-        let keeps_bases = self.whole_code.is_empty() && most_planes * places.columns <= MOST_BASES;
         let memory = |name: &str, kind: &str, count: usize| if count == 0 { format!("{kind} {name}[1];\n") } else { format!("shared {kind} {name}[{}];\n", SHUFFLE_THREADS * count) };
-        let rows = places.column_words() * 4;
         let pairs = most_corners.saturating_sub(1).next_multiple_of(3);
         let shared = memory("table", "uint", if keeps_bases { 64 } else { 128 }) + &memory("bases", "uint", if keeps_bases { most_planes * places.columns } else { 0 })
             + &memory("rows", "ivec2", rows) + &memory("slope_rows", "ivec2", if has_slopes { rows } else { 0 })
@@ -477,7 +487,7 @@ void main() {{
     }}
 {whole_code}}}
 ", whole_functions = if whole_code.is_empty() { String::new() } else { format!("int byte_at(int index) {{ return entry(index); }}\n{WHOLE_TABLES}") }, names = names.len(), words = self.words, columns = places.columns);
-        (code, names.concat())
+        Some((code, names.concat()))
     }
 }
 
@@ -489,6 +499,9 @@ pub struct Sift<'a> {
     pub numbers: usize,
     pub places: Places,
     pub kernel: &'a Kernel,
+    /// How many places of the lattice there are between two moves, and what every move gets anyway.
+    pub stride: usize,
+    pub certain: f32,
     pub buffers: &'a str,
     pub begin: &'a str,
     pub end: &'a str,
@@ -497,7 +510,7 @@ pub struct Sift<'a> {
 impl Sift<'_> {
     /// A program that looks at all places of a lattice, and tries the drawing at every second cell of the grid.
     pub fn write(&self) -> String {
-        let Self { ground, numbers, places, kernel, buffers, begin, end } = self;
+        let Self { ground, numbers, places, kernel, stride, certain, buffers, begin, end } = self;
         let across = (RANGE + 1) as usize;
         let columns = places.columns;
         let sum = |group: usize| kernel.groups[group].iter().map(|([x, z], shares)| {
@@ -522,13 +535,13 @@ impl Sift<'_> {
 ", even * even, sum(0), even * even + odd * odd, sum(1))
         } else {
             format!("    for (int move = int(thread); move < {0}; move += {THREADS}) {{
-        int first = move / {across} * {columns} + move % {across};
-        float score = 0.0
+        int first = move / {across} * {row} + move % {across} * {stride};
+        float score = {certain}
 {1};
         scores[move] = uint(clamp(score, 0.0, 1.0) * 65535.0);
         atomicMax(best, scores[move]);
     }}
-", across * across, sum(0))
+", across * across, sum(0), row = columns * stride, certain = float(*certain))
         };
         format!("{HEAD}layout(local_size_x = {THREADS}) in;
 layout(std430, binding = 1) readonly buffer Tables {{ uint shuffled[]; }};

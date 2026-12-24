@@ -17,9 +17,12 @@ const UNKNOWN: i32 = i32::MIN;
 /// The sieve looks at every fourth cell of the grid, and the finer one for what is left at every second cell.
 pub const SIEVE_STEP: i32 = 4;
 pub const FINE_STEP: i32 = 2;
+/// The last one looks at all of them.
+pub const EXACT_STEP: i32 = 1;
 /// How many cells they can look at, and about how many probes are enough for them.
 pub const SIEVE_CELLS: usize = 512;
 pub const FINE_CELLS: usize = 1536;
+pub const EXACT_CELLS: usize = 1900;
 const SIEVE_PROBES: usize = 45;
 /// Heights that are more wrong than this are not worse anymore. Every fourth cell can miss more than every second one.
 const SIEVE_FADE: f32 = 120.0;
@@ -114,6 +117,8 @@ pub struct Lattice {
     pub origin_x: i32,
     pub origin_z: i32,
     pub step: i32,
+    /// What every place gets without looking.
+    pub certain: f32,
     pub probes: Vec<LatticeProbe>,
 }
 
@@ -128,14 +133,16 @@ pub struct LatticeProbe {
     /// All of them together are one.
     pub weight: f32,
     fade: f32,
+    is_exact: bool,
 }
 
 impl LatticeProbe {
-    /// How much a height is like the drawing. Much more forgiving than the real look, because the height can be a few hundred
-    /// blocks away from where it should be.
+    /// How much a height is like the drawing. Much more forgiving than the real look if there are cells between the places,
+    /// because the height can be a few hundred blocks away from where it should be. The sides of rivers and canyons can only
+    /// make it worse.
     pub fn rate(&self, height: f32, sea: f32) -> f32 {
         if self.is_river {
-            return if height < sea - 1.0 { 1.0 } else { (1.0 - (height - sea) / 96.0).clamp(0.0, 0.7) };
+            return if height < sea - 1.0 { 1.0 } else { (1.0 - (height - sea) / if self.is_exact { 40.0 } else { 96.0 }).clamp(0.0, 0.7) };
         }
 
         (1.0 - ((height - self.height).abs() - self.height_off) / self.fade).clamp(0.0, 1.0)
@@ -147,7 +154,8 @@ impl Sketch {
     pub fn lattice(&self, every_cell: i32, most_cells: usize) -> Option<Lattice> {
         let moves = RANGE * 2 / every_cell + 1;
         let known: Vec<&Probe> = self.probes.iter().filter(|probe| probe.kind != Kind::Other).collect();
-        let every = (known.len() / SIEVE_PROBES).max(1);
+        let is_exact = every_cell == EXACT_STEP;
+        let every = if is_exact { 1 } else { (known.len() / SIEVE_PROBES).max(1) };
         let kept: Vec<&Probe> = known.into_iter().skip(every / 2).step_by(every).collect();
         let place = |probe: &Probe| (probe.middle % self.columns, probe.middle / self.columns);
         let ends = |axis: fn((i32, i32)) -> i32| {
@@ -162,20 +170,25 @@ impl Sketch {
             return None;
         }
 
-        let all: f32 = kept.iter().map(|probe| probe.weight).sum();
+        // Everything without a height is fine everywhere until it is looked at.
+        let (certain, all) = if is_exact {
+            (self.probes.iter().filter(|probe| probe.kind == Kind::Other).map(|probe| probe.weight).sum(), 1.0)
+        } else {
+            (0.0, kept.iter().map(|probe| probe.weight).sum::<f32>())
+        };
         // The cell before a probe and how far it is behind that, for the first move. The last cell has nothing after it.
         let split = |distance: i32, size: i32| {
             let cell = (distance / every_cell).min(size - 1 - moves);
             (cell, (distance - cell * every_cell) as f32 / every_cell as f32)
         };
-        let fade = if every_cell == SIEVE_STEP { SIEVE_FADE } else { FINE_FADE };
+        let fade = if every_cell == SIEVE_STEP { SIEVE_FADE } else if is_exact { FADE } else { FINE_FADE };
         let probes = kept.iter().map(|probe| {
             let (x, z) = place(probe);
             let ((x, part_x), (z, part_z)) = (split(x - from_x, columns), split(z - from_z, rows));
-            LatticeProbe { cell: [x, z], part: [part_x, part_z], height: probe.height as f32, height_off: probe.height_off as f32, is_river: probe.kind == Kind::River, weight: probe.weight / all, fade }
+            LatticeProbe { cell: [x, z], part: [part_x, part_z], height: probe.height as f32, height_off: probe.height_off as f32, is_river: probe.kind == Kind::River, weight: probe.weight / all, fade, is_exact }
         }).collect();
         let block = |origin: i32, from: i32| origin + (from - RANGE) * self.step;
-        Some(Lattice { columns, rows, origin_x: block(self.origin_x, from_x), origin_z: block(self.origin_z, from_z), step: self.step * every_cell, probes })
+        Some(Lattice { columns, rows, origin_x: block(self.origin_x, from_x), origin_z: block(self.origin_z, from_z), step: self.step * every_cell, certain, probes })
     }
 }
 

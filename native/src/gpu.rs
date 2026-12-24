@@ -6,7 +6,7 @@ use crate::noise::LANES;
 use crate::program::{Id, Program, SplineValue, Spot, Step};
 use crate::random::{JavaRandom, Name};
 use crate::kernel::Kernel;
-use crate::search::{FINE_CELLS, FINE_STEP, Lattice, RANGE, SIEVE_CELLS, SIEVE_STEP, Sketch};
+use crate::search::{EXACT_CELLS, EXACT_STEP, FINE_CELLS, FINE_STEP, Lattice, RANGE, SIEVE_CELLS, SIEVE_STEP, Sketch};
 use crate::sift::{self, Places, Plane, SHUFFLE_THREADS, Shuffle, Sift, Sum};
 use crate::tables::{Graph, Kind, Table};
 use crate::world::World;
@@ -34,7 +34,7 @@ const CORNER_MEMORY: usize = 6 * 1024;
 /// With fewer layers than this, the extra step takes longer than it saves.
 const CORNER_LAYERS: usize = 12;
 /// Every graphics card offers this much fast memory for a group of threads.
-const FAST_MEMORY: usize = 32 * 1024;
+pub const FAST_MEMORY: usize = 32 * 1024;
 /// Drawings with about as many cells share a program, because compiling one takes a while.
 const CELL_STEPS: usize = 512;
 /// So many threads look at one seed together. A card can only have a few seeds in its fast memory at once, so with fewer
@@ -57,6 +57,8 @@ pub struct Shaders {
     pub sieve: Option<Sieve>,
     /// Sorts out most of the seeds that are left, and knows where the drawing fits best in the others.
     pub fine: Option<Sieve>,
+    /// Looks at every cell, so its scores are nearly the real ones.
+    pub exact: Option<Sieve>,
     pub shuffle: String,
     pub look: String,
     /// The threads that shuffle work on the same octave of many seeds, so there are so many groups of them for those.
@@ -526,21 +528,36 @@ pub fn write(generator: &Generator, sketch: &Sketch) -> Result<Shaders, String> 
     let (look, numbers, tables) = look(generator, &region, sketch)?;
     let (shuffle, names) = shuffle(&generator.glimpse, &tables, &region);
     let rough = generator.sieve_for(sketch.step);
-    let mut both = [None, None];
+    let mut made = [None, None, None];
 
     if !rough.nodes.is_empty() {
-        for (made, (program, every_cell, cells)) in both.iter_mut().zip([(rough, SIEVE_STEP, SIEVE_CELLS), (&generator.glimpse, FINE_STEP, FINE_CELLS)]) {
-            *made = sketch.lattice(every_cell, cells).map(|lattice| sieve(generator, program, &lattice, every_cell == SIEVE_STEP)).transpose()?;
+        let all = [(Stage::Rough, rough, SIEVE_STEP, SIEVE_CELLS), (Stage::Fine, &generator.glimpse, FINE_STEP, FINE_CELLS), (Stage::Exact, &generator.glimpse, EXACT_STEP, EXACT_CELLS)];
+
+        for (made, (stage, program, every_cell, cells)) in made.iter_mut().zip(all) {
+            *made = sketch.lattice(every_cell, cells).map(|lattice| sieve(generator, program, &lattice, stage)).transpose()?.flatten();
+
+            // Every one needs what the one before it left.
+            if made.is_none() {
+                break;
+            }
         }
     }
 
-    let [sieve, fine] = both;
-    Ok(Shaders { sieve, fine, shuffle, look, octaves: generator.glimpse.octaves, words: tables.words, names, numbers })
+    let [sieve, fine, exact] = made;
+    Ok(Shaders { sieve, fine, exact, shuffle, look, octaves: generator.glimpse.octaves, words: tables.words, names, numbers })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Rough,
+    Fine,
+    Exact,
 }
 
 /// Makes both programs of a sieve. `chosen` is for finding the seeds, `words` for the numbers of a seed, and the others are
-/// what the second program does besides looking.
-fn sieve(generator: &Generator, program: &Program, lattice: &Lattice, is_rough: bool) -> Result<Sieve, String> {
+/// what the second program does besides looking. None if there is not enough fast memory.
+fn sieve(generator: &Generator, program: &Program, lattice: &Lattice, stage: Stage) -> Result<Option<Sieve>, String> {
+    let is_rough = stage == Stage::Rough;
     let places = Places { origin: [lattice.origin_x, lattice.origin_z], columns: lattice.columns as usize, rows: lattice.rows as usize, step: lattice.step };
     let usual: Vec<f32> = generator.steps.iter().map(|step| step.1).collect();
     // Every second move is like the black fields of a chess board: at a place of the rough lattice, or in the middle of four.
@@ -550,18 +567,23 @@ fn sieve(generator: &Generator, program: &Program, lattice: &Lattice, is_rough: 
     let (ground, tables, sums, pictures) = ground(generator, program, &region, 0, &mut numbers)?;
     let solid = if tables.size == SOLID_SIZE { SOLID_TABLE } else { "" };
     let whole_code = if tables.whole.is_empty() { String::new() } else { whole_table(tables.words, solid) };
-    let (shuffle, names) = Shuffle {
+    let listed = match stage {
+        Stage::Rough => ("", "count", "seed"),
+        Stage::Fine => (CHOSEN, "seed_count()", "seed_at(seed)"),
+        Stage::Exact => (LEFT, "seed_count()", "seed_at(seed)"),
+    };
+    let Some((shuffle, names)) = Shuffle {
         program,
         sums: &sums,
         places,
         words: tables.words,
-        chosen: if is_rough { "" } else { CHOSEN },
-        count: if is_rough { "count" } else { "seed_count()" },
-        seed: if is_rough { "seed" } else { "seed_at(seed)" },
+        chosen: listed.0,
+        count: listed.1,
+        seed: listed.2,
         whole: &|octave| tables.place_of(octave),
         whole_code: &whole_code,
-    }.write();
-    let (world, find) = world_of(program, if is_rough { "seed" } else { "seed_at(seed)" });
+    }.write() else { return Ok(None) };
+    let (world, find) = world_of(program, listed.2);
     let (buffers, begin, end) = if is_rough {
         (format!("layout(std430, binding = 5) buffer Chosen {{ uint kept; uint shuffles[3]; uint looks[3]; uint padding; uint counts[{SIEVE_SCORES}]; uint chosen[]; }};
 layout(location = 0) uniform uint count;
@@ -575,6 +597,25 @@ layout(location = 0) uniform uint count;
         chosen[slot] = seed | best << 16;
         atomicMax(shuffles[1], (slot + {SHUFFLE_THREADS}u) / {SHUFFLE_THREADS}u);
         atomicMax(looks[0], slot + 1u);
+    }}
+"))
+    } else if stage == Stage::Exact {
+        let moves = (RANGE + 1) * (RANGE + 1);
+        (format!("layout(location = 0) uniform uint count;
+{world}{LEFT}// The same list again, with only the seeds and moves that can be good enough.
+layout(std430, binding = 8) buffer Last {{ uint last_seeds; uint last_groups[3]; uint last_shuffles[3]; uint last_padding; uint unused[{BOTH_SCORES} * {BOTH_SCORES}]; uint last[]; }};
+shared uint bits[8];
+"), "if (seed >= seed_count()) return;\n    if (thread < 8u) bits[thread] = 0u;", format!("    if (best < needed) return;
+    for (uint move = thread; move < {moves}u; move += {THREADS}u) {{
+        if (scores[move] >= needed) atomicOr(bits[move >> 5], 1u << (move & 31u));
+    }}
+    barrier();
+    if (thread == 0u) {{
+        uint slot = atomicAdd(last_seeds, 1u);
+        last[slot * 9u] = close[seed * 9u];
+        for (uint i = 0u; i < 8u; i++) last[slot * 9u + 1u + i] = bits[i];
+        atomicMax(last_groups[0], slot + 1u);
+        atomicMax(last_shuffles[1], (slot + {SHUFFLE_THREADS}u) / {SHUFFLE_THREADS}u);
     }}
 "))
     } else {
@@ -608,12 +649,14 @@ shared uint bits[8];
         numbers: numbers.len().max(1),
         places,
         kernel: &kernel,
+        stride: if stage == Stage::Exact { 2 } else { 1 },
+        certain: lattice.certain,
         buffers: &buffers,
         begin: &format!("    uint seed = gl_WorkGroupID.x;\n    {begin}\n    start = seed * {}u;\n    {find}\n", tables.words),
         end: &end,
     }.write();
     numbers.resize(numbers.len().max(1), [0.0; 4]);
-    Ok(Sieve { shuffle, sift, octaves: program.octaves, words: tables.words, names, numbers: numbers.concat(), tables: pictures })
+    Ok(Some(Sieve { shuffle, sift, octaves: program.octaves, words: tables.words, names, numbers: numbers.concat(), tables: pictures }))
 }
 
 /// The columns that a program looks at.

@@ -5,7 +5,7 @@ mod drawing;
 
 use std::path::Path;
 use terrasketch::random::{Positions, nth_seed};
-use terrasketch::search::{FINE_CELLS, FINE_STEP, SIEVE_CELLS, SIEVE_STEP, Scout};
+use terrasketch::search::{EXACT_CELLS, EXACT_STEP, FINE_CELLS, FINE_STEP, SIEVE_CELLS, SIEVE_STEP, Scout};
 use terrasketch::terrain::Generator;
 
 /// How many seeds are written, unless SEEDS says something else.
@@ -31,7 +31,7 @@ fn main() {
         std::fs::write(folder.join("layout.txt"), format!("{} {} {} {} {} {}", shaders.octaves, sketch.origin_x, sketch.origin_z, sketch.columns, sketch.step, shaders.words)).unwrap();
         std::fs::write(folder.join("probes.bin"), bytes(&sketch.words())).unwrap();
 
-        for (name, sieve, lattice) in [("sieve", &shaders.sieve, sketch.lattice(SIEVE_STEP, SIEVE_CELLS)), ("fine", &shaders.fine, sketch.lattice(FINE_STEP, FINE_CELLS))] {
+        for (name, sieve, lattice) in [("sieve", &shaders.sieve, sketch.lattice(SIEVE_STEP, SIEVE_CELLS)), ("fine", &shaders.fine, sketch.lattice(FINE_STEP, FINE_CELLS)), ("exact", &shaders.exact, sketch.lattice(EXACT_STEP, EXACT_CELLS))] {
             let (Some(sieve), Some(lattice)) = (sieve, lattice) else { continue };
             let path = |part: &str| folder.join(format!("{name}{part}"));
             std::fs::write(path("-shuffle.glsl"), &sieve.shuffle).unwrap();

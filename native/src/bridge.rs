@@ -314,7 +314,7 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_score
     })
 }
 
-/// Everything for the graphics card: how many octaves there are, how many numbers a seed needs, the two programs for the graphics card, and the numbers for each, with a line of dashes in between. After those come the same for both sieves, or "none".
+/// Everything for the graphics card: how many octaves there are, how many numbers a seed needs, the two programs for the graphics card, and the numbers for each, with a line of dashes in between. After those come the same for all sieves, or "none".
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_shaders(mut env: JNIEnv, _: JClass, scout: jlong) -> jstring {
     guard(&mut env, |env| {
@@ -328,8 +328,8 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_shade
                 list(&mut sieve.names.iter().copied()), list(&mut sieve.numbers.iter().map(|number| number.to_bits()))].join("\n----\n"),
             None => "\n----\nnone".into(),
         };
-        let both = sieve(shaders.sieve) + &sieve(shaders.fine);
-        env.new_string(all + &both).map(|string| Pointer(string.into_raw())).map_err(text)
+        let all_sieves = sieve(shaders.sieve) + &sieve(shaders.fine) + &sieve(shaders.exact);
+        env.new_string(all + &all_sieves).map(|string| Pointer(string.into_raw())).map_err(text)
     }).0
 }
 
