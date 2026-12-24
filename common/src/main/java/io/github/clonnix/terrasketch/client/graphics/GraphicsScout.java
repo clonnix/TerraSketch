@@ -19,7 +19,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.stream.Collectors;
-import java.util.Set;
+import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 
 /** Lets the graphics card take the first look at thousands of seeds at once. */
@@ -461,11 +461,13 @@ final class GraphicsScout implements SeedSearch.BulkScout {
                 this.submit(20_000L, -1.0, true, Math.min(COMPARED, this.mostLooks), COMPARED / 2, Way.WHOLE_SIEVE, last, EVERYWHERE);
 
                 // Looking at them in another order and in two rounds must not change anything.
-                Set<SeedSearch.Match> others = Set.copyOf(this.read(this.waiting.removeFirst()));
-                List<SeedSearch.Match> missing = found.stream().filter(match -> !others.contains(match)).toList();
+                Map<Long, Double> others = this.read(this.waiting.removeFirst()).stream().collect(Collectors.toMap(SeedSearch.Match::seed, SeedSearch.Match::score, Math::max));
+                // A card can round a bit differently every time. Only a score that is really different is a problem.
+                List<SeedSearch.Match> missing = found.stream().filter(match -> Math.abs(others.getOrDefault(match.seed(), -1.0) - match.score()) > CLOSE_SCORE).toList();
+                double largest = found.stream().mapToDouble(match -> Math.abs(others.getOrDefault(match.seed(), -1.0) - match.score())).max().orElse(0.0);
 
-                if (!missing.isEmpty()) {
-                    TerraSketch.LOGGER.info("{} of {} scores change when seeds go through the sieves, such as {}. There are {} of them after that", missing.size(), found.size(), missing.getFirst(), others.size());
+                if (largest > 0.0) {
+                    TerraSketch.LOGGER.info("Scores change by up to {} when seeds go through the sieves, {} of {} are really different", String.format(Locale.ROOT, "%.6f", largest), missing.size(), found.size());
                 }
 
                 if (missing.size() > LARGEST_DIFFERENCE) {

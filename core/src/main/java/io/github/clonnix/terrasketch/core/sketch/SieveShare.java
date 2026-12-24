@@ -35,6 +35,12 @@ public final class SieveShare {
      */
     private static final double NEARLY = 0.9;
     /**
+     * A million seeds in a second is the goal, so a seed may take this long. When that is possible, it may cost a bit more of
+     * what is found. The card also needs some time between two batches.
+     */
+    private static final double GOAL = 0.88e-6;
+    private static final double NEARLY_FOR_GOAL = 0.75;
+    /**
      * Some drawings are so easy that a lot more seeds than that have a perfect score. None of those is better than another one,
      * and comparing them takes the processor a lot longer than finding them. So then it is enough to find as many as it can
      * compare, and the rest of the time goes to new seeds.
@@ -174,11 +180,13 @@ public final class SieveShare {
 
     /** Whether looking right after the first sieve is better, because the second one hardly helps with this drawing. */
     public boolean isDirect() {
-        if (!this.known || Math.min(this.directValue, this.value) < Math.max(this.directValue, this.value) * NEARLY) {
-            return this.known && this.directValue > this.value;
+        if (!this.known) {
+            return false;
         }
 
-        return this.directCost < this.cost;
+        double nearly = this.directCost <= GOAL != this.cost <= GOAL ? NEARLY_FOR_GOAL : NEARLY;
+        boolean isClose = Math.min(this.directValue, this.value) >= Math.max(this.directValue, this.value) * nearly;
+        return isClose ? this.directCost < this.cost : this.directValue > this.value;
     }
 
     /** Whether the next batch should do that. The other way gets a try once in a while. */
@@ -318,10 +326,16 @@ public final class SieveShare {
         }
     }
 
-    /** The fastest one of those that are nearly the best. */
+    /** The fastest one of those that are nearly the best, or the best one that is fast enough for the goal. */
     private static Choice fastestOf(List<Choice> choices) {
         double most = choices.stream().mapToDouble(Choice::worth).max().orElseThrow();
-        return choices.stream().filter(choice -> choice.worth() >= most * NEARLY).min(Comparator.comparingDouble(Choice::time)).orElseThrow();
+        Choice fastest = choices.stream().filter(choice -> choice.worth() >= most * NEARLY).min(Comparator.comparingDouble(Choice::time)).orElseThrow();
+
+        if (fastest.time <= GOAL) {
+            return fastest;
+        }
+
+        return choices.stream().filter(choice -> choice.time <= GOAL && choice.worth() >= most * NEARLY_FOR_GOAL).max(Comparator.comparingDouble(Choice::worth)).orElse(fastest);
     }
 
     /** How strict the first sieve should be when there is no second one, and what that is worth. */

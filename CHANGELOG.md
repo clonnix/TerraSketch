@@ -26,6 +26,7 @@
 - Searching with the graphics card is several times faster again with every terrain mod. Whatever shuffles the numbers of a noise also finishes the noise, most of the formulas became pictures that a card reads in one step, and the whole drawing became a few numbers for each place
 - The first check of the graphics card collects seeds for a while before the next one starts, so the card has enough to do at once
 - Learning which seeds are good takes a tenth of the time at most, and a hundredth later on
+- The search aims for a million seeds per second, as long as that hardly costs any good ones
 - Two teams of threads share the noise of a seed, which makes the checks on the graphics card up to 40% faster without losing anything
 - When several ways to search are about equally good, the fastest one is used
 - The graphics card goes from the first check straight to the real look when the one in between hardly helps with a drawing
