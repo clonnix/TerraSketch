@@ -7,7 +7,7 @@ use crate::program::{Id, Program, SplineValue, Spot, Step};
 use crate::random::{JavaRandom, Name};
 use crate::kernel::Kernel;
 use crate::search::{FINE_CELLS, FINE_STEP, Lattice, RANGE, SIEVE_CELLS, SIEVE_STEP, Sketch};
-use crate::sift::{self, Places, Plane, Shuffle, Sift, Sum};
+use crate::sift::{self, Places, Plane, SHUFFLE_THREADS, Shuffle, Sift, Sum};
 use crate::tables::{Graph, Kind, Table};
 use crate::world::World;
 use crate::terrain::Generator;
@@ -40,7 +40,6 @@ const CELL_STEPS: usize = 512;
 /// So many threads look at one seed together. A card can only have a few seeds in its fast memory at once, so with fewer
 /// threads most of it would wait.
 pub const THREADS: usize = 128;
-const SHUFFLE_THREADS: usize = 64;
 /// How many different scores of the sieve are counted, and how many of both sieves together.
 const SIEVE_SCORES: usize = 1024;
 const BOTH_SCORES: usize = 128;
@@ -752,7 +751,7 @@ impl Tables {
 }
 
 /// What is written down of a table that is needed as a whole. Expects `byte_at`, a number of the table.
-pub const WHOLE_TABLES: &str = "uint four(uint index) { return table[own + index * 64u]; }
+pub const WHOLE_TABLES: &str = "uint four(uint index) { return table[own + index * 32u]; }
 uint two_ways(uint i) {
     uint word = four(i) & 0x0f0f0f0fu;
     return word | (word >> 8 | four(i + 1u & 63u) << 24 & 0x0f000000u) << 4;
