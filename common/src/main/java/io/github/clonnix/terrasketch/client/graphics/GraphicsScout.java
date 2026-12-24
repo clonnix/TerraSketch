@@ -66,6 +66,8 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     private static final int MOST_ROUNDS = 8;
     /** The longest time for the seeds of a batch, in seconds. With sieves it has many short steps, and the game can draw between those. */
     private static final double LONGEST = 0.016;
+    /** About how many finds every thread of the processor can compare in a second. */
+    private static final double COMPARED_PER_THREAD = 500.0;
     private static final double LONGEST_SIEVES = 0.04;
     /** The last sieve gives nearly the same scores as the look, so whatever is this much too bad there does not get one. */
     private static final double NEARLY_SAME = 0.04;
@@ -167,7 +169,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
             GL43C.glGenQueries(this.marks);
 
             if (!this.stages.isEmpty()) {
-                this.share = new SieveShare(this.stages.size() > 1);
+                this.share = new SieveShare(this.stages.size() > 1, Runtime.getRuntime().availableProcessors() * COMPARED_PER_THREAD);
             }
 
             GL43C.glGenBuffers(this.resultBuffers);
@@ -579,6 +581,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     }
 
     private void submit(long random, double needed, boolean lenient, int count, int round, Way way, float margin) {
+        int most = Integer.MAX_VALUE;
         int slot = this.nextSlot;
         this.nextSlot = (slot + 1) % MOST_AHEAD;
         long start = System.nanoTime();
@@ -600,6 +603,11 @@ final class GraphicsScout implements SeedSearch.BulkScout {
                 Stage next = i + 1 < stages.size() ? stages.get(i + 1) : null;
                 int nextOctaves = next == null ? this.shaders.octaves() : next.sieve.octaves();
                 int nextSeeds = next == null ? this.mostLooks : next.mostSeeds;
+
+                if (i == 0 && way == Way.SIEVE) {
+                    nextSeeds = most = Math.min(nextSeeds, this.share.most(count));
+                }
+
                 int least = i == 2 ? (int) Math.clamp((needed - NEARLY_SAME) * FULL_SIEVE_SCORE, 0.0, FULL_SIEVE_SCORE)
                         : way != Way.SIEVE ? 0 : i == 0 ? this.share.needed() : this.share.neededFine();
                 stages.get(i).run(slot, random, count, round, before, least, nextOctaves, nextSeeds, margin, way == Way.WHOLE_SIEVE);
@@ -657,7 +665,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         // The next batch uses the same memory for its tables.
         GL43C.glMemoryBarrier(GL43C.GL_SHADER_STORAGE_BARRIER_BIT | GL43C.GL_BUFFER_UPDATE_BARRIER_BIT);
         GL43C.glFlush();
-        this.waiting.addLast(new Batch(random, count, slot, needed, lenient, way, start));
+        this.waiting.addLast(new Batch(random, count, most, slot, needed, lenient, way, start));
     }
 
     /** Tells the current program which seeds are left for the real look. */
@@ -716,7 +724,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
         boolean isWhole = batch.way == Way.WHOLE_SIEVE;
         boolean hasFine = this.stages.size() > 1;
         int[] chosen = this.stages.getFirst().read(batch.slot, CHOSEN_HEAD + SieveShare.GROUPS);
-        int checked = Math.min(chosen[0], hasFine ? this.stages.get(1).mostSeeds : this.mostLooks);
+        int checked = Math.min(Math.min(chosen[0], batch.most), hasFine ? this.stages.get(1).mostSeeds : this.mostLooks);
         int[] left = hasFine ? this.stages.get(1).read(batch.slot, LEFT_HEAD + (isWhole ? BOTH_COUNTS : 0)) : new int[]{checked};
         int mostLeft = this.stages.size() > 2 ? this.stages.get(2).mostSeeds : this.mostLooks;
 
@@ -724,7 +732,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
             this.share.addWhole(batch.count, Arrays.copyOfRange(left, Math.min(left.length, LEFT_HEAD), left.length));
 
             for (int i = 0; i < results.length; i += 4) {
-                this.share.addFind(results[i + 2], results[i + 3] >>> 16, results[i + 3] & 0xFFFF);
+                this.share.addFind(results[i + 2] / FULL_SCORE, results[i + 3] >>> 16, results[i + 3] & 0xFFFF);
             }
         }
 
@@ -740,8 +748,12 @@ final class GraphicsScout implements SeedSearch.BulkScout {
                 isUsual ? Math.min(left[0], mostLeft) : 0, isUsual ? looking + (hasFine ? 0.0 : checking) : 0.0);
     }
 
-    /** Seeds that the card was given, and has not told about yet. */
-    private record Batch(long random, int count, int slot, double needed, boolean lenient, Way way, long start) {
+    /**
+     * Seeds that the card was given, and has not told about yet.
+     *
+     * @param most how many of them could go on after the first sieve
+     */
+    private record Batch(long random, int count, int most, int slot, double needed, boolean lenient, Way way, long start) {
     }
 
     @Override
@@ -762,7 +774,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
                     String.format(Locale.ROOT, "%.2f", this.size.perSeed() * 1.0e6), (long) (this.size.perTurn() * 1.0e6),
                     this.perSeed(0), this.perSeed(1), this.perSeed(2), this.share == null ? "There is no sieve"
                             : String.format(Locale.ROOT, "The sieve lets %.1f%% through and the finer one %.1f%%, with ", this.share.share() * 100.0, this.share.fineShare() * 100.0)
-                            + (this.share.isKnown() ? String.format(Locale.ROOT, "about %.0f%%", this.share.kept() * 100.0) : "an unknown part") + " of the good seeds");
+                            + (this.share.isKnown() ? String.format(Locale.ROOT, "about %.0f%%", this.share.kept() * 100.0) : "an unknown part") + " of the good seeds" + (this.share.isEasy() ? ", which is enough because so many are perfect" : ""));
 
             for (int kind = 0; kind < KINDS.length; kind++) {
                 double batches = this.amounts[kind][0];
