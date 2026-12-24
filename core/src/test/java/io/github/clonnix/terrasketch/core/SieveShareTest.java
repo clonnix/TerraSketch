@@ -109,7 +109,9 @@ class SieveShareTest {
     @Test
     void learnsForASmallPartOfTheTime() {
         SieveShare share = new SieveShare(true);
-        share.add(new int[SieveShare.GROUPS], 1.0, 1, 1.0, 1, 1.0);
+        int[] counts = new int[SieveShare.GROUPS];
+        counts[0] = 1000;
+        share.add(counts, 1.0, 1, 1.0, 1, 1.0);
         double learning = 0.0;
         double all = 0.0;
 
