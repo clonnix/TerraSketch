@@ -8,7 +8,7 @@ class G:
         s.oc,ox,oz,cols,step,s.words=map(int,R('layout.txt').split());s.soc,s.swords,*sl=map(int,R('sieve-layout.txt').split());fl=list(map(int,R('fine-layout.txt').split()))
         s.all=R('seeds.bin');pr=R('probes.bin');sp=R('sieve-probes.bin');fp=R('fine-probes.bin')
         for x in getattr(s,'B',{}).values():x.release()
-        s.B={0:c.buffer(reserve=n*24+16),'t':c.buffer(reserve=s.cap*s.words*4),2:c.buffer(pr),3:c.buffer(reserve=16+16*n),5:c.buffer(reserve=32+4096+4*n),'sp':c.buffer(sp),'fp':c.buffer(fp),7:c.buffer(reserve=16+36*n),'g':c.buffer(reserve=n*s.swords*4)}
+        s.B={0:c.buffer(reserve=n*24+16),'t':c.buffer(reserve=s.cap*s.words*4),2:c.buffer(pr),3:c.buffer(reserve=16+16*n),5:c.buffer(reserve=32+4096+4*n),'sp':c.buffer(sp),'fp':c.buffer(fp),7:c.buffer(reserve=16+65536+36*n),'g':c.buffer(reserve=n*s.swords*4)}
         s.U={k:c.buffer(R(k+'.bin')) for k in ('names','numbers','sieve-names','sieve-numbers')}
         def st(p,**k):
             for a,v in k.items():
@@ -22,11 +22,11 @@ class G:
         s.warm=1;return s
     def batch(s,b):
         T=len(s.all)//24;s.B[0].write(s.all[b*s.n*16:(b+1)*s.n*16]+s.all[T*16+b*s.n*8:T*16+(b+1)*s.n*8])
-    def go(s,needed,sieve=None,fine=None,margin=0.1,lenient=False):
+    def go(s,needed,sieve=None,fine=None,margin=0.1,lenient=False,learns=False):
         """Everything for one batch: the seconds of shuffling, the sieve, shuffling, the fine sieve and the look, and how many are found, left after the sieve, and left after the fine one."""
         c=s.c;B=s.B;P=s.P;on=sieve is not None;q=s.q
         for i in (0,2,3,5,7):B[i].bind_to_storage_buffer(i)
-        B[3].write(bytes(16));B[7].write(np.array([0,0,1,1],np.uint32).tobytes());B[5].write(np.array([0,s.oc,0,1,0,1,1,0]+[0]*1024,np.uint32).tobytes());m=s.cap if on else 0
+        B[3].write(bytes(16));B[7].write(np.array([0,0,1,1]+[0]*16384,np.uint32).tobytes());B[5].write(np.array([0,s.oc,0,1,0,1,1,0]+[0]*1024,np.uint32).tobytes());m=s.cap if on else 0
         for k in ('sh','lk','fn'):s.st(P[k],most_chosen=m)
         s.st(P['lk'],needed=needed,lenient=lenient,most_close=0 if fine is None else s.cap)
         if on:
@@ -41,7 +41,7 @@ class G:
             else:P['sh'].run(s.oc,(s.n+63)//64)
         c.memory_barrier();s.U['numbers'].bind_to_uniform_block(0);s.U['numbers'].bind_to_storage_buffer(4)
         if fine is not None:
-            s.st(P['fn'],needed=int(max(0,fine)*65535),margin=margin);B['fp'].bind_to_storage_buffer(6)
+            s.st(P['fn'],needed=int(max(0,fine)*65535),margin=margin,learns=learns);B['fp'].bind_to_storage_buffer(6)
             with q[3]:
                 if on:P['fn'].run_indirect(B[5],16)
                 else:P['fn'].run(s.n)

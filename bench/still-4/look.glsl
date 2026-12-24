@@ -22,8 +22,8 @@ layout(location = 10) uniform uint most_chosen;
 uint seed_count() { return most_chosen == 0u ? count : min(kept, most_chosen); }
 uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot] & 65535u; }
 uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot] >> 16; }
-// Which seeds are left after the fine sieve, and one bit for every move that is worth a look.
-layout(std430, binding = 7) readonly buffer Close { uint left_seeds; uint groups[3]; uint close[]; };
+// Which seeds are left after the fine sieve with the score that they had there, and one bit for every move that is worth a look.
+layout(std430, binding = 7) readonly buffer Close { uint left_seeds; uint groups[3]; uint both[16384]; uint close[]; };
 layout(location = 11) uniform uint most_close;
 uint list;
 // The ground at the cells of the grid, two in one number. The highest bit of each half says that it is known, or that it
@@ -1445,7 +1445,7 @@ void main() {
         // Only for what the fine sieve left.
         list = seed * 9u;
         if (seed >= min(left_seeds, most_close)) return;
-        seed = close[list];
+        seed = close[list] & 65535u;
     }
     if (seed >= seed_count()) return;
     start = seed * 3224u;
@@ -1530,6 +1530,6 @@ void main() {
     barrier();
     if (thread == 0u) {
         uint slot = atomicAdd(found, 1u);
-        if (slot < most_results) results[slot] = uvec4(seed_at(seed), best & 255u, best >> 8, score_at(seed));
+        if (slot < most_results) results[slot] = uvec4(seed_at(seed), best & 255u, best >> 8, score_at(seed) << 16 | (most_close == 0u ? 0u : close[list] >> 16));
     }
 }

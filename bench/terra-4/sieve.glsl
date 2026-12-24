@@ -976,7 +976,7 @@ void main() {
     }
     if (thread == 0u) best = 0u;
     barrier();
-    for (int move = int(thread); move < 225; move += 128) {
+    for (int move = int(thread) * 2; move < 225; move += 128 * 2) {
         vec2 far = vec2(move % 15, move / 15) * 0.5;
         float score = 0.0;
         for (int p = 0; p < probe_count; p++) {

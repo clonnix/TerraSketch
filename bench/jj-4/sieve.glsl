@@ -12,23 +12,23 @@ layout(location = 2) uniform uint needed;
 layout(location = 3) uniform ivec2 size;
 layout(location = 4) uniform ivec2 origin;
 layout(location = 5) uniform int step_size;
-layout(std140, binding = 0) uniform Numbers { vec4 numbers[1079]; };
+layout(std140, binding = 0) uniform Numbers { vec4 numbers[1087]; };
 shared float heights[512];
 shared uint scores[225];
 shared uint best;
 const float SEA = 63.0;
 uint start;
 // Whole tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
-uint four(int octave, int index) { return shuffled[start + 1024u + uint(octave * 196 + index)]; }
+uint four(int octave, int index) { return shuffled[start + 1536u + uint(octave * 196 + index)]; }
 // Where each of them starts is needed every time, and is only a few numbers.
 shared vec4 offsets[1];
 shared uint corners[1536];
-shared vec2 heads[29];
+shared vec2 heads[31];
 uvec2 window(int at) { return uvec2(shuffled[start + uint(at * 2)], shuffled[start + uint(at * 2 + 1)]); }
 void unpack_corners(uint thread);
 void fetch(uint thread) {
     for (uint i = thread; i < 1u; i += 128u) {
-        uint at = start + 1024u + i * 196u + 192u;
+        uint at = start + 1536u + i * 196u + 192u;
         offsets[i] = uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
     }
     unpack_corners(thread);
@@ -103,9 +103,9 @@ vec3 unpack_corner(uint corner) {
         * vec3(2048.0 / 1023.0, 1024.0 / 511.0, 2048.0 / 1023.0) - vec3(3071.0 / 1023.0, 1535.0 / 511.0, 3071.0 / 1023.0);
 }
 void unpack_corners(uint thread) {
-    for (uint i = thread; i < 29u; i += 128u) heads[i] = uintBitsToFloat(window(int(numbers[188 + int(i)].x)));
+    for (uint i = thread; i < 31u; i += 128u) heads[i] = uintBitsToFloat(window(int(numbers[194 + int(i)].x)));
     for (uint i = thread; i < 1536u; i += 128u) {
-        vec4 two = numbers[217 + int(i >> 1)];
+        vec4 two = numbers[225 + int(i >> 1)];
         ivec2 what = ivec2((i & 1u) == 0u ? two.xy : two.zw);
         ivec2 all = ivec2(window(what.x >> 3)) >> ((what.x & 7) << 2);
         vec2 height = uintBitsToFloat(window(what.y));
@@ -117,7 +117,7 @@ Window window_of(int code, int corners_at, vec2 place) {
     bool is_unpacked = true && (!true || (code & 64) != 0);
     place += is_unpacked ? heads[first] : uintBitsToFloat(window(first));
     vec2 cell = floor(place);
-    if (!false || cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
+    if (!true || cells != 0) cell = clamp(cell, 0.0, float(cells - 1));
     ivec2 c = ivec2(cell);
     if (is_unpacked) {
         int at = corners_at + c.x * (cells + 1) + c.y;
@@ -125,7 +125,7 @@ Window window_of(int code, int corners_at, vec2 place) {
     }
     vec2 height = uintBitsToFloat(window(first + 1));
     ivec4 all;
-    if (false && cells == 0) {
+    if (true && cells == 0) {
         all = ivec4(window(first + 2 + (lattice >> 1))[lattice & 1]) >> ivec4(0, 8, 16, 24);
     } else {
         int part = c.y / 7, parts = (cells + 7 - 1) / 7;
@@ -528,12 +528,12 @@ float depth(ivec2 place) {
     vec3 here = vec3(place.x, 63, place.y), column = vec3(place.x & ~3, 0, place.y & ~3);
     float sums[15];
     for (int n = 0; n < 15; n++) {
-        vec4 what = numbers[170 + n];
+        vec4 what = numbers[176 + n];
         sums[n] = flat_noise(int(what.x), int(what.y), (n < 15 ? column : here).xz + what.zw);
     }
     vec3 slopes[3];
     for (int n = 0; n < 3; n++) {
-        vec4 what = numbers[185 + n];
+        vec4 what = numbers[191 + n];
         slopes[n] = sloped_noise(int(what.x), int(what.y), (n < 3 ? column : here).xz + what.zw);
     }
     v0 = sums[0];
@@ -633,11 +633,11 @@ int estimate(ivec2 place) {
     int low = 0, high = 94;
     while (low < high) {
         int middle = (low + high) / 2;
-        if (numbers[985 + middle].x <= at) low = middle + 1; else high = middle;
+        if (numbers[993 + middle].x <= at) low = middle + 1; else high = middle;
     }
-    vec2 from = numbers[985 + max(low - 1, 0)].xy;
+    vec2 from = numbers[993 + max(low - 1, 0)].xy;
     if (low == 0 || low == 94) return int(from.y);
-    vec2 to = numbers[985 + low].xy;
+    vec2 to = numbers[993 + low].xy;
     return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
 }
 
@@ -651,7 +651,7 @@ void main() {
     uint thread = gl_LocalInvocationID.x;
     uint seed = gl_WorkGroupID.x;
     if (seed >= count) return;
-    start = seed * 1024u;
+    start = seed * 1536u;
     
     fetch(thread);
     barrier();
@@ -661,7 +661,7 @@ void main() {
     }
     if (thread == 0u) best = 0u;
     barrier();
-    for (int move = int(thread); move < 225; move += 128) {
+    for (int move = int(thread) * 2; move < 225; move += 128 * 2) {
         vec2 far = vec2(move % 15, move / 15) * 0.5;
         float score = 0.0;
         for (int p = 0; p < probe_count; p++) {

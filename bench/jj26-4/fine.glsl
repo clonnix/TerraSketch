@@ -10,10 +10,12 @@ layout(location = 10) uniform uint most_chosen;
 uint seed_count() { return most_chosen == 0u ? count : min(kept, most_chosen); }
 uint seed_at(uint slot) { return most_chosen == 0u ? slot : chosen[slot] & 65535u; }
 uint score_at(uint slot) { return most_chosen == 0u ? 0u : chosen[slot] >> 16; }
-layout(std430, binding = 7) buffer Close { uint left_seeds; uint groups[3]; uint close[]; };
+layout(std430, binding = 7) buffer Close { uint left_seeds; uint groups[3]; uint both[128 * 128]; uint close[]; };
 layout(location = 6) uniform uint most;
 // Moves that are this much worse than the best one still get a look.
 layout(location = 8) uniform float margin;
+// Whether to count which scores seeds have in both sieves.
+layout(location = 9) uniform bool learns;
 shared uint bits[8];
 layout(location = 1) uniform int probe_count;
 layout(location = 2) uniform uint needed;
@@ -735,7 +737,7 @@ void main() {
     }
     if (thread == 0u) best = 0u;
     barrier();
-    for (int move = int(thread); move < 225; move += 128) {
+    for (int move = int(thread) * 1; move < 225; move += 128 * 1) {
         vec2 far = vec2(move % 15, move / 15) * 1.0;
         float score = 0.0;
         for (int p = 0; p < probe_count; p++) {
@@ -750,6 +752,7 @@ void main() {
         atomicMax(best, scores[move]);
     }
     barrier();
+    if (thread == 0u && learns) atomicAdd(both[(score_at(seed) * 128u >> 16) * 128u + (best * 128u >> 16)], 1u);
     if (best < needed) return;
     for (uint move = thread; move < 225u; move += 128u) {
         if (float(scores[move]) >= float(best) - margin * 65535.0) atomicOr(bits[move >> 5], 1u << (move & 31u));
@@ -758,7 +761,7 @@ void main() {
     if (thread == 0u) {
         uint slot = atomicAdd(left_seeds, 1u);
         if (slot >= most) return;
-        close[slot * 9u] = seed;
+        close[slot * 9u] = seed | best << 16;
         for (uint i = 0u; i < 8u; i++) close[slot * 9u + 1u + i] = bits[i];
         atomicMax(groups[0], slot + 1u);
     }
