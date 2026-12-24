@@ -480,7 +480,7 @@ void main() {{
     barrier();
     for (int i = int(thread); i < {cells}; i += {THREADS}) {{
         lattice = ivec2(i % {columns}, i / {columns});
-        heights[i] = float(estimate(origin + lattice * {step}));
+        heights[i] = estimate(origin + lattice * {step});
     }}
     if (thread == 0u) best = 0u;
     barrier();

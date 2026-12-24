@@ -39,6 +39,10 @@ fn main() {
             std::fs::write(path("-names.bin"), bytes(&sieve.names)).unwrap();
             std::fs::write(path("-numbers.bin"), bytes(&sieve.numbers.iter().map(|number| number.to_bits()).collect::<Vec<_>>())).unwrap();
             std::fs::write(path("-probes.bin"), bytes(&lattice.probes)).unwrap();
+            // Which kind of picture it is and its size, and then the numbers of all of them.
+            let shapes: Vec<String> = sieve.tables.iter().map(|table| format!("{:?} {} {} {}", table.kind, table.size[0], table.size[1], table.size[2])).collect();
+            std::fs::write(path("-tables.txt"), shapes.join("\n")).unwrap();
+            std::fs::write(path("-tables.bin"), bytes(&sieve.tables.iter().flat_map(|table| &table.numbers).map(|number| number.to_bits()).collect::<Vec<_>>())).unwrap();
             let layout = [sieve.octaves as i32, sieve.words as i32, lattice.columns, lattice.rows, lattice.origin_x, lattice.origin_z, lattice.step, lattice.count as i32];
             std::fs::write(path("-layout.txt"), layout.map(|number| number.to_string()).join(" ")).unwrap();
             println!("{name}: {} octaves, {} words, {} by {} cells, {} probes", sieve.octaves, sieve.words, lattice.columns, lattice.rows, lattice.count);

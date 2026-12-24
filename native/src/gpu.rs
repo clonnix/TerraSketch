@@ -2,10 +2,13 @@
 
 use crate::cells::{CellShape, Metric, Wanted, X_STEP, Z_STEP};
 use crate::fast::{FastKind, FastMetric, FastShape, Fractal, HASH, POINTS, PRIME_X, PRIME_Y, PRIME_Z, SECOND};
+use crate::noise::LANES;
 use crate::program::{Id, Program, SplineValue, Spot, Step};
 use crate::random::{JavaRandom, Name};
 use crate::search::{FINE_CELLS, FINE_FADE, FINE_STEP, Lattice, PROBE_WORDS, RANGE, SIEVE_CELLS, SIEVE_FADE, SIEVE_STEP, Sketch};
 use crate::sift::{self, Places, Plane, Shuffle, Sift, Sum};
+use crate::tables::{Graph, Kind, Table};
+use crate::world::World;
 use crate::terrain::Generator;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -42,6 +45,9 @@ const SIEVE_SCORES: usize = 1024;
 const BOTH_SCORES: usize = 128;
 /// Noise that is read again this far away, as a part of the cells of its smallest octave, follows from the slope.
 const NEAR: f32 = 0.25;
+/// Places that tell which numbers a formula usually gets.
+const EXAMPLE_SEEDS: i64 = 128;
+const EXAMPLES_PER_SEED: i32 = 2;
 /// How many of the next probes can fill up the threads that have nothing to do for the current one.
 const AHEAD: usize = 12;
 
@@ -71,6 +77,8 @@ pub struct Sieve {
     pub words: usize,
     pub names: Vec<u32>,
     pub numbers: Vec<f32>,
+    /// The pictures that most of the formula became.
+    pub tables: Vec<Table>,
 }
 
 const RANDOM: &str = "
@@ -536,7 +544,7 @@ fn sieve(generator: &Generator, program: &Program, lattice: &Lattice, is_rough: 
     let places = Places { origin: [lattice.origin_x, lattice.origin_z], columns: lattice.columns as usize, rows: lattice.rows as usize, step: lattice.step };
     let region = Region { origin: places.origin, columns: lattice.columns, rows: lattice.rows, step: lattice.step, places: Some(places) };
     let mut numbers = Vec::new();
-    let (ground, tables, sums) = ground(generator, program, &region, 0, &mut numbers)?;
+    let (ground, tables, sums, pictures) = ground(generator, program, &region, 0, &mut numbers)?;
     let solid = if tables.size == SOLID_SIZE { SOLID_TABLE } else { "" };
     let whole_code = if tables.whole.is_empty() { String::new() } else { whole_table(tables.words, solid) };
     let (shuffle, names) = Shuffle {
@@ -605,7 +613,7 @@ shared uint bits[8];
         end: &end,
     }.write();
     numbers.resize(numbers.len().max(1), [0.0; 4]);
-    Ok(Sieve { shuffle, sift, octaves: program.octaves, words: tables.words, names, numbers: numbers.concat() })
+    Ok(Sieve { shuffle, sift, octaves: program.octaves, words: tables.words, names, numbers: numbers.concat(), tables: pictures })
 }
 
 /// The columns that a program looks at.
@@ -1211,6 +1219,9 @@ const PLANES: &str = "    // All plain noise.\n";
 struct Functions<'a> {
     is_lattice: bool,
     sums: Vec<Sum>,
+    /// Which height a depth usually means, and what becomes a picture.
+    steps: &'a [(f32, f32)],
+    tables: Vec<Table>,
     program: &'a Program,
     sea_level: i32,
     code: String,
@@ -1245,7 +1256,9 @@ impl Functions<'_> {
         let used: Vec<String> = needed.iter().enumerate().filter(|(_, needed)| **needed).map(|(id, _)| format!("v{id}")).collect();
 
         // Splines read their coordinates from here.
-        let _ = writeln!(code, "float {};", used.join(", "));
+        if !writer.is_lattice {
+            let _ = writeln!(code, "float {};", used.join(", "));
+        }
 
         let mut splines = vec![false; program.splines.len()];
 
@@ -1255,8 +1268,10 @@ impl Functions<'_> {
             }
         }
 
-        for index in (0..program.splines.len()).filter(|&index| splines[index]) {
-            code += &writer.spline(index, numbers);
+        if !writer.is_lattice {
+            for index in (0..program.splines.len()).filter(|&index| splines[index]) {
+                code += &writer.spline(index, numbers);
+            }
         }
 
         writer.collect(&needed, numbers);
@@ -1264,13 +1279,51 @@ impl Functions<'_> {
         if is_elsewhere {
             let _ = writeln!(code, "float at_{root}(vec3 here) {{\n    vec3 column = vec3(floor(here.x * 0.25) * 4.0, 0.0, floor(here.z * 0.25) * 4.0);");
         } else {
-            let _ = writeln!(code, "float depth(ivec2 place) {{\n    vec3 here = vec3(place.x, {}, place.y), column = vec3(place.x & ~3, 0, place.y & ~3);", self.sea_level);
+            let name = if writer.is_lattice { "estimate" } else { "depth" };
+            let _ = writeln!(code, "float {name}(ivec2 place) {{\n    vec3 here = vec3(place.x, {}, place.y), column = vec3(place.x & ~3, 0, place.y & ~3);", self.sea_level);
         }
 
         let places = writer.read_plain(&mut code, numbers);
         let mut cells_known = vec![false; program.cells.len()];
 
-        for (id, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id]) {
+        if writer.is_lattice {
+            for (_, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id]) {
+                if let Step::Cells { cells, .. } = node.step {
+                    if !std::mem::replace(&mut cells_known[cells], true) {
+                        let _ = writeln!(code, "    Nearest n{cells} = {};", nearest(&program.cells[cells])?);
+                    }
+                }
+            }
+
+            let empty: Vec<usize> = writer.plain.iter().filter(|plain| plain.what[0] == plain.what[1]).map(|plain| plain.id).collect();
+            let constant = |id: Id| match program.nodes[id as usize].step {
+                Step::Constant(value) => Some(value),
+                Step::Gradient { from_y, to_y, from, to } => Some((from + ((f64::from(self.sea_level) - from_y) / (to_y - from_y)).clamp(0.0, 1.0) * (to - from)) as f32),
+                _ if empty.contains(&(id as usize)) => Some(0.0),
+                _ => None,
+            };
+            let graph = Graph::new(program, root, self.steps, &constant, &|id| !Graph::is_math(&program.nodes[id as usize].step));
+            let mut named = vec![false; program.nodes.len()];
+            let (formula, tables) = graph.write(&examples(program, self.sea_level, &graph.reads()), &mut |id| {
+                let step = &program.nodes[id as usize].step;
+                let mut before = Vec::new();
+
+                if !matches!(step, Step::Cells { .. }) {
+                    program.uses(step, &mut |other| before.push(other));
+                }
+
+                before.retain(|&other| !std::mem::replace(&mut named[other as usize], true));
+                let value = match places.get(&(id as usize)) {
+                    Some(place) => place.clone(),
+                    None => writer.step(step, numbers)?,
+                };
+                Ok((before, value))
+            })?;
+            code += &formula;
+            self.tables = tables;
+        }
+
+        for (id, node) in program.nodes.iter().enumerate().filter(|(id, _)| needed[*id] && !writer.is_lattice) {
             if let Step::Cells { cells, .. } = node.step {
                 if !std::mem::replace(&mut cells_known[cells], true) {
                     let _ = writeln!(code, "    Nearest n{cells} = {};", nearest(&program.cells[cells])?);
@@ -1284,7 +1337,7 @@ impl Functions<'_> {
             let _ = writeln!(code, "    v{id} = {value};");
         }
 
-        let _ = writeln!(code, "    return v{root};\n}}");
+        code += &if writer.is_lattice { "}\n".to_owned() } else { format!("    return v{root};\n}}\n") };
         self.has_solid |= writer.solid.get();
 
         if writer.is_lattice {
@@ -1309,6 +1362,24 @@ impl Functions<'_> {
     }
 }
 
+/// What some steps are at places of different seeds. Every one has the numbers of all these steps.
+fn examples(program: &Program, sea_level: i32, steps: &[Id]) -> Vec<Vec<f32>> {
+    let mut world = World::new(program);
+    let mut found = Vec::new();
+
+    for seed in 0..EXAMPLE_SEEDS {
+        world.open(seed * 131 + 11);
+
+        for group in 0..EXAMPLES_PER_SEED {
+            world.go_to(&std::array::from_fn(|lane| (group * 8 + lane as i32) * 3571 % 20011), sea_level, &std::array::from_fn(|lane| (group * 8 + lane as i32) * 7331 % 20023));
+            let all: Vec<_> = steps.iter().map(|&id| world.get(id)).collect();
+            found.extend((0..LANES).map(|lane| all.iter().map(|values| values[lane]).collect()));
+        }
+    }
+
+    found
+}
+
 /// Code that finds the closest points of a grid.
 fn nearest(shape: &CellShape) -> Result<String, String> {
     if shape.height != 0 {
@@ -1329,12 +1400,21 @@ fn halves(number: i64) -> String {
     format!("uvec2({}u, {}u)", number as u32, (number as u64 >> 32) as u32)
 }
 
+/// How a program knows its pictures.
+fn describe(pictures: &[Table]) -> String {
+    pictures.iter().enumerate().map(|(i, table)| format!("layout(binding = {i}) uniform {} table_{i};\n", match table.kind {
+        Kind::Lines => "sampler2D",
+        Kind::Layers => "sampler2DArray",
+        Kind::Solid => "sampler3D",
+    })).collect()
+}
+
 /// Code that estimates the height of the ground, how many numbers it needs for each octave, and the noise that has to be
 /// finished before for a lattice.
-fn ground(generator: &Generator, program: &Program, region: &Region, corner_memory: usize, numbers: &mut Vec<[f32; 4]>) -> Result<(String, Tables, Vec<Sum>), String> {
-    let mut functions = Functions { is_lattice: region.places.is_some(), sums: Vec::new(), program, sea_level: generator.sea_level, code: String::new(), known: Vec::new(), has_solid: false, layers: Vec::new(), others: Vec::new() };
+fn ground(generator: &Generator, program: &Program, region: &Region, corner_memory: usize, numbers: &mut Vec<[f32; 4]>) -> Result<(String, Tables, Vec<Sum>, Vec<Table>), String> {
+    let mut functions = Functions { is_lattice: region.places.is_some(), sums: Vec::new(), steps: &generator.steps, tables: Vec::new(), program, sea_level: generator.sea_level, code: String::new(), known: Vec::new(), has_solid: false, layers: Vec::new(), others: Vec::new() };
     functions.write(generator.depth, false, numbers)?;
-    let Functions { mut code, has_solid, layers, others, mut sums, .. } = functions;
+    let Functions { mut code, has_solid, layers, others, mut sums, tables: pictures, .. } = functions;
     let mut tables = Tables::new(&layers, &others, has_solid, region, corner_memory, numbers);
 
     if let Some(places) = &region.places {
@@ -1359,7 +1439,11 @@ fn ground(generator: &Generator, program: &Program, region: &Region, corner_memo
     };
     let steps = generator.steps.len();
     let first_step = numbers.len();
-    numbers.extend(generator.steps.iter().map(|step| [step.0, step.1, 0.0, 0.0]));
+
+    if region.places.is_none() {
+        numbers.extend(generator.steps.iter().map(|step| [step.0, step.1, 0.0, 0.0]));
+    }
+
     let Tables { window_words, size, .. } = tables;
     let whole = tables.whole.len();
     // Which of the two ways there are to read a layer.
@@ -1376,6 +1460,19 @@ fn ground(generator: &Generator, program: &Program, region: &Region, corner_memo
         .replace("HEADS", &tables.heads.to_string()).replace("HEAD_ROWS", &tables.head_rows.to_string()).replace("CORNERS", &tables.corners.to_string()).replace("CORNER_ROWS", &tables.corner_rows.to_string()).replace("THREADS", &THREADS.to_string())
         .replace("FLAT_LAYER", &layer("window_perlin", "flat_perlin")).replace("SLOPED_LAYER", &layer("sloped_window", "sloped_perlin")) + &if has_solid { SOLID_NOISE.replace("FLAT_SIZE", &FLAT_SIZE.to_string()) } else { String::new() };
     let unpack = if tables.corners == 0 { "" } else { "    unpack_corners(thread);\n" };
+    let estimate = if region.places.is_some() { String::new() } else { format!("int estimate(ivec2 place) {{
+    float at = depth(place);
+    int low = 0, high = {steps};
+    while (low < high) {{
+        int middle = (low + high) / 2;
+        if (numbers[{first_step} + middle].x <= at) low = middle + 1; else high = middle;
+    }}
+    vec2 from = numbers[{first_step} + max(low - 1, 0)].xy;
+    if (low == 0 || low == {steps}) return int(from.y);
+    vec2 to = numbers[{first_step} + low].xy;
+    return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
+}}
+") };
     let code = format!("// Whole tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
 uint four(int octave, int index) {{ return shuffled[start + {window_words}u + uint(octave * {size} + index)]; }}
 // Where each of them starts is needed every time, and is only a few numbers.
@@ -1397,21 +1494,9 @@ int ends(int octave, int index) {{
 }}
 int pairs(int octave, int index) {{ return int(four(octave, 64 + (index >> 1)) >> ((index & 1) << 4) & 65535u); }}
 {noise}
-{cells}{code}
-int estimate(ivec2 place) {{
-    float at = depth(place);
-    int low = 0, high = {steps};
-    while (low < high) {{
-        int middle = (low + high) / 2;
-        if (numbers[{first_step} + middle].x <= at) low = middle + 1; else high = middle;
-    }}
-    vec2 from = numbers[{first_step} + max(low - 1, 0)].xy;
-    if (low == 0 || low == {steps}) return int(from.y);
-    vec2 to = numbers[{first_step} + low].xy;
-    return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
-}}
-", whole.max(1), tables.corners.max(1), tables.heads.max(1));
-    Ok((code, tables, sums))
+{cells}{pictures}{code}
+{estimate}", whole.max(1), tables.corners.max(1), tables.heads.max(1), pictures = describe(&pictures));
+    Ok((code, tables, sums, pictures))
 }
 
 fn look(generator: &Generator, region: &Region, sketch: &Sketch) -> Result<(String, Vec<f32>, Tables), String> {
@@ -1427,7 +1512,7 @@ fn look(generator: &Generator, region: &Region, sketch: &Sketch) -> Result<(Stri
         return Err("the drawing is so large that only the processor can search".into());
     }
 
-    let (ground, tables, _) = ground(generator, &generator.glimpse, region, CORNER_MEMORY.min(FAST_MEMORY - used), &mut numbers)?;
+    let (ground, tables, ..) = ground(generator, &generator.glimpse, region, CORNER_MEMORY.min(FAST_MEMORY - used), &mut numbers)?;
 
     let (world, find) = world_of(&generator.glimpse, "seed_at(slot)");
     let look = format!("#version 430 core
