@@ -149,6 +149,9 @@ public final class PreviewWorld implements AutoCloseable {
 
         this.forget(center, radius);
 
+        // Those that are not in the picture any more, but close enough to be kept, would never be finished.
+        this.chunks.values().forEach(entry -> entry.wantsMesh = false);
+
         for (int[] offset : Rings.around(radius + 1)) {
             ChunkPos pos = new ChunkPos(center.x + offset[0], center.z + offset[1]);
             Entry entry = this.chunks.computeIfAbsent(pos.toLong(), key -> new Entry(pos));

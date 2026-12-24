@@ -654,6 +654,17 @@ final class SmokeTest {
         }
 
         LOGGER.error("SMOKE TEST: step {} takes too long", this.step);
+
+        try {
+            Object preview = read(this.minecraft.screen, "preview");
+            Object world = read(preview, "world");
+            Object store = call(preview, "store");
+            LOGGER.error("SMOKE TEST: tiles missing: {}, meshes missing: {}, chunks missing: {}, compared: {}", store != null && (boolean) call(store, "isBusy"),
+                    call(call(preview, "renderer"), "isBusy"), world == null ? "no world" : call(world, "missing"), read(preview, "compared"));
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            LOGGER.error("SMOKE TEST: this is not about the map", error);
+        }
+
         Thread.getAllStackTraces().forEach((thread, stack) -> LOGGER.error("SMOKE TEST: {} is {}: {}", thread.getName(), thread.getState(),
                 Arrays.stream(stack).limit(40).map(StackTraceElement::toString).collect(Collectors.joining(" < "))));
         Runtime.getRuntime().halt(1);

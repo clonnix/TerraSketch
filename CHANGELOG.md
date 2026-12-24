@@ -29,3 +29,4 @@
 - The game keeps running while slow terrain mods such as Sprez's Realistic Terrain Generator answer questions
 - Heights above flooded caves at the coast are right more often
 - Preview worlds that were left behind by a crash are deleted when the game starts
+- The 3D view no longer waits forever for real chunks after moving away from them
