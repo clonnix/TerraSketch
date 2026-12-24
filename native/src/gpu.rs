@@ -605,6 +605,7 @@ layout(location = 0) uniform uint count;
         (format!("layout(location = 0) uniform uint count;
 {world}{LEFT}// The same list again, with only the seeds and moves that can be good enough.
 layout(std430, binding = 8) buffer Last {{ uint last_seeds; uint last_groups[3]; uint last_shuffles[3]; uint last_padding; uint unused[{BOTH_SCORES} * {BOTH_SCORES}]; uint last[]; }};
+layout(location = 6) uniform uint most;
 shared uint bits[8];
 "), "if (seed >= seed_count()) return;\n    if (thread < 8u) bits[thread] = 0u;", format!("    if (best < needed) return;
     for (uint move = thread; move < {moves}u; move += {THREADS}u) {{
@@ -613,6 +614,7 @@ shared uint bits[8];
     barrier();
     if (thread == 0u) {{
         uint slot = atomicAdd(last_seeds, 1u);
+        if (slot >= most) return;
         last[slot * 9u] = close[seed * 9u];
         for (uint i = 0u; i < 8u; i++) last[slot * 9u + 1u + i] = bits[i];
         atomicMax(last_groups[0], slot + 1u);
