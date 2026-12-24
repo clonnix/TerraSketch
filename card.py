@@ -5,7 +5,7 @@ NAMES=dict(van='drawing',jj='drawing-jjthunder',terra='drawing-terralith',tect='
 SHARES=dict(van=(.138,.294),jj=(.095,.66),jj26=(.095,.66),terra=(.15,.3),tect=(.225,.58),lith=(.367,.224),still=(.367,.224),bop=(.138,.294),pack=(.15,.3))
 def write(m,s,seeds,root='/tmp/card'):
     d='%s/%s-%s'%(root,m,s);os.makedirs(d,exist_ok=True)
-    subprocess.run([os.environ['WRITE'],here+'/f/%s.json'%NAMES[m],d,'write'],env=dict(os.environ,SEEDS=str(seeds),DRAWING=here+'/lay/s%s.txt'%s),check=True,stdout=subprocess.DEVNULL);return d
+    subprocess.run([os.environ['WRITE'],here+'/f/%s.json'%NAMES[m],d,'write'],env=dict(os.environ,DRAWING=here+'/lay/s%s.txt'%s),check=True,stdout=subprocess.DEVNULL);return d
 def level(g,what,share,**k):
     lo,hi=0.0,1.0
     for _ in range(11):

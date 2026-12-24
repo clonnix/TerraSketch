@@ -7,9 +7,9 @@ class G:
         T=lambda f:(edit or (lambda name,t:t))(f,R(f).decode())+rnd;t=time.time()
         s.P={k:c.compute_shader(T(f)) for k,f in dict(sh='shuffle.glsl',lk='look.glsl',ssh='sieve-shuffle.glsl',sv='sieve.glsl',fsh='fine-shuffle.glsl',fn='fine.glsl',esh='exact-shuffle.glsl',ex='exact.glsl').items() if os.path.exists(d+f)};s.exact='ex' in s.P;s.compile=time.time()-t
         s.oc,ox,oz,cols,step,s.words=map(int,R('layout.txt').split());s.soc,s.swords,*sl=map(int,R('sieve-layout.txt').split());s.foc,s.fwords,*fl=map(int,R('fine-layout.txt').split())
-        s.eoc,s.ewords,*el=map(int,R('exact-layout.txt').split()) if s.exact else (0,1,0,0,0,0,0,0);s.all=R('seeds.bin');pr=R('probes.bin');s.sl=sl;s.fl=fl
+        s.eoc,s.ewords,*el=map(int,R('exact-layout.txt').split()) if s.exact else (0,1,0,0,0,0,0,0);pr=R('probes.bin');s.sl=sl;s.fl=fl
         for x in getattr(s,'B',{}).values():x.release()
-        s.B={0:c.buffer(reserve=n*24+16),'t':c.buffer(reserve=s.cap*s.words*4),2:c.buffer(pr),3:c.buffer(reserve=16+16*n),5:c.buffer(reserve=32+4096+4*n),7:c.buffer(reserve=32+65536+36*n),'g':c.buffer(reserve=n*s.swords*4),'f':c.buffer(reserve=s.cap*s.fwords*4),8:c.buffer(reserve=32+65536+36*n),'e':c.buffer(reserve=s.cap*s.ewords*4)}
+        s.B={'t':c.buffer(reserve=s.cap*s.words*4),2:c.buffer(pr),3:c.buffer(reserve=16+16*n),5:c.buffer(reserve=32+4096+4*n),7:c.buffer(reserve=32+65536+36*n),'g':c.buffer(reserve=n*s.swords*4),'f':c.buffer(reserve=s.cap*s.fwords*4),8:c.buffer(reserve=32+65536+36*n),'e':c.buffer(reserve=s.cap*s.ewords*4)}
         s.U={k:c.buffer(R(k+'.bin')) for k in ('names','numbers','sieve-names','sieve-numbers','fine-names','fine-numbers')+(('exact-names','exact-numbers') if s.exact else ())}
         s.X={k:s.pictures(d+k) for k in ('sieve','fine')+(('exact',) if s.exact else ())}
         def st(p,**k):
@@ -35,11 +35,13 @@ class G:
     def show(s,k):
         for i,t in enumerate(s.X[k]):t.use(i)
     def batch(s,b):
-        T=len(s.all)//24;s.B[0].write(s.all[b*s.n*16:(b+1)*s.n*16]+s.all[T*16+b*s.n*8:T*16+(b+1)*s.n*8])
+        x=(7+b*s.n*0x9E3779B97F4A7C15)%2**64
+        for p in s.P.values():
+            if 'first_seed' in p:p['first_seed']=(x%2**32,x>>32)
     def go(s,needed,sieve=None,fine=None,margin=0.07,lenient=False,learns=False,exact=None):
         """The seconds of all six steps, and how many are found, left after the rough sieve, and left after the fine one."""
         c=s.c;B=s.B;P=s.P;on=sieve is not None;q=s.q;U=s.U
-        for i in (0,2,3,5,7):B[i].bind_to_storage_buffer(i)
+        for i in (2,3,5,7):B[i].bind_to_storage_buffer(i)
         B[3].write(bytes(16));B[7].write(np.array([0,0,1,1,s.eoc if s.exact and exact is not None else s.oc,0,1,0]+[0]*16384,np.uint32).tobytes());B[5].write(np.array([0,s.foc,0,1,0,1,1,0]+[0]*1024,np.uint32).tobytes());m=s.cap if on else 0
         for k in ('sh','lk','fsh','fn')+(('esh','ex') if s.exact else ()):s.st(P[k],most_chosen=m,most_close=s.cap if on else 0)
         s.st(P['lk'],needed=needed,lenient=lenient);T=[0]*6
