@@ -183,6 +183,10 @@ jobs:
             mods: lithosphere
             drawing: true
             graphics: true
+          - name: drawing-still-life
+            mods: lithosphere still-life
+            drawing: true
+            graphics: true
           - name: mod-pack
             mods: >-
               terralith tectonic biomes-o-plenty regions-unexplored incendium nullscape c2me-neoforge

@@ -203,15 +203,15 @@ impl Program {
         self.nodes.iter().map(|node| match node.step {
             Step::Noise { noise, mask, .. } => (mask & self.noises[noise].mask()).count_ones() as usize * 2,
             Step::Shift { noise, .. } | Step::Rarity { noise, .. } => self.noises[noise].len(),
-            Step::Fast { noise, mask, .. } => self.fast[noise].left(mask) as usize * 2,
+            Step::Fast { noise, mask, .. } => self.fast[noise].left(mask) as usize * self.fast[noise].work() as usize,
             _ => 0,
         }).sum()
     }
 
-    /// About how much work it is to sort out a seed, measured on a graphics card: every table that has to be shuffled counts
-    /// as much as reading six of them for all places.
+    /// About how much work it is to sort out a seed, measured on a graphics card: shuffling an octave takes about as
+    /// long as reading one at all places.
     pub fn work_per_seed(&self) -> usize {
-        self.octaves * 6 + self.octaves_per_place()
+        self.octaves + self.octaves_per_place()
     }
 
     /// How many octaves a formula reads again for every height. The others are the same for a whole column.

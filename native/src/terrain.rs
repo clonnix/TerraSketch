@@ -24,10 +24,8 @@ const DETAIL: f32 = 0.1;
 /// is tried when the ground is not right anymore with the first.
 const TRIMMED_ERRORS: [i32; 4] = [5, 4, 3, 2];
 
-/// How many octaves the sieve does without, in percent.
-const SIEVE_WITHOUT: usize = 50;
-/// Octaves that change the ground less than this, as the average square of blocks, do not matter.
-const NO_INFLUENCE: f32 = 0.1;
+/// How much of what makes the ground different from place to place the sieve may lose. With more, it mostly guesses.
+const SIEVE_LOSS: f32 = 0.45;
 
 /// Places that tell which part of the formulas says the most about the ground.
 const GUIDE_SEEDS: i64 = 32;
@@ -132,9 +130,9 @@ impl Generator {
             generator.learn();
 
             if generator.error <= LARGEST_ERROR {
+                generator.glimpse = generator.without_cells(generator.glimpse.clone());
                 generator.trim();
-                let sieve = generator.sieve();
-                generator.sieve = generator.without_cells(sieve);
+                generator.sieve = generator.sieve();
                 return Ok(generator);
             }
         }
@@ -330,29 +328,24 @@ impl Generator {
         if single.len() == whole.len() { vec![single] } else { vec![single, whole] }
     }
 
+    /// Leaves out as many octaves as possible while the ground is still high in about the same places. The seeds that get
+    /// through this are looked at with all octaves after it.
     fn sieve(&self) -> Program {
-        let ways = self.ways();
-        // Those that do not matter at all do not count.
-        let half = |influences: &Influences| {
-            let nothing = influences.partition_point(|influence| influence.2 < NO_INFLUENCE);
-            nothing + (influences.len() - nothing) * SIEVE_WITHOUT / 100
-        };
-        let first = self.without(&ways[0], half(&ways[0])).0;
-
-        // Only better than the first when the ground stays about right.
         let real = self.heights_at(&self.glimpse, &self.places());
+        let average = real.iter().sum::<i32>() as f32 / real.len() as f32;
+        let spread = real.iter().map(|&height| (height as f32 - average).powi(2)).sum::<f32>();
+        self.ways().iter().map(|influences| {
+            let (mut low, mut high) = (0, influences.len());
 
-        for influences in &ways[1..] {
-            for count in (1..=half(influences)).rev() {
-                let (program, error) = self.without_of(&real, influences, count);
-
-                if error <= LARGEST_ERROR {
-                    return if program.work_per_seed() < first.work_per_seed() { program } else { first };
-                }
+            while low < high {
+                let middle = (low + high).div_ceil(2);
+                let (program, error) = self.without_of(&real, influences, middle);
+                let lost = real.iter().zip(self.heights_at(&program, &self.places())).map(|(a, b)| ((a - b) as f32).powi(2)).sum::<f32>();
+                if error <= LARGEST_ERROR && lost <= spread * SIEVE_LOSS { low = middle } else { high = middle - 1 }
             }
-        }
 
-        first
+            self.without_of(&real, influences, low).0
+        }).min_by_key(Program::work_per_seed).unwrap_or_else(|| self.glimpse.clone())
     }
 
     /// Leaves out as many octaves as possible while the ground stays about the same.
@@ -458,8 +451,16 @@ impl Generator {
             workers.into_iter().flat_map(|worker| worker.join().unwrap_or_default()).collect()
         });
         // Always in the same order, no matter which thread was faster.
-        influences.sort_by(|a, b| a.2.total_cmp(&b.2).then_with(|| a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
+        influences.sort_by(|a, b| (a.2 / self.work_of(&a.0)).total_cmp(&(b.2 / self.work_of(&b.0))).then_with(|| a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
         influences
+    }
+
+    /// How much work an octave of these steps is, compared to one of the usual noise.
+    fn work_of(&self, ids: &[usize]) -> f32 {
+        match ids.first().map(|&id| &self.glimpse.nodes[id].step) {
+            Some(&Step::Fast { noise, .. }) => self.glimpse.fast[noise].work(),
+            _ => 1.0,
+        }
     }
 
     /// The program without so many of the octaves that matter the least, and how far that is off for most places.

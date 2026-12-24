@@ -83,6 +83,7 @@ final class SmokeTest {
     private final Minecraft minecraft = Minecraft.getInstance();
     private WorldCreationContext context;
     private CompletableFuture<Match> comparison;
+    private String biome = "minecraft:forest";
     private Screen lastScreen;
     private Sketch sketch = Sketch.EMPTY;
     private long seed = SEED;
@@ -301,7 +302,10 @@ final class SmokeTest {
             case DRAW + 7 -> {
                 // The real chunks are only drawn in the 3D view, so there is no use in waiting for those here.
                 if ((boolean) call(read(screen, "preview"), "isSettled")) {
-                    Hands.type(screen, "minecraft:forest");
+                    // Some mods replace all biomes of the game.
+                    List<String> known = ((GeneratorTerrain) call(read(screen, "preview"), "terrain")).biomes();
+                    this.biome = known.contains(this.biome) ? this.biome : known.getFirst();
+                    Hands.type(screen, this.biome);
                     this.next(5);
                 }
             }
@@ -313,7 +317,7 @@ final class SmokeTest {
             case DRAW + 9 -> {
                 String biome = ((TerraSketchUi) read(screen, "ui")).editor().sketch().strokes().getLast().shape().id();
 
-                if (!"minecraft:forest".equals(biome)) {
+                if (!this.biome.equals(biome)) {
                     throw new IllegalStateException("The biome is " + biome);
                 }
 
@@ -472,6 +476,7 @@ final class SmokeTest {
         int land = 0;
         int sameLand = 0;
         int higher = 0;
+        int highest = Integer.MIN_VALUE;
         int changed = 0;
 
         for (int i = 0; i < CHUNKS * CHUNKS; i++) {
@@ -492,6 +497,8 @@ final class SmokeTest {
 
                 same += equal ? 1 : 0;
                 higher += height > expected ? 1 : 0;
+                // Walls between two waters end at the height of the water.
+                highest = height > expected ? Math.max(highest, height) : highest;
                 largest = Math.max(largest, Math.abs(height - expected));
                 total++;
 
@@ -502,8 +509,8 @@ final class SmokeTest {
             }
         }
 
-        LOGGER.info("SMOKE TEST: {} of {} columns are exactly right, on land {} of {}. The largest difference is {} blocks, the world is higher in {} columns. Structures changed the ground in {} chunks, which do not count as land",
-                same, total, sameLand, land, largest, higher, changed);
+        LOGGER.info("SMOKE TEST: {} of {} columns are exactly right, on land {} of {}. The largest difference is {} blocks, the world is higher in {} columns, at most at {}. Structures changed the ground in {} chunks, which do not count as land",
+                same, total, sameLand, land, largest, higher, higher == 0 ? "no height" : highest, changed);
         return new Match((double) same / total, land == 0 ? 1.0 : (double) sameLand / land);
     }
 
