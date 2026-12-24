@@ -12,7 +12,7 @@ layout(location = 2) uniform uint needed;
 layout(location = 3) uniform ivec2 size;
 layout(location = 4) uniform ivec2 origin;
 layout(location = 5) uniform int step_size;
-layout(std140, binding = 0) uniform Numbers { vec4 numbers[613]; };
+layout(std140, binding = 0) uniform Numbers { vec4 numbers[713]; };
 shared float heights[512];
 shared uint scores[225];
 shared uint best;
@@ -22,8 +22,8 @@ uint start;
 uint four(int octave, int index) { return shuffled[start + 192u + uint(octave * 196 + index)]; }
 // Where each of them starts is needed every time, and is only a few numbers.
 shared vec4 offsets[1];
-shared uint corners[192];
-shared vec2 heads[12];
+shared uint corners[384];
+shared vec2 heads[14];
 uvec2 window(int at) { return uvec2(shuffled[start + uint(at * 2)], shuffled[start + uint(at * 2 + 1)]); }
 void unpack_corners(uint thread);
 void fetch(uint thread) {
@@ -103,9 +103,9 @@ vec3 unpack_corner(uint corner) {
         * vec3(2048.0 / 1023.0, 1024.0 / 511.0, 2048.0 / 1023.0) - vec3(3071.0 / 1023.0, 1535.0 / 511.0, 3071.0 / 1023.0);
 }
 void unpack_corners(uint thread) {
-    for (uint i = thread; i < 12u; i += 128u) heads[i] = uintBitsToFloat(window(int(numbers[411 + int(i)].x)));
-    for (uint i = thread; i < 192u; i += 128u) {
-        vec4 two = numbers[423 + int(i >> 1)];
+    for (uint i = thread; i < 14u; i += 128u) heads[i] = uintBitsToFloat(window(int(numbers[413 + int(i)].x)));
+    for (uint i = thread; i < 384u; i += 128u) {
+        vec4 two = numbers[427 + int(i >> 1)];
         ivec2 what = ivec2((i & 1u) == 0u ? two.xy : two.zw);
         ivec2 all = ivec2(window(what.x >> 3)) >> ((what.x & 7) << 2);
         vec2 height = uintBitsToFloat(window(what.y));
@@ -1338,7 +1338,7 @@ float depth(ivec2 place) {
     vec3 here = vec3(place.x, 63, place.y), column = vec3(place.x & ~3, 0, place.y & ~3);
     float sums[16];
     for (int n = 0; n < 16; n++) {
-        vec4 what = numbers[395 + n];
+        vec4 what = numbers[397 + n];
         sums[n] = flat_noise(int(what.x), int(what.y), (n < 16 ? column : here).xz + what.zw);
     }
     v0 = 0.5078125;
@@ -1437,11 +1437,11 @@ int estimate(ivec2 place) {
     int low = 0, high = 94;
     while (low < high) {
         int middle = (low + high) / 2;
-        if (numbers[519 + middle].x <= at) low = middle + 1; else high = middle;
+        if (numbers[619 + middle].x <= at) low = middle + 1; else high = middle;
     }
-    vec2 from = numbers[519 + max(low - 1, 0)].xy;
+    vec2 from = numbers[619 + max(low - 1, 0)].xy;
     if (low == 0 || low == 94) return int(from.y);
-    vec2 to = numbers[519 + low].xy;
+    vec2 to = numbers[619 + low].xy;
     return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
 }
 

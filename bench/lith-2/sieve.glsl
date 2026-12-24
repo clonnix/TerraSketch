@@ -15,23 +15,23 @@ layout(location = 2) uniform uint needed;
 layout(location = 3) uniform ivec2 size;
 layout(location = 4) uniform ivec2 origin;
 layout(location = 5) uniform int step_size;
-layout(std140, binding = 0) uniform Numbers { vec4 numbers[619]; };
+layout(std140, binding = 0) uniform Numbers { vec4 numbers[899]; };
 shared float heights[512];
 shared uint scores[225];
 shared uint best;
 const float SEA = 63.0;
 uint start;
 // Whole tables stay where they are. A copy in the fast memory would leave less of it for other seeds.
-uint four(int octave, int index) { return shuffled[start + 384u + uint(octave * 196 + index)]; }
+uint four(int octave, int index) { return shuffled[start + 512u + uint(octave * 196 + index)]; }
 // Where each of them starts is needed every time, and is only a few numbers.
 shared vec4 offsets[1];
-shared uint corners[256];
-shared vec2 heads[24];
+shared uint corners[768];
+shared vec2 heads[36];
 uvec2 window(int at) { return uvec2(shuffled[start + uint(at * 2)], shuffled[start + uint(at * 2 + 1)]); }
 void unpack_corners(uint thread);
 void fetch(uint thread) {
     for (uint i = thread; i < 1u; i += 128u) {
-        uint at = start + 384u + i * 196u + 192u;
+        uint at = start + 512u + i * 196u + 192u;
         offsets[i] = uintBitsToFloat(uvec4(shuffled[at], shuffled[at + 1u], shuffled[at + 2u], shuffled[at + 3u]));
     }
     unpack_corners(thread);
@@ -106,9 +106,9 @@ vec3 unpack_corner(uint corner) {
         * vec3(2048.0 / 1023.0, 1024.0 / 511.0, 2048.0 / 1023.0) - vec3(3071.0 / 1023.0, 1535.0 / 511.0, 3071.0 / 1023.0);
 }
 void unpack_corners(uint thread) {
-    for (uint i = thread; i < 24u; i += 128u) heads[i] = uintBitsToFloat(window(int(numbers[373 + int(i)].x)));
-    for (uint i = thread; i < 256u; i += 128u) {
-        vec4 two = numbers[397 + int(i >> 1)];
+    for (uint i = thread; i < 36u; i += 128u) heads[i] = uintBitsToFloat(window(int(numbers[385 + int(i)].x)));
+    for (uint i = thread; i < 768u; i += 128u) {
+        vec4 two = numbers[421 + int(i >> 1)];
         ivec2 what = ivec2((i & 1u) == 0u ? two.xy : two.zw);
         ivec2 all = ivec2(window(what.x >> 3)) >> ((what.x & 7) << 2);
         vec2 height = uintBitsToFloat(window(what.y));
@@ -243,13 +243,13 @@ float fast_0_0(vec3 place) {
     }
     return sum;
 }
-float fast_1_0(vec3 place) {
+float fast_1_1(vec3 place) {
     int seed = int(world.x) + 64209406;
     place *= 0.0014;
     place = dot(place, vec3(2.0 / 3.0)) - place;
     float sum = 0.0, weight = 0.27105558;
-    for (int i = 0; i < 0; i++) {
-        if ((0u >> i & 1u) != 0u) { float noise = fast_simplex(seed, place); sum += (1.0 - 2.0 * abs(noise)) * weight; }
+    for (int i = 0; i < 1; i++) {
+        if ((1u >> i & 1u) != 0u) { float noise = fast_simplex(seed, place); sum += (1.0 - 2.0 * abs(noise)) * weight; }
         seed++;
         place *= 1.2;
         weight *= 0.8;
@@ -1030,7 +1030,7 @@ float depth(ivec2 place) {
     vec3 here = vec3(place.x, 63, place.y), column = vec3(place.x & ~3, 0, place.y & ~3);
     float sums[40];
     for (int n = 0; n < 40; n++) {
-        vec4 what = numbers[333 + n];
+        vec4 what = numbers[345 + n];
         sums[n] = flat_noise(int(what.x), int(what.y), (n < 40 ? column : here).xz + what.zw);
     }
     v0 = 0.64600694;
@@ -1225,7 +1225,7 @@ float depth(ivec2 place) {
     v196 = v99 + v28;
     v197 = spline_40();
     v198 = 10000.0;
-    v199 = fast_1_0(column * vec3(0.35, 0.0, 0.35) + vec3(v198, 0.0, 0.0));
+    v199 = fast_1_1(column * vec3(0.35, 0.0, 0.35) + vec3(v198, 0.0, 0.0));
     v200 = fast_2_0(column * vec3(0.35, 0.0, 0.35) + vec3(0.0, 0.0, v198));
     v201 = v200 * 0.6 + 0.0;
     v202 = max(v199, v201);
@@ -1377,11 +1377,11 @@ int estimate(ivec2 place) {
     int low = 0, high = 94;
     while (low < high) {
         int middle = (low + high) / 2;
-        if (numbers[525 + middle].x <= at) low = middle + 1; else high = middle;
+        if (numbers[805 + middle].x <= at) low = middle + 1; else high = middle;
     }
-    vec2 from = numbers[525 + max(low - 1, 0)].xy;
+    vec2 from = numbers[805 + max(low - 1, 0)].xy;
     if (low == 0 || low == 94) return int(from.y);
-    vec2 to = numbers[525 + low].xy;
+    vec2 to = numbers[805 + low].xy;
     return int(mix(from.y, to.y, (at - from.x) / (to.x - from.x)));
 }
 
@@ -1395,7 +1395,7 @@ void main() {
     uint thread = gl_LocalInvocationID.x;
     uint seed = gl_WorkGroupID.x;
     if (seed >= count) return;
-    start = seed * 384u;
+    start = seed * 512u;
     find_world(seed);
     fetch(thread);
     barrier();

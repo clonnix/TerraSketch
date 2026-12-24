@@ -3,7 +3,7 @@ layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer Seeds { uvec4 seeds[]; };
 // Written four at a time, because every single write is a lot of work for the memory.
 layout(std430, binding = 1) writeonly buffer Tables { uvec4 result[]; };
-layout(std140, binding = 0) uniform Names { uvec4 names[146]; };
+layout(std140, binding = 0) uniform Names { uvec4 names[218]; };
 layout(location = 0) uniform uint count;
 // All threads work on the same place of their own table at the same time. The numbers of different threads are next to each
 // other, because a card can only read numbers together that are.
@@ -95,13 +95,13 @@ void main() {
         table[first] ^= (a ^ b) << ((i & 3u) << 3);
         table[second] ^= (a ^ b) << ((other & 3u) << 3);
     }
-    uvec4 own_layers = names[24u * 3u + octave];
-    ivec4 region = ivec4(names[24u * 4u]);
-    int step_size = int(names[24u * 4u + 1u].x);
+    uvec4 own_layers = names[36u * 3u + octave];
+    ivec4 region = ivec4(names[36u * 4u]);
+    int step_size = int(names[36u * 4u + 1u].x);
     for (uint layer = own_layers.x; layer < own_layers.y; layer++) {
-        uvec4 what = names[98u + layer * 2u];
-        vec3 layout_of = uintBitsToFloat(names[98u + layer * 2u + 1u].xyz);
-        uint start = seed * 96u + what.x;
+        uvec4 what = names[146u + layer * 2u];
+        vec3 layout_of = uintBitsToFloat(names[146u + layer * 2u + 1u].xyz);
+        uint start = seed * 128u + what.x;
         int cells = int(what.y);
         ivec2 clear = what.z == 1u ? ivec2(~3) : ivec2(~0);
         ready_count = 0u;
