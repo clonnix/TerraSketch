@@ -49,6 +49,8 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     private static final long TELL_AFTER = 20_000_000_000L;
     private static final int FEWEST_SEEDS = 64;
     private static final float FULL_SCORE = 1048575.0F;
+    /** How much of the memory for looking a batch should fill. */
+    private static final double USUAL_LOOKS = 0.8;
     /** How many seeds are compared with what the processor says, and how many of them may be different. */
     private static final int COMPARED = 64;
     private static final int LARGEST_DIFFERENCE = 3;
@@ -118,7 +120,7 @@ final class GraphicsScout implements SeedSearch.BulkScout {
             this.probes = words.length * Integer.BYTES / Shaders.PROBE_BYTES;
             long memory = Math.min(MOST_MEMORY, GL43C.glGetInteger(GL43C.GL_MAX_SHADER_STORAGE_BLOCK_SIZE) & 0xFFFFFFFFL);
             Sieve sieve = this.shaders.sieve();
-            this.mostLooks = (int) Math.min(MOST_SEEDS, (sieve == null ? memory : memory / 2L) / this.shaders.seedBytes());
+            this.mostLooks = (int) Math.min(MOST_SEEDS, memory / this.shaders.seedBytes());
             this.mostSeeds = sieve == null ? this.mostLooks : (int) Math.clamp(memory / sieve.seedBytes(), this.mostLooks, MOST_SEEDS);
             this.size = new BatchSize(FIRST_SEEDS, FEWEST_SEEDS, this.mostSeeds);
             GL43C.glGenBuffers(this.buffers);
@@ -249,8 +251,14 @@ final class GraphicsScout implements SeedSearch.BulkScout {
     @Override
     public List<SeedSearch.Match> look(long random, double needed, boolean lenient) {
         Way way = this.share == null ? Way.ALL : !lenient && this.share.isNextWhole() ? Way.WHOLE_SIEVE : Way.SIEVE;
-        boolean isStrict = way == Way.SIEVE && this.share.helps();
-        this.submit(random, needed, lenient, Math.min(this.size.next(), isStrict ? this.mostSeeds : this.mostLooks), way, NEARLY_BEST);
+        int most = this.mostLooks;
+
+        if (way == Way.SIEVE) {
+            // Those that get through the sieve need a lot more memory, and there can be a few more of them than usual.
+            most = (int) Math.min(this.mostSeeds, this.mostLooks * USUAL_LOOKS / this.share.share());
+        }
+
+        this.submit(random, needed, lenient, Math.min(this.size.next(), most), way, NEARLY_BEST);
 
         if (this.waiting.size() < TURNS_AHEAD) {
             this.lastSeeds = 0;
