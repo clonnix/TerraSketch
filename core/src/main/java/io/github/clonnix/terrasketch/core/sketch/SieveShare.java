@@ -1,7 +1,9 @@
 package io.github.clonnix.terrasketch.core.sketch;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
 import java.util.TreeSet;
 
 /**
@@ -27,6 +29,11 @@ public final class SieveShare {
     private static final double STEP = 1.15;
     /** The best one out of this many seeds counts as good. The search asks for a lot less in the beginning. */
     private static final int SELECTION = 500;
+    /**
+     * Being stricter finds fewer good seeds out of more. Around the best strictness that hardly makes a difference, and nobody
+     * knows it exactly. So everything that is worth at least this part of the best one is fine, and the fastest of those wins.
+     */
+    private static final double NEARLY = 0.9;
     /**
      * Some drawings are so easy that a lot more seeds than that have a perfect score. None of those is better than another one,
      * and comparing them takes the processor a lot longer than finding them. So then it is enough to find as many as it can
@@ -85,6 +92,9 @@ public final class SieveShare {
     /** What it is worth to use both sieves, and to look right after the first one. Both have their own strictness. */
     private double value;
     private double directValue;
+    /** How long both of them take for a seed. */
+    private double cost;
+    private double directCost;
     private double directSeeds;
     private double directTime;
     private double directShare = FIRST_FINE;
@@ -164,7 +174,11 @@ public final class SieveShare {
 
     /** Whether looking right after the first sieve is better, because the second one hardly helps with this drawing. */
     public boolean isDirect() {
-        return this.known && this.directValue > this.value;
+        if (!this.known || Math.min(this.directValue, this.value) < Math.max(this.directValue, this.value) * NEARLY) {
+            return this.known && this.directValue > this.value;
+        }
+
+        return this.directCost < this.cost;
     }
 
     /** Whether the next batch should do that. The other way gets a try once in a while. */
@@ -254,8 +268,7 @@ public final class SieveShare {
             return;
         }
 
-        double most = 0.0;
-        this.value = 0.0;
+        List<Choice> choices = new ArrayList<>();
 
         // Without the first sieve it takes no time, and lets everything through.
         for (double next = SMALLEST; ; next *= STEP) {
@@ -277,21 +290,38 @@ public final class SieveShare {
 
             for (int i = BOTH - 1; i >= 0; i--) {
                 found += left[i];
-                double value = (double) found / good / (time + through * check + shares[i] * look);
-
-                if (found > 0 && value > most) {
-                    most = value;
-                    this.value = value;
-                    this.share = through;
-                    this.fineShare = shares[i];
-                    this.kept = (double) found / good;
-                }
+                choices.add(new Choice(through, shares[i], (double) found / good, time + through * check + shares[i] * look));
             }
 
             if (!strict) {
-                return;
+                break;
             }
         }
+
+        Choice choice = fastestOf(choices);
+        this.value = choice.worth();
+        this.cost = choice.time;
+        this.share = choice.share;
+        this.fineShare = choice.fine;
+        this.kept = choice.kept;
+    }
+
+    /**
+     * @param share how many seeds get through the first sieve
+     * @param fine  how many get through both
+     * @param kept  how many of the good ones do
+     * @param time  what a seed costs then, in seconds
+     */
+    private record Choice(double share, double fine, double kept, double time) {
+        private double worth() {
+            return this.kept / this.time;
+        }
+    }
+
+    /** The fastest one of those that are nearly the best. */
+    private static Choice fastestOf(List<Choice> choices) {
+        double most = choices.stream().mapToDouble(Choice::worth).max().orElseThrow();
+        return choices.stream().filter(choice -> choice.worth() >= most * NEARLY).min(Comparator.comparingDouble(Choice::time)).orElseThrow();
     }
 
     /** How strict the first sieve should be when there is no second one, and what that is worth. */
@@ -328,17 +358,24 @@ public final class SieveShare {
             }
         }
 
-        for (double next = SMALLEST; next <= LARGEST && !this.directEasy; next *= STEP) {
+        if (this.directEasy) {
+            this.directCost = fastest;
+            return;
+        }
+
+        List<Choice> choices = new ArrayList<>();
+
+        for (double next = SMALLEST; next <= LARGEST; next *= STEP) {
             int needed = this.scoreOf(next);
             double found = (double) Arrays.stream(best).filter(find -> find.sieve >= needed).count() / good;
-            double worth = found / (this.siftCost + next * look);
-
-            if (worth > this.directValue) {
-                this.directValue = worth;
-                this.directShare = next;
-                this.directKept = found;
-            }
+            choices.add(new Choice(next, next, found, this.siftCost + next * look));
         }
+
+        Choice choice = fastestOf(choices);
+        this.directValue = choice.worth();
+        this.directCost = choice.time;
+        this.directShare = choice.share;
+        this.directKept = choice.kept;
     }
 
     /**
@@ -375,6 +412,7 @@ public final class SieveShare {
                 if (time < fastest && hits / time >= this.enough) {
                     fastest = time;
                     this.value = 1.0 / time;
+                    this.cost = time;
                     this.share = next;
                     this.fineShare = shares[i] * part;
                     this.kept = (double) found / perfect.length * part;
