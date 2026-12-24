@@ -13,15 +13,15 @@ use std::fmt::Write;
 pub const SHUFFLE_THREADS: usize = 32;
 /// Numbers in the fast memory for each of them, for the places where the last lookups of every column start. Then the table
 /// itself is not needed anymore, and the directions can take its place.
-const MOST_BASES: usize = 64;
+const MOST_BASES: usize = 16;
 /// Long waves have the same corners for many places, so what those add to a column is calculated first. This many cells
 /// in one direction are possible, as long as that saves some work.
-const MOST_CELLS: usize = 24;
-/// Fewer are not enough for most waves.
-const USUAL_CELLS: usize = 12;
-/// About how many steps three cells of a column are, and how many more four places need without them.
-const CORNER_WORK: usize = 137;
+const MOST_CELLS: usize = 15;
+/// About how many steps four corners of a column are, and how many more four places need without them.
+const CORNER_WORK: usize = 150;
 const PLACE_WORK: usize = 340;
+/// How many rows are calculated at once.
+const MOST_ROWS: usize = 16;
 /// What a byte means: noise times this. Noise is never larger than about 1, and its slope is never larger than about 4.
 const VALUE_GAIN: f32 = 119.0;
 const SLOPE_GAIN: f32 = 28.0;
@@ -57,7 +57,8 @@ pub struct Places {
     pub strip: usize,
 }
 
-/// What has to be in the fast memory for every thread that shuffles.
+/// What has to be in the fast memory for every thread that shuffles. A card has about 100 KB of that for each of its units, so
+/// how many seeds those work on at once only depends on this. With too few, they mostly wait for their own results.
 struct Room {
     /// Whether the places where the last lookups start are in there instead of the table itself.
     keeps_bases: bool,
@@ -66,13 +67,10 @@ struct Room {
 }
 
 impl Places {
-    /// Splits the rows into as few strips as possible. Each of those is calculated on its own, so it needs less memory. None
-    /// if that is still too much.
+    /// Splits the rows into strips. Each of those is calculated on its own, so it needs less memory.
     pub fn split_for(mut self, sums: &[Sum], has_whole: bool) -> Option<Self> {
-        (1..=4).find_map(|strips| {
-            self.strip = self.rows.div_ceil(strips).next_multiple_of(4);
-            self.room(sums, has_whole).filter(|room| strips == 4 || room.cells >= USUAL_CELLS).map(|_| self)
-        })
+        self.strip = self.rows.div_ceil(self.rows.div_ceil(MOST_ROWS)).next_multiple_of(4);
+        self.room(sums, has_whole).map(|_| self)
     }
 
     fn room(&self, sums: &[Sum], has_whole: bool) -> Option<Room> {
@@ -80,10 +78,8 @@ impl Places {
         let most_planes = planes().map(|plane| planes().filter(|other| other.octave == plane.octave).count()).max().unwrap_or(0);
         // A table that is needed as a whole has to stay.
         let keeps_bases = !has_whole && most_planes * self.columns <= MOST_BASES;
-        let kinds = if planes().any(|plane| plane.is_sloped) { 2 } else { 1 };
-        let used = if keeps_bases { 64 + most_planes * self.columns } else { 128 } + self.strip * 2 * kinds;
-        let left = (FAST_MEMORY / 4 / SHUFFLE_THREADS).checked_sub(used)?;
-        Some(Room { keeps_bases, cells: MOST_CELLS.min(left / 2 / kinds / 3 * 3) })
+        let used = 64 + self.strip + if keeps_bases { most_planes * self.columns } else { 0 };
+        (used * SHUFFLE_THREADS * 4 < FAST_MEMORY).then_some(Room { keeps_bases, cells: MOST_CELLS })
     }
 
     /// The rows of a column fill whole numbers, with four of them in each.
@@ -103,7 +99,7 @@ impl Places {
     /// memory for so many cells.
     fn corners(&self, plane: &Plane, most_cells: usize) -> usize {
         let cells = (((self.strip - 1) as i32 * self.step + 3) as f32 * plane.frequency.abs()) as usize + 2;
-        if cells <= most_cells && cells.div_ceil(3) * CORNER_WORK < self.column_words() * PLACE_WORK { cells + 1 } else { 0 }
+        if cells <= most_cells && (cells + 1).div_ceil(4) * CORNER_WORK < self.column_words() * PLACE_WORK { cells + 1 } else { 0 }
     }
 }
 
@@ -206,21 +202,27 @@ const NOISE: &str = "
 int entry(int index) { return int(table[own | uint(index) << 3 & 0x7e0u] >> (index << 3 & 31) & 255u); }
 int up;
 ivec2 above(int x) { int at = entry(x) + up; return ivec2(entry(at), entry(at + 1)); }
-// The table with the directions instead, for four corners that are next to each other. The three parts of a direction have
-// two bits each: 0, 1 or 2 for -1, 0 or 1.
+// The directions for four numbers of the table at once. The three parts of a direction have two bits each: 0, 1 or 2 for
+// -1, 0 or 1. The digits of a number say which two parts are not zero, and which way.
+uint directions_of(uint a) {
+    uint b = a >> 1, c = a >> 2, d = a >> 3;
+    uint east = ~d | c & ~a, up = d | ~c, south = (d | c) & ~(d & c & ~a);
+    uint west = d & b | ~d & a, down = d & a | ~d & b;
+    return ~east & 0x01010101u | (east & ~west) << 1 & 0x02020202u | ~up << 2 & 0x04040404u | (up & ~down) << 3 & 0x08080808u
+        | ~south << 4 & 0x10101010u | (south & ~b) << 5 & 0x20202020u;
+}
+// Those for four corners that are next to each other.
 uint directions(int index) {
     uint at = uint(index) << 3;
-    return after(table[DIRECTIONS + (own | at + 32u & 0x7e0u)], table[DIRECTIONS + (own | at & 0x7e0u)], index << 3 & 31);
+    uint four = after(table[own | at + 32u & 0x7e0u], table[own | at & 0x7e0u], index << 3 & 31);
+#ifdef KEEPS_BASES
+    return four;
+#else
+    return directions_of(four);
+#endif
 }
 void find_directions() {
-    for (uint i = 0u; i < 64u; i++) {
-        // Every step here is for four of them at once. The digits of a number say which two parts are not zero, and which way.
-        uint a = table[own | i << 5], b = a >> 1, c = a >> 2, d = a >> 3;
-        uint east = ~d | c & ~a, up = d | ~c, south = (d | c) & ~(d & c & ~a);
-        uint west = d & b | ~d & a, down = d & a | ~d & b;
-        table[DIRECTIONS + (own | i << 5)] = ~east & 0x01010101u | (east & ~west) << 1 & 0x02020202u | ~up << 2 & 0x04040404u | (up & ~down) << 3 & 0x08080808u
-            | ~south << 4 & 0x10101010u | (south & ~b) << 5 & 0x20202020u;
-    }
+    for (uint i = 0u; i < 64u; i++) table[own | i << 5] = directions_of(table[own | i << 5]);
 }
 // A whole number in the lowest digits of one with a fraction, which is a lot faster than the usual way.
 const float WHOLE = 12582912.0;
@@ -236,10 +238,6 @@ int split(float place, out float middle) {
 // How much the end of a cell counts, and how fast that changes.
 float blend_of(float middle) { return middle * (middle * middle * (middle * middle * 6.0 - 5.0) + 1.875) + 0.5; }
 float change_of(float middle) { return middle * middle * (middle * middle * 30.0 - 15.0) + 1.875; }
-// Two numbers with 16 bits, one plus so many times the other. That stays right when such numbers are added or multiplied.
-int two(int low, int high) { return low + (high << 16); }
-int low_of(int both) { return both << 16 >> 16; }
-int high_of(int both) { return both + 32768 >> 16; }
 
 vec4 layer;
 vec3 start;
@@ -289,28 +287,24 @@ ivec4 corners(uvec4 ways, bool is_sloped) {
     add_corners(ways.w, 3, is_sloped, sum);
     return sum;
 }
-// How much the two corners of a row count, and which cell it is in. The same for how fast that changes to the south.
-void find_rows(ivec2 clear, int lowest, bool is_sloped) {
+// Which cell a row is in, how much the end of that counts, and how far it is behind the start of it. The last two are parts
+// of 4096. Everything is as small as possible, because a card can work on more seeds at once when those need less memory.
+void find_rows(ivec2 clear, int lowest) {
     for (int row = 0; row < ROWS; row++) {
         float middle;
         int cell = split((float(origin.y + (first_row + row) * step_size & clear.y) + layer.z) * layer.x + start.z, middle);
-        float blend = blend_of(middle), rest = 1.0 - blend;
-        vec2 far = vec2(middle + 0.5, middle - 0.5);
-        uint at = own | uint(row) << 5;
-        rows[at] = ivec2((cell - lowest & 255) | whole(blend * 32768.0) << 8, two(whole(rest * far.x * 32768.0), whole(blend * far.y * 32768.0)));
-        if (is_sloped) {
-            float change = change_of(middle);
-            slope_rows[at] = ivec2(whole(change * SLOPE_ROW), two(whole((rest - change * far.x) * SLOPE_ROW), whole((blend + change * far.y) * SLOPE_ROW)));
-        }
+        rows[own | uint(row) << 5] = uint(cell - lowest & 255) | uint(whole(blend_of(middle) * 4095.0)) << 8 | uint(whole((middle + 0.5) * 4095.0)) << 20;
     }
 }
+// A corner is two numbers with 16 bits in one.
+ivec2 corner_of(uint both) { return ivec2(int(both) << 16 >> 16, int(both) >> 16); }
 uvec4 ready[3];
 void put(int part, uint at, uint four) {
     ready[part] = uvec4(ready[part].yzw, four);
     if ((at & 3u) == 3u) result[at >> 2] = ready[part];
 }
 // A number between -1 and 1 as the highest byte.
-uint top_byte(int value) { return uint(value << 2 ^ 0x80000000) & 0xff000000u; }
+uint top_byte(int value) { return uint(value << 5 ^ 0x80000000) & 0xff000000u; }
 // `first_base` is where the last lookups start, for every column.
 void write_plane(uint first, uint first_base, int most_corners, ivec2 clear, bool is_sloped) {
     int lowest = 0;
@@ -319,7 +313,7 @@ void write_plane(uint first, uint first_base, int most_corners, ivec2 clear, boo
         int z = origin.y + (layer.x < 0.0 ? first_row + ROWS - 1 : first_row) * step_size & clear.y;
         lowest = split((float(z) + layer.z) * layer.x + start.z, unused);
     }
-    find_rows(clear, lowest, is_sloped);
+    find_rows(clear, lowest);
     for (int column = 0; column < COLUMNS; column++) {
         float middle;
         int column_cell = cell_of_column(origin.x + column * step_size & clear.x, middle);
@@ -331,46 +325,47 @@ void write_plane(uint first, uint first_base, int most_corners, ivec2 clear, boo
 #endif
         go_to_column(middle, is_sloped);
         if (HAS_CORNERS && most_corners > 0) {
-            // Four corners are three cells.
-            for (int i = 0; i < most_corners - 1; i += 3) {
+            for (int i = 0; i < most_corners; i += 4) {
                 uvec4 ways = uvec4(directions(base.x + i), directions(base.y + i), directions(base.z + i), directions(base.w + i));
                 ivec4 even = corners(ways, is_sloped), odd = corners(ways >> 8, is_sloped);
-                ivec4 third = even + 32768 >> 16, last = odd + 32768 >> 16;
-                even = even << 16 >> 16;
-                odd = odd << 16 >> 16;
                 uint at = own | uint(i) << 5;
-                ivec4 one = even + (odd << 16), two = odd + (third << 16), three = third + (last << 16);
-                pairs[at] = one.xy;
-                pairs[at + 32u] = two.xy;
-                pairs[at + 64u] = three.xy;
+                edges[at] = uint(even.x & 0xffff | even.y << 16);
+                edges[at + 32u] = uint(odd.x & 0xffff | odd.y << 16);
+                edges[at + 64u] = uint(even.x + 32768) >> 16 | uint(even.y + 32768) & 0xffff0000u;
+                edges[at + 96u] = uint(odd.x + 32768) >> 16 | uint(odd.y + 32768) & 0xffff0000u;
                 if (is_sloped) {
-                    slope_pairs[at] = one.zw;
-                    slope_pairs[at + 32u] = two.zw;
-                    slope_pairs[at + 64u] = three.zw;
+                    slope_edges[at] = uint(even.z & 0xffff | even.w << 16);
+                    slope_edges[at + 32u] = uint(odd.z & 0xffff | odd.w << 16);
+                    slope_edges[at + 64u] = uint(even.z + 32768) >> 16 | uint(even.w + 32768) & 0xffff0000u;
+                    slope_edges[at + 96u] = uint(odd.z + 32768) >> 16 | uint(odd.w + 32768) & 0xffff0000u;
                 }
             }
         }
         for (int word = 0; word < COLUMN_WORDS; word++) {
             uint value = 0u, east = 0u, south = 0u;
             for (int k = 0; k < 4; k++) {
-                uint row_at = own | uint(word * 4 + k) << 5;
-                ivec2 row = rows[row_at];
-                int cell = row.x & 255, blend = row.x >> 8;
-                ivec4 sum;
+                uint row = rows[own | uint(word * 4 + k) << 5];
+                int cell = int(row & 255u), blend = int(row >> 8 & 4095u), rest = 4096 - blend, behind = int(row >> 20);
+                ivec4 low, high;
                 if (HAS_CORNERS && most_corners > 0) {
                     uint at = own | uint(cell) << 5;
-                    sum.xy = pairs[at];
-                    if (is_sloped) sum.zw = slope_pairs[at];
+                    low.xy = corner_of(edges[at]);
+                    high.xy = corner_of(edges[at + 32u]);
+                    if (is_sloped) { low.zw = corner_of(slope_edges[at]); high.zw = corner_of(slope_edges[at + 32u]); }
                 } else if (HAS_PLACES) {
                     uvec4 ways = uvec4(directions(base.x + cell), directions(base.y + cell), directions(base.z + cell), directions(base.w + cell));
-                    sum = corners(ways & 0xffu | ways << 8 & 0xff0000u, is_sloped);
+                    ivec4 sum = corners(ways & 0xffu | ways << 8 & 0xff0000u, is_sloped);
+                    low = sum << 16 >> 16;
+                    high = sum + 32768 >> 16;
                 }
-                ivec4 low = sum << 16 >> 16, high = sum + 32768 >> 16;
-                value = value >> 8 | top_byte(low.x * (32768 - blend) + high.x * blend + low.y * low_of(row.y) + high.y * high_of(row.y));
+                int after_start = rest * behind >> 12, before_end = blend * (behind - 4096) >> 12;
+                value = value >> 8 | top_byte(low.x * rest + high.x * blend + low.y * after_start + high.y * before_end);
                 if (is_sloped) {
-                    ivec2 slope_row = slope_rows[row_at];
-                    east = east >> 8 | top_byte(low.z * (32768 - blend) + high.z * blend + low.w * low_of(row.y) + high.w * high_of(row.y));
-                    south = south >> 8 | top_byte((high.x - low.x) * slope_row.x + low.y * low_of(slope_row.y) + high.y * high_of(slope_row.y));
+                    east = east >> 8 | top_byte(low.z * rest + high.z * blend + low.w * after_start + high.w * before_end);
+                    // How fast the end starts to count more.
+                    int square = (behind - 2048) * (behind - 2048) >> 12, change = (square * (square * 30 - 61440) >> 12) + 7680;
+                    south = south >> 8 | top_byte((high.x - low.x) * (change * SLOPE_PART >> 12) + low.y * ((rest - (change * behind >> 12)) * SLOPE_PART >> 12)
+                        + high.y * ((blend + (change * (behind - 4096) >> 12)) * SLOPE_PART >> 12));
                 }
             }
             uint at = first + uint(column * COLUMN_WORDS + word);
@@ -450,12 +445,11 @@ impl Shuffle<'_> {
         let Room { keeps_bases, .. } = room;
         let has_slopes = planes.iter().any(|plane| plane.is_sloped);
         let rows = places.strip;
-        let pairs = most_corners.saturating_sub(1).next_multiple_of(3);
-        let shared = memory("table", "uint", if keeps_bases { 64 } else { 128 }) + &memory("bases", "uint", if keeps_bases { most_planes * places.columns } else { 0 })
-            + &memory("rows", "ivec2", rows) + &memory("slope_rows", "ivec2", if has_slopes { rows } else { 0 })
-            + &memory("pairs", "ivec2", pairs) + &memory("slope_pairs", "ivec2", if has_slopes { pairs } else { 0 });
-        let noise = NOISE.replace("SLOPE_ROW", &float(32768.0 * SLOPE_GAIN / VALUE_GAIN)).replace("VALUE_SCALE", &float(VALUE_GAIN * 128.0)).replace("SLOPE_SCALE", &float(SLOPE_GAIN * 128.0))
-            .replace("DIRECTIONS + ", if keeps_bases { "" } else { "2048u + " })
+        let edges = most_corners.next_multiple_of(4);
+        let shared = memory("table", "uint", 64) + &memory("bases", "uint", if keeps_bases { most_planes * places.columns } else { 0 })
+            + &memory("rows", "uint", rows)
+            + &memory("edges", "uint", edges) + &memory("slope_edges", "uint", if has_slopes { edges } else { 0 });
+        let noise = NOISE.replace("SLOPE_PART", &((4096.0 * SLOPE_GAIN / VALUE_GAIN) as i32).to_string()).replace("VALUE_SCALE", &float(VALUE_GAIN * 128.0)).replace("SLOPE_SCALE", &float(SLOPE_GAIN * 128.0))
             .replace("HAS_CORNERS", &(most_corners > 0).to_string()).replace("HAS_PLACES", &corners.contains(&0).to_string())
             .replace("COLUMN_WORDS", &places.column_words().to_string()).replace("PLANE_WORDS", &places.plane_words().to_string())
             .replace("COLUMNS", &places.columns.to_string()).replace("ROWS", &rows.to_string())
@@ -470,6 +464,7 @@ impl Shuffle<'_> {
             bases[own | many << 5] = uint(west.x | west.y << 8 | east.x << 16 | east.y << 24);
         }}
     }}
+    find_directions();
 ", places.columns, places.step) } else { String::new() };
         let head = format!("{HEAD}{}", if keeps_bases { "#define KEEPS_BASES\n" } else { "" });
         let sloped = if has_slopes { "what.z == 1u" } else { "false" };
@@ -516,7 +511,7 @@ void main() {{
     start = offset - 0.5;
     level = vec2(1.0 - blend, blend);
     rise = vec2(height, height - 1.0);
-{find_bases}    find_directions();
+{find_bases}
     for (uint i = own_planes.x; i < own_planes.y; i++) {{
         uvec4 one = names[{first_plane}u + i * 2u], what = names[{first_plane}u + i * 2u + 1u];
         layer = vec4(uintBitsToFloat(one.xyz), 0.0);
