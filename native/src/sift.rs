@@ -104,7 +104,9 @@ impl Places {
         let bases = most_planes * self.columns;
         let size = |extra: usize| (64 + extra + teams * kinds * (cells + 1)) * SHUFFLE_THREADS * 4;
         let extra = if teams == 1 {
-            if bases <= MOST_BASES { Extra::Bases } else { Extra::Nothing }
+            // Only places that need all their lookups gain more from those than they cost.
+            let alone = planes().filter(|plane| self.corners(plane, cells) == 0).count();
+            if bases <= MOST_BASES && alone * 3 >= planes().count() { Extra::Bases } else { Extra::Nothing }
         } else if size(bases) <= TEAM_MEMORY {
             Extra::Bases
         } else if size(64) <= TEAM_MEMORY {
