@@ -90,6 +90,22 @@ jobs:
         # Maven Central sometimes turns busy runners away for a minute, so a failed download gets a second try.
         run: ./gradlew build --continue || (sleep 60 && ./gradlew build --continue)
 
+      # Maven Central can turn a runner away for longer than a job takes. So only this job downloads the libraries, and hands
+      # them to all smoke tests.
+      - name: Collect the libraries
+        run: |
+          ./gradlew smokeTestClasses --continue || (sleep 60 && ./gradlew smokeTestClasses --continue)
+          tar -cf libraries.tar -C ~/.gradle/caches --exclude='*.lock' --exclude='gc.properties' modules-2
+          du -h libraries.tar
+
+      - name: Keep the libraries
+        uses: actions/upload-artifact@v7
+        with:
+          name: libraries
+          path: libraries.tar
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Upload mod for NeoForge 1.21.1
         uses: actions/upload-artifact@v7
         with:
@@ -294,6 +310,20 @@ jobs:
         with:
           name: native-linux-x64
           path: native/libs
+
+      - name: Get the libraries
+        uses: actions/download-artifact@v7
+        with:
+          name: libraries
+          path: ${{ runner.temp }}
+
+      # Gradle looks here first, and only downloads what is missing.
+      - name: Unpack the libraries
+        run: |
+          mkdir -p "$RUNNER_TEMP/libraries"
+          tar -xf "$RUNNER_TEMP/libraries.tar" -C "$RUNNER_TEMP/libraries"
+          rm "$RUNNER_TEMP/libraries.tar"
+          echo "GRADLE_RO_DEP_CACHE=$RUNNER_TEMP/libraries" >> "$GITHUB_ENV"
 
       - name: Setup Java
         uses: actions/setup-java@v5
