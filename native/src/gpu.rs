@@ -30,7 +30,7 @@ const PART: usize = 7;
 /// Corners that are read many times are calculated only once for each seed. These are how many times one has to be read for
 /// that, and how much fast memory there is for it.
 const CORNER_READS: usize = 2;
-const CORNER_MEMORY: usize = 6 * 1024;
+const CORNER_MEMORY: usize = 1024;
 /// With fewer layers than this, the extra step takes longer than it saves.
 const CORNER_LAYERS: usize = 12;
 /// Every graphics card offers this much fast memory for a group of threads.
@@ -49,7 +49,10 @@ const NEAR: f32 = 0.25;
 const EXAMPLE_SEEDS: i64 = 128;
 const EXAMPLES_PER_SEED: i32 = 2;
 /// How many of the next probes can fill up the threads that have nothing to do for the current one.
-const AHEAD: usize = 12;
+const AHEAD: usize = 40;
+/// How many cells wait for their height at most. A probe that needs more gets another turn. The less memory a seed needs, the more
+/// of them fit in a card at once, and that matters a lot more than anything else here.
+const QUEUE: usize = 256;
 
 /// The programs: one shuffles all octaves of all seeds, and the others look at them.
 pub struct Shaders {
@@ -1586,9 +1589,7 @@ fn look(generator: &Generator, region: &Region, sketch: &Sketch) -> Result<(Stri
     let across = RANGE + 1;
     let moves = across * across;
     let cells = ((sketch.columns * sketch.rows) as usize).div_ceil(CELL_STEPS) * CELL_STEPS;
-    // A probe asks for three cells for every move, and the others only fill up the last turn.
-    let queue = (moves as usize * 3).div_ceil(THREADS) * THREADS;
-    let used = moves as usize * 16 + 16 + queue * 4 + cells * 2 + generator.glimpse.octaves * 24;
+    let used = moves as usize * 8 + 20 + QUEUE * 4 + cells * 2 + generator.glimpse.octaves * 24;
 
     if used > FAST_MEMORY {
         return Err("the drawing is so large that only the processor can search".into());
@@ -1615,10 +1616,14 @@ layout(location = 7) uniform int columns;
 {LEFT}// The ground at the cells of the grid, two in one number. The highest bit of each half says that it is known, or that it
 // is in the queue.
 shared uint heights[{}];
-shared uint queue[{queue}];
+shared uint queue[{QUEUE}];
 shared uint queued;
-shared int moves[2][{moves}];
-shared float scores[2][{moves}];
+shared bool is_full;
+// The number of a move in the lowest 8 bits, and its score in the others.
+shared uint moves[2][{moves}];
+uint pack_move(int number, float score) {{ return uint(number) | uint(round(score * 8388608.0)) << 8; }}
+int number_of(uint move) {{ return int(move & 255u); }}
+float score_of(uint move) {{ return float(move >> 8) / 8388608.0; }}
 shared uint left;
 shared uint best;
 const int SEA = {};
@@ -1630,20 +1635,23 @@ int cell_of(int number) {{ return (number / {across} * 2 - {RANGE}) * columns + 
 void take(int number) {{
     if (most_close != 0u && (close[list + 1u + uint(number >> 5)] >> (number & 31) & 1u) == 0u) return;
     uint slot = atomicAdd(left, 1u);
-    moves[0][slot] = number;
-    scores[0][slot] = 0.0;
+    moves[0][slot] = pack_move(number, 0.0);
 }}
 // Puts the cells that a probe needs and nobody knows in the queue, until it is full.
 void ask(Probe probe, int now, uint thread, uint alive, uint full) {{
     int sides = sides_of(probe);
     for (uint i = thread; i < alive; i += {THREADS}u) {{
-        int move = cell_of(moves[now][i]);
+        int move = cell_of(number_of(moves[now][i]));
         for (int side = 0; side < sides; side++) {{
             int cell = move + probe.cells[side];
             uint bit = 32768u << ((cell & 1) << 4);
             if ((heights[cell >> 1] & bit) != 0u || (atomicOr(heights[cell >> 1], bit) & bit) != 0u) continue;
             uint slot = atomicAdd(queued, 1u);
-            if (slot < full) queue[slot] = uint(cell); else atomicAnd(heights[cell >> 1], ~bit);
+            if (slot < full) queue[slot] = uint(cell);
+            else {{
+                atomicAnd(heights[cell >> 1], ~bit);
+                is_full = true;
+            }}
         }}
     }}
 }}
@@ -1688,13 +1696,18 @@ void main() {{
             // Calculating a height is nearly all of the work, and takes the same time for one thread as for all of them.
             // So the missing ones are collected first, and what the next probes need fills up the last turn.
             ready = p + 1;
-            ask(probe, now, thread, alive, {queue}u);
-            barrier();
-            uint asked = queued;
-            barrier();
-            if (asked > 0u) {{
-                uint full = (asked + {THREADS}u - 1u) / {THREADS}u * {THREADS}u;
-                for (int more = 0; more < {AHEAD} && ready < probe_count && asked < full; more++) {{
+            bool again = true;
+            while (again) {{
+                if (thread == 0u) is_full = false;
+                barrier();
+                ask(probe, now, thread, alive, {QUEUE}u);
+                barrier();
+                uint asked = queued;
+                again = is_full;
+                barrier();
+                if (asked == 0u) break;
+                uint full = min((asked + {THREADS}u - 1u) / {THREADS}u * {THREADS}u, {QUEUE}u);
+                for (int more = 0; !again && more < {AHEAD} && ready < probe_count && asked < full; more++) {{
                     ask(probes[ready], now, thread, alive, full);
                     barrier();
                     asked = queued;
@@ -1718,8 +1731,8 @@ void main() {{
         // A move that is far behind never gets enough from what is left, even if that is not impossible yet.
         float hope = possible * mix(needed, 1.0, 0.5);
         for (uint i = thread; i < alive; i += {THREADS}u) {{
-            int number = moves[now][i];
-            float score = scores[now][i];
+            int number = number_of(moves[now][i]);
+            float score = score_of(moves[now][i]);
             if (kind == 5) {{
                 score += weight;
             }} else {{
@@ -1731,8 +1744,7 @@ void main() {{
             }}
             if (score + hope > needed) {{
                 uint slot = atomicAdd(left, 1u);
-                moves[1 - now][slot] = number;
-                scores[1 - now][slot] = score;
+                moves[1 - now][slot] = pack_move(number, score);
             }}
         }}
         barrier();
@@ -1744,7 +1756,7 @@ void main() {{
         barrier();
     }}
     // The score comes first and the number of the move after it, so the largest one belongs to the best move.
-    for (uint i = thread; i < alive; i += {THREADS}u) atomicMax(best, uint(clamp(scores[now][i], 0.0, 1.0) * 1048575.0) << 8 | uint(moves[now][i]));
+    for (uint i = thread; i < alive; i += {THREADS}u) atomicMax(best, uint(clamp(score_of(moves[now][i]), 0.0, 1.0) * 1048575.0) << 8 | moves[now][i] & 255u);
     barrier();
     if (thread == 0u) {{
         uint place = atomicAdd(found, 1u);

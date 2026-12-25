@@ -29,6 +29,7 @@
 - The search aims for a million seeds per second, and may find up to a quarter fewer good ones for that
 - Teams of threads share the noise of a seed, which makes the checks on the graphics card up to 40% faster without losing anything
 - What is the same for a whole row of noise is only calculated once and needs no fast memory anymore, which makes the first check about a quarter to a third faster without losing anything
+- The last look at a seed needs half as much fast memory and leaves fewer threads without work, which makes it up to twice as fast
 - When several ways to search are about equally good, the fastest one is used
 - The graphics card goes from the first check straight to the real look when the one in between hardly helps with a drawing
 - A tiny difference between two ways of checking does not turn off the fast search any more
