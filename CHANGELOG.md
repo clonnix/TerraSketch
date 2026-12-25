@@ -23,6 +23,23 @@
 - A second, finer sieve looks at the ground again before the real look, and knows where in a seed the drawing could be. The search learns how strict both of them should be for each drawing and terrain
 - The graphics card only calculates the parts of a noise that a drawing can touch. Most waves of terrain mods are so long that those are a few of its 65536 cells, so this is two to four times faster
 - Tested with Still Life, which has the same heights as Lithosphere
+- Searching with the graphics card is several times faster again with every terrain mod. Whatever shuffles the numbers of a noise also finishes the noise, most of the formulas became pictures that a card reads in one step, and the whole drawing became a few numbers for each place
+- The first check of the graphics card collects seeds for a while before the next one starts, so the card has enough to do at once
+- Learning which seeds are good takes a tenth of the time at most, and a hundredth later on
+- The search aims for a million seeds per second, and may find up to a quarter fewer good ones for that
+- Teams of threads share the noise of a seed, which makes the checks on the graphics card up to 40% faster without losing anything
+- What is the same for a whole row of noise is only calculated once and needs no fast memory anymore, which makes the first check about a quarter to a third faster without losing anything
+- The last look at a seed needs half as much fast memory and leaves fewer threads without work, which makes it up to twice as fast
+- When several ways to search are about equally good, the fastest one is used
+- The graphics card goes from the first check straight to the real look when the one in between hardly helps with a drawing
+- A tiny difference between two ways of checking does not turn off the fast search any more
+- Learning which seeds are good takes about half as long with terrain mods
+- Fixed wrong numbers in the first checks on graphics cards of NVIDIA, which made searches with terrain mods a lot slower
+- The graphics card leaves out the last check before the real look when it is faster without it, which it measures itself
+- Easy drawings are searched several times faster with JJThunder To The Max: when many seeds are perfect, the graphics card only passes on as many as the processor can compare
+- Shuffling the noise needs up to half as much of the fast memory of a graphics card, so it works on more seeds at once
+- The graphics card gets many more batches in advance, so it no longer waits for the game between two pictures
+- A third sieve looks at every cell of the grid before the real look, so only seeds that are nearly certain get one
 - Exact comparisons are about two to nine times faster with every terrain mod: noise stops as soon as it is certain whether a block is solid, places are prepared eight at a time, and the drawing is only moved where that can still make the world the best one
 - Without a graphics card, up to twice as many seeds get checked
 - The search is ready sooner with large terrain mods

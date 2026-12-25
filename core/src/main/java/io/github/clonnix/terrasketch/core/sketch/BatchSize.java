@@ -7,13 +7,13 @@ package io.github.clonnix.terrasketch.core.sketch;
 public final class BatchSize {
     /** What older turns are still worth after a new one. */
     private static final double MEMORY = 0.9;
-    /** The card cannot draw during a turn, so these are the usual and the longest time for the seeds of one, in seconds. */
+    /** The usual time for the seeds of a turn, in seconds. */
     private static final double USUAL = 0.006;
-    private static final double LONGEST = 0.016;
     private static final double LARGEST_STEP = 2.0;
 
     private final int fewest;
     private final int most;
+    private final double longest;
     private double size;
     private boolean small;
     private double weight;
@@ -22,9 +22,11 @@ public final class BatchSize {
     private double squares;
     private double products;
 
-    public BatchSize(int first, int fewest, int most) {
+    /** @param longest the most time for the seeds of a turn, in seconds. The card cannot draw while it is busy with a step of one. */
+    public BatchSize(int first, int fewest, int most, double longest) {
         this.fewest = Math.min(fewest, most);
         this.most = most;
+        this.longest = longest;
         this.size = Math.clamp(first, this.fewest, most);
     }
 
@@ -43,7 +45,7 @@ public final class BatchSize {
         this.products = this.products * MEMORY + count * time;
 
         double perSeed = this.perSeed();
-        double wanted = Math.clamp(this.perTurn() * 2.0, USUAL, LONGEST) / perSeed;
+        double wanted = Math.clamp(this.perTurn() * 2.0, USUAL, this.longest) / perSeed;
         this.size = Math.clamp(Math.clamp(wanted, this.size / LARGEST_STEP, this.size * LARGEST_STEP), this.fewest, this.most);
     }
 

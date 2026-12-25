@@ -98,9 +98,11 @@ final class Native {
 
     static native int[] sketchWords(long scout);
 
-    static native int[] sieveWords(long scout, boolean fine);
+    static native int[] sieveWords(long scout, int sieve);
 
-    static native void seeds(long start, long[] seeds, int[] words);
+    static native float[] picture(long scout, int sieve, int picture);
+
+    static native long seedAt(long start, int index);
 
     static native void closeScout(long scout);
 }

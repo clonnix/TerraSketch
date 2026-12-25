@@ -332,6 +332,13 @@ jobs:
           SMOKE_TEST_TYPE: ${{ matrix.type }}
         run: xvfb-run -a -s "-screen 0 1280x800x24" ./gradlew $MODULE:runSmokeTest -Pminecraft=$MINECRAFT
 
+      # Without it, the processor searches alone, and nothing else would tell that something is wrong.
+      - name: Make sure that the graphics card searched
+        if: matrix.graphics
+        run: |
+          grep "helps with searching" $RUN/logs/latest.log
+          ! grep "cannot search this terrain\|problems with sorting" $RUN/logs/latest.log
+
       # Small enough to look at from the log, without downloading anything.
       - name: Show screenshots
         if: always()

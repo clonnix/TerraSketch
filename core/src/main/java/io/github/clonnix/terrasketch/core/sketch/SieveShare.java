@@ -1,7 +1,9 @@
 package io.github.clonnix.terrasketch.core.sketch;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
 import java.util.TreeSet;
 
 /**
@@ -27,20 +29,50 @@ public final class SieveShare {
     private static final double STEP = 1.15;
     /** The best one out of this many seeds counts as good. The search asks for a lot less in the beginning. */
     private static final int SELECTION = 500;
+    /**
+     * Being stricter finds fewer good seeds out of more. Around the best strictness that hardly makes a difference, and nobody
+     * knows it exactly. So everything that is worth at least this part of the best one is fine, and the fastest of those wins.
+     */
+    private static final double NEARLY = 0.9;
+    /**
+     * A million seeds in a second is the goal, so a seed may take this long. When that is possible, it may cost a bit more of
+     * what is found. The card also needs some time between two batches.
+     */
+    private static final double GOAL = 0.88e-6;
+    private static final double NEARLY_FOR_GOAL = 0.75;
+    /**
+     * Some drawings are so easy that a lot more seeds than that have a perfect score. None of those is better than another one,
+     * and comparing them takes the processor a lot longer than finding them. So then it is enough to find as many as it can
+     * compare, and the rest of the time goes to new seeds.
+     */
+    private static final double PERFECT = 0.995;
+    private static final double SMALLEST_EASY = 0.002;
     private static final int FEWEST_FINDS = 20;
     private static final int ENOUGH_FINDS = 100;
     private static final int MOST_FINDS = 400;
     /** What older batches are still worth after a new one. */
     private static final double MEMORY = 0.98;
+    private static final double MEMORY_OF_TIME = 0.8;
     /** How much slower a sieve may get with every batch. */
     private static final double SLOWER = 1.01;
-    /** One in this many batches goes through whole, and fewer as soon as enough is known. */
+    /** One in this many batches goes the way that was worse before. */
+    private static final int OTHER = 32;
+    /** One in this many batches goes through whole until it is known how long those take. */
     private static final int OFTEN = 8;
-    private static final int RARELY = 128;
+    /** After that they get this part of the time, and less as soon as enough is known. */
+    private static final double LEARNING = 0.1;
+    private static final double LEARNING_MORE = 0.01;
+    private static final int FEWEST_BETWEEN = 3;
+    private static final int MOST_BETWEEN = 512;
     /** Choosing is some work, and hardly changes from one batch to the next. */
     private static final int CHOOSE_EVERY = 8;
 
     private final boolean hasFine;
+    /** How many perfect seeds the processor can compare in a second. */
+    private final double enough;
+    private boolean easy;
+    private int fineNeeded;
+    private long perfectSeeds;
     private final double[] counts = new double[GROUPS];
     /** One row for each group of the first sieve. Only from batches that went through whole. */
     private final double[] both = new double[BOTH * BOTH];
@@ -63,17 +95,52 @@ public final class SieveShare {
     private double fineShare = FIRST_FINE;
     private double kept = 1.0;
     private boolean known;
-    private int turn;
+    /** What it is worth to use both sieves, and to look right after the first one. Both have their own strictness. */
+    private double value;
+    private double directValue;
+    /** How long both of them take for a seed. */
+    private double cost;
+    private double directCost;
+    private double directSeeds;
+    private double directTime;
+    private double directShare = FIRST_FINE;
+    private double directKept = 1.0;
+    private boolean directEasy;
+    private int untilOther = 3;
+    /** How long usual batches and whole ones take, or zero. */
+    private double usualTime;
+    private double wholeTime;
+    private int untilWhole;
     private int added;
 
-    /** @param hasFine whether there is a second sieve */
-    public SieveShare(boolean hasFine) {
+    /**
+     * @param hasFine whether there is a second sieve
+     * @param enough  how many finds can be compared in a second
+     */
+    public SieveShare(boolean hasFine, double enough) {
         this.hasFine = hasFine;
+        this.enough = enough;
     }
 
     /** Whether the next batch should go through whole, to learn from it. */
     public boolean isNextWhole() {
-        return this.siftedSeeds == 0.0 || this.turn++ % (this.goodFinds() < ENOUGH_FINDS ? OFTEN : RARELY) == 0;
+        if (this.siftedSeeds != 0.0 && this.untilWhole-- > 0) {
+            return false;
+        }
+
+        double part = this.goodFinds() < ENOUGH_FINDS ? LEARNING : LEARNING_MORE;
+        this.untilWhole = this.usualTime <= 0.0 || this.wholeTime <= 0.0 ? OFTEN - 1
+                : (int) Math.clamp(this.wholeTime / this.usualTime * (1.0 - part) / part, FEWEST_BETWEEN, MOST_BETWEEN);
+        return true;
+    }
+
+    /** @param seconds how long the card was busy with a batch */
+    public void addTime(double seconds, boolean isWhole) {
+        if (isWhole) {
+            this.wholeTime = this.wholeTime == 0.0 ? seconds : this.wholeTime * MEMORY_OF_TIME + seconds * (1.0 - MEMORY_OF_TIME);
+        } else {
+            this.usualTime = this.usualTime == 0.0 ? seconds : this.usualTime * MEMORY_OF_TIME + seconds * (1.0 - MEMORY_OF_TIME);
+        }
     }
 
     /**
@@ -104,6 +171,52 @@ public final class SieveShare {
         }
     }
 
+    /** The same for a batch that did not go through the second sieve. */
+    public void addDirect(int[] scores, double sifting, int looked, double looking) {
+        this.directSeeds = this.directSeeds * MEMORY_OF_TIME + looked;
+        this.directTime = this.directTime * MEMORY_OF_TIME + looking;
+        this.add(scores, sifting, 0, 0.0, 0, 0.0);
+    }
+
+    /** Whether looking right after the first sieve is better, because the second one hardly helps with this drawing. */
+    public boolean isDirect() {
+        if (!this.known) {
+            return false;
+        }
+
+        double nearly = this.directCost <= GOAL != this.cost <= GOAL ? NEARLY_FOR_GOAL : NEARLY;
+        boolean isClose = Math.min(this.directValue, this.value) >= Math.max(this.directValue, this.value) * nearly;
+        return isClose ? this.directCost < this.cost : this.directValue > this.value;
+    }
+
+    /** Whether the next batch should do that. The other way gets a try once in a while. */
+    public boolean isNextDirect() {
+        if (!this.hasFine) {
+            return false;
+        }
+
+        if (--this.untilOther > 0) {
+            return this.isDirect();
+        }
+
+        this.untilOther = OTHER;
+        return !this.isDirect();
+    }
+
+    /** The lowest score of the first sieve that gets through when there is no second one. */
+    public int neededDirect() {
+        return this.directShare < 1.0 ? this.scoreOf(this.directShare) : 0;
+    }
+
+    public double directShare() {
+        return this.directShare;
+    }
+
+    /** See {@link #most}. */
+    public int mostDirect(int seeds) {
+        return this.directEasy ? Math.max(1, (int) Math.ceil(this.directShare * seeds)) : Integer.MAX_VALUE;
+    }
+
     /**
      * Has to be told about batches that went through whole, before their finds.
      *
@@ -119,12 +232,13 @@ public final class SieveShare {
     }
 
     /**
-     * @param score how good the seed really is
+     * @param score how good the seed really is, from 0 to 1
      * @param sieve the score that the first sieve gave it
      * @param fine  the score of the second one
      */
     public void addFind(double score, int sieve, int fine) {
         this.finds.add(new Find(score, sieve, fine, this.findCount++));
+        this.perfectSeeds += score >= PERFECT ? 1 : 0;
 
         if (this.finds.size() > MOST_FINDS) {
             this.finds.pollLast();
@@ -145,11 +259,24 @@ public final class SieveShare {
             return;
         }
 
+        this.chooseDirect(good);
         double check = this.checkedTime / Math.max(1.0, this.checkedSeeds);
         double look = this.lookedTime / this.lookedSeeds;
         Find[] best = this.finds.stream().limit(good).toArray(Find[]::new);
-        double most = 0.0;
         this.known = true;
+        this.easy = best[good - 1].score >= PERFECT && this.chooseEasy(check, look);
+
+        if (this.easy) {
+            return;
+        }
+
+        if (this.directEasy) {
+            // The second sieve cannot find enough.
+            this.value = 0.0;
+            return;
+        }
+
+        List<Choice> choices = new ArrayList<>();
 
         // Without the first sieve it takes no time, and lets everything through.
         for (double next = SMALLEST; ; next *= STEP) {
@@ -171,20 +298,165 @@ public final class SieveShare {
 
             for (int i = BOTH - 1; i >= 0; i--) {
                 found += left[i];
-                double value = (double) found / good / (time + through * check + shares[i] * look);
-
-                if (found > 0 && value > most) {
-                    most = value;
-                    this.share = through;
-                    this.fineShare = shares[i];
-                    this.kept = (double) found / good;
-                }
+                choices.add(new Choice(through, shares[i], (double) found / good, time + through * check + shares[i] * look));
             }
 
             if (!strict) {
-                return;
+                break;
             }
         }
+
+        Choice choice = fastestOf(choices);
+        this.value = choice.worth();
+        this.cost = choice.time;
+        this.share = choice.share;
+        this.fineShare = choice.fine;
+        this.kept = choice.kept;
+    }
+
+    /**
+     * @param share how many seeds get through the first sieve
+     * @param fine  how many get through both
+     * @param kept  how many of the good ones do
+     * @param time  what a seed costs then, in seconds
+     */
+    private record Choice(double share, double fine, double kept, double time) {
+        private double worth() {
+            return this.kept / this.time;
+        }
+    }
+
+    /** The fastest one of those that are nearly the best, or the best one that is fast enough for the goal. */
+    private static Choice fastestOf(List<Choice> choices) {
+        double most = choices.stream().mapToDouble(Choice::worth).max().orElseThrow();
+        Choice fastest = choices.stream().filter(choice -> choice.worth() >= most * NEARLY).min(Comparator.comparingDouble(Choice::time)).orElseThrow();
+
+        if (fastest.time <= GOAL) {
+            return fastest;
+        }
+
+        return choices.stream().filter(choice -> choice.time <= GOAL && choice.worth() >= most * NEARLY_FOR_GOAL).max(Comparator.comparingDouble(Choice::worth)).orElse(fastest);
+    }
+
+    /** How strict the first sieve should be when there is no second one, and what that is worth. */
+    private void chooseDirect(int good) {
+        this.directValue = 0.0;
+        this.directEasy = false;
+
+        if (this.directSeeds <= 0.0) {
+            return;
+        }
+
+        double look = this.directTime / this.directSeeds;
+        Find[] best = this.finds.stream().limit(good).toArray(Find[]::new);
+        Find[] perfect = this.finds.stream().filter(find -> find.score >= PERFECT).toArray(Find[]::new);
+        double fastest = Double.POSITIVE_INFINITY;
+
+        for (double next = SMALLEST_EASY; next <= LARGEST; next *= STEP) {
+            int needed = this.scoreOf(next);
+
+            if (best[good - 1].score >= PERFECT) {
+                double above = Math.max(1.0e-9, this.shareAbove(needed));
+                double part = Math.min(1.0, next / above);
+                double time = this.siftCost + Math.min(next, above) * look;
+                double found = (double) Arrays.stream(perfect).filter(find -> find.sieve >= needed).count() / perfect.length * part;
+
+                if (time < fastest && (double) this.perfectSeeds / this.wholeSeeds * found / time >= this.enough) {
+                    fastest = time;
+                    this.directEasy = true;
+                    this.directShare = next;
+                    this.directKept = found;
+                    // There are enough finds, so only the speed matters.
+                    this.directValue = 1.0 / time;
+                }
+            }
+        }
+
+        if (this.directEasy) {
+            this.directCost = fastest;
+            return;
+        }
+
+        List<Choice> choices = new ArrayList<>();
+
+        for (double next = SMALLEST; next <= LARGEST; next *= STEP) {
+            int needed = this.scoreOf(next);
+            double found = (double) Arrays.stream(best).filter(find -> find.sieve >= needed).count() / good;
+            choices.add(new Choice(next, next, found, this.siftCost + next * look));
+        }
+
+        Choice choice = fastestOf(choices);
+        this.directValue = choice.worth();
+        this.directCost = choice.time;
+        this.directShare = choice.share;
+        this.directKept = choice.kept;
+    }
+
+    /**
+     * The fastest way that still finds enough perfect seeds. Many seeds have the same score in the sieves then, so only some
+     * of those get through.
+     *
+     * @return whether there is one
+     */
+    private boolean chooseEasy(double check, double look) {
+        Find[] perfect = this.finds.stream().filter(find -> find.score >= PERFECT).toArray(Find[]::new);
+        double perfectShare = (double) this.perfectSeeds / this.wholeSeeds;
+        double fastest = Double.POSITIVE_INFINITY;
+
+        for (double next = SMALLEST_EASY; next <= LARGEST; next *= STEP) {
+            int needed = this.scoreOf(next);
+            double above = this.shareAbove(needed);
+            double part = Math.min(1.0, next / Math.max(1.0e-9, above));
+            double[] shares = this.sharesAbove(needed, Math.max(next, above));
+            int[] left = new int[BOTH + 1];
+
+            for (Find find : perfect) {
+                if (find.sieve >= needed) {
+                    left[this.hasFine ? Math.min(BOTH - 1, find.fine / LARGE_GROUP) : 0]++;
+                }
+            }
+
+            int found = 0;
+
+            for (int i = BOTH - 1; i >= 0; i--) {
+                found += left[i];
+                double time = this.siftCost + Math.min(next, above) * check + shares[i] * part * look;
+                double hits = perfectShare * found / perfect.length * part;
+
+                if (time < fastest && hits / time >= this.enough) {
+                    fastest = time;
+                    this.value = 1.0 / time;
+                    this.cost = time;
+                    this.share = next;
+                    this.fineShare = shares[i] * part;
+                    this.kept = (double) found / perfect.length * part;
+                    this.fineNeeded = i * LARGE_GROUP;
+                }
+            }
+        }
+
+        return fastest < Double.POSITIVE_INFINITY;
+    }
+
+    /** How many seeds have at least this score in the first sieve, from 0 to 1. */
+    private double shareAbove(int score) {
+        double above = 0.0;
+
+        for (int i = score / GROUP; i < GROUPS; i++) {
+            above += this.counts[i];
+        }
+
+        return above / this.siftedSeeds;
+    }
+
+    /** The most seeds of a batch that go on after the first sieve. Many have the same score when the drawing is easy. */
+    public int most(int seeds) {
+        return this.easy ? Math.max(1, (int) Math.ceil(this.share * seeds)) : Integer.MAX_VALUE;
+    }
+
+    /** Whether so many seeds are perfect that only a few of them are needed. */
+    public boolean isEasy() {
+        return this.isDirect() ? this.directEasy : this.easy;
     }
 
     /** Which part of all seeds has at least which score in the second sieve, out of those that get through the first one. */
@@ -244,6 +516,10 @@ public final class SieveShare {
             return 0;
         }
 
+        if (this.easy) {
+            return this.fineNeeded;
+        }
+
         double[] shares = this.sharesAbove(this.needed(), this.share);
         // Groups are large, so the score is between two of them.
         double wanted = this.fineShare * (1.0 + 1.0e-9);
@@ -280,6 +556,6 @@ public final class SieveShare {
 
     /** How many of the good seeds get through, as soon as it is known. */
     public double kept() {
-        return this.kept;
+        return this.isDirect() ? this.directKept : this.kept;
     }
 }

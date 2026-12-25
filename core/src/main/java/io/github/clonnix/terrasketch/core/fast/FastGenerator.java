@@ -4,7 +4,9 @@ import io.github.clonnix.terrasketch.core.sketch.RoughLayout;
 import io.github.clonnix.terrasketch.core.sketch.SeedSearch;
 
 import java.lang.ref.Reference;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * A terrain generator that runs outside of the game. It has the same numbers, but is a lot faster.
@@ -13,8 +15,8 @@ import java.util.Arrays;
  * runs, so all of them keep it alive until they are done.
  */
 public final class FastGenerator {
-    /** How many numbers the graphics card needs for a seed. */
-    public static final int SEED_WORDS = 6;
+    /** How far apart the numbers are that the seeds of a batch are made of. The native code and the card have the same one. */
+    private static final long SEED_STEP = 0x9E3779B97F4A7C15L;
 
     private final long pointer;
 
@@ -48,17 +50,14 @@ public final class FastGenerator {
         }
     }
 
-    /**
-     * Makes random seeds.
-     *
-     * @param words gets the {@link #SEED_WORDS} numbers for each of them that the shaders need
-     */
-    public static void makeSeeds(long random, long[] seeds, int[] words) {
-        if (words.length != seeds.length * SEED_WORDS) {
-            throw new IllegalArgumentException("Every seed needs " + SEED_WORDS + " numbers");
-        }
+    /** Which seed a graphics card means. It makes its own ones, from the number of a batch and their place in it. */
+    public static long seedAt(long random, int index) {
+        return Native.seedAt(random, index);
+    }
 
-        Native.seeds(random, seeds, words);
+    /** What a batch has to start from to get the same seeds without the first ones. */
+    public static long skip(long random, int seeds) {
+        return random + seeds * SEED_STEP;
     }
 
     /**
@@ -68,10 +67,9 @@ public final class FastGenerator {
      * @param look    slides the drawing over the estimated heights of every seed
      * @param names   the numbers that the first one reads
      * @param numbers the numbers that the second one reads
-     * @param sieve   sorts out most seeds before that, or null when it cannot
-     * @param fine    sorts out most of the others with the numbers of the look, or null when it cannot
+     * @param sieves  sort out most seeds before that, from the roughest to the finest. There can be fewer of them, or none.
      */
-    public record Shaders(int octaves, int words, String shuffle, String look, int[] names, int[] numbers, Sieve sieve, FineSieve fine) {
+    public record Shaders(int octaves, int words, String shuffle, String look, int[] names, int[] numbers, List<Sieve> sieves) {
         public static final int PROBE_BYTES = 12 * 4;
         /** How far the drawing can move to each side, in steps of the grid. */
         public static final int RANGE = 14;
@@ -85,32 +83,23 @@ public final class FastGenerator {
     }
 
     /**
-     * The same for a much rougher look, with fewer octaves.
+     * The same for a rougher look at fewer places.
      *
-     * @param drawing what it looks for
+     * @param layout   the columns and rows of its lattice, the block where it starts, and how far its cells are apart
+     * @param pictures what most of the formulas became
      */
-    public record Sieve(int octaves, int words, String shuffle, String sift, int[] names, int[] numbers, Lattice drawing) {
+    public record Sieve(int octaves, int words, String shuffle, String sift, int[] names, int[] numbers, int[] layout, List<Picture> pictures) {
         /** The memory for one seed. */
         public long seedBytes() {
             return (long) this.words * Integer.BYTES;
         }
     }
 
-    /** Looks at the ground between the first sieve and the real look, and finds out where the drawing could be. */
-    public record FineSieve(String sift, Lattice drawing) {
-    }
-
-    /**
-     * The drawing for a sieve.
-     *
-     * @param layout the columns and rows of its lattice, the block where it starts, and how far its cells are apart
-     */
-    public record Lattice(int[] layout, int[] probes) {
-        public static final int PROBE_BYTES = 8 * 4;
-        private static final int LAYOUT = 5;
-
-        private static Lattice of(int[] words) {
-            return new Lattice(Arrays.copyOf(words, LAYOUT), Arrays.copyOfRange(words, LAYOUT, words.length));
+    /** A table that a graphics card reads as a picture, with four numbers for every point. */
+    public record Picture(Kind kind, int width, int height, int depth, float[] numbers) {
+        /** Every row is a table of its own, every layer is one, or all of it is a single one. */
+        public enum Kind {
+            LINES, LAYERS, SOLID
         }
     }
 
@@ -230,6 +219,8 @@ public final class FastGenerator {
     /** Looks at many seeds and only tells about the promising ones. For one thread. */
     public static final class Scout implements SeedSearch.Scout {
         private static final int COUNT = 32;
+        /** How many numbers say where a sieve looks. */
+        private static final int LAYOUT = 5;
 
         private final FastGenerator generator;
         private final long pointer;
@@ -284,15 +275,22 @@ public final class FastGenerator {
         public Shaders shaders() {
             try {
                 String[] parts = Native.shaders(this.pointer).split("\n----\n");
-                Sieve sieve = null;
+                List<Sieve> sieves = new ArrayList<>();
 
-                if (parts.length > 7) {
-                    sieve = new Sieve(Integer.parseInt(parts[7]), Integer.parseInt(parts[8]), parts[9], parts[10], numbers(parts[11]), numbers(parts[12]),
-                            Lattice.of(Native.sieveWords(this.pointer, false)));
+                for (int at = 6; at < parts.length && !parts[at].equals("none"); at += 6) {
+                    int number = sieves.size();
+                    int[] words = Native.sieveWords(this.pointer, number);
+                    List<Picture> pictures = new ArrayList<>();
+
+                    for (int i = LAYOUT; i < words.length; i += 4) {
+                        pictures.add(new Picture(Picture.Kind.values()[words[i]], words[i + 1], words[i + 2], words[i + 3], Native.picture(this.pointer, number, pictures.size())));
+                    }
+
+                    sieves.add(new Sieve(Integer.parseInt(parts[at]), Integer.parseInt(parts[at + 1]), parts[at + 2], parts[at + 3], numbers(parts[at + 4]), numbers(parts[at + 5]),
+                            Arrays.copyOf(words, LAYOUT), List.copyOf(pictures)));
                 }
 
-                FineSieve fine = parts[6].equals("none") ? null : new FineSieve(parts[6], Lattice.of(Native.sieveWords(this.pointer, true)));
-                return new Shaders(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), parts[2], parts[3], numbers(parts[4]), numbers(parts[5]), sieve, fine);
+                return new Shaders(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), parts[2], parts[3], numbers(parts[4]), numbers(parts[5]), List.copyOf(sieves));
             } catch (IllegalStateException error) {
                 throw new UnsupportedOperationException(error.getMessage());
             } finally {

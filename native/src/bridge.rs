@@ -1,13 +1,14 @@
 //! What the Java side calls. Every handle is a pointer that Java gives back once it is done with it.
 
 use crate::noise::LANES;
-use crate::search::{FINE_CELLS, FINE_STEP, Kind, Probe, SIEVE_CELLS, SIEVE_STEP, Scout, Sketch};
+use crate::search::{EXACT_CELLS, EXACT_STEP, FINE_CELLS, FINE_STEP, Kind, Probe, SIEVE_CELLS, SIEVE_STEP, Scout, Sketch};
+use crate::tables::Table;
 use crate::terrain::Generator;
 use crate::world::World;
-use crate::random::{Positions, nth_seed};
+use crate::random::nth_seed;
 use jni::JNIEnv;
 use jni::objects::{JClass, JFloatArray, JIntArray, JLongArray, JString};
-use jni::sys::{jboolean, jfloat, jint, jintArray, jlong, jstring};
+use jni::sys::{jboolean, jfloat, jfloatArray, jint, jintArray, jlong, jstring};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -76,6 +77,8 @@ struct OpenScout {
     scout: Scout<'static>,
     sketch: Arc<Sketch>,
     generator: Arc<Generator>,
+    /// The pictures for all sieves, as soon as there are programs for them.
+    pictures: Vec<Vec<Table>>,
 }
 
 /// Turns errors and bugs into Java exceptions, because the game must never crash.
@@ -270,7 +273,7 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_openS
 
         let sketch = Arc::new(sketch);
         let generator: Arc<Generator> = unsafe { borrow::<Arc<Generator>>(generator) }.clone();
-        Ok(give(OpenScout { scout: Scout::new(extend(&generator), extend(&sketch)), sketch, generator }))
+        Ok(give(OpenScout { scout: Scout::new(extend(&generator), extend(&sketch)), sketch, generator, pictures: Vec::new() }))
     })
 }
 
@@ -314,7 +317,7 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_score
     })
 }
 
-/// Everything for the graphics card: how many octaves there are, how many numbers a seed needs, the two programs for the graphics card, and the numbers for each, with a line of dashes in between.
+/// Everything for the graphics card: how many octaves there are, how many numbers a seed needs, the two programs for the graphics card, and the numbers for each, with a line of dashes in between. After those come the same for all sieves, or "none".
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_shaders(mut env: JNIEnv, _: JClass, scout: jlong) -> jstring {
     guard(&mut env, |env| {
@@ -323,10 +326,21 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_shade
         let list = |words: &mut dyn Iterator<Item = u32>| words.map(|word| (word as i32).to_string()).collect::<Vec<_>>().join(" ");
         let all = [shaders.octaves.to_string(), shaders.words.to_string(), shaders.shuffle, shaders.look, list(&mut shaders.names.iter().copied()),
             list(&mut shaders.numbers.iter().map(|number| number.to_bits()))].join("\n----\n");
-        let fine = shaders.fine.map(|fine| "\n----\n".to_owned() + &fine).unwrap_or_else(|| "\n----\nnone".into());
-        let sieve = shaders.sieve.map(|sieve| [String::new(), sieve.octaves.to_string(), sieve.words.to_string(), sieve.shuffle, sieve.sift,
-            list(&mut sieve.names.iter().copied()), list(&mut sieve.numbers.iter().map(|number| number.to_bits()))].join("\n----\n"));
-        env.new_string(all + &fine + &sieve.unwrap_or_default()).map(|string| Pointer(string.into_raw())).map_err(text)
+        let mut pictures = Vec::new();
+        let mut sieve = |sieve: Option<crate::gpu::Sieve>| match sieve {
+            Some(sieve) => {
+                pictures.push(sieve.tables);
+                [String::new(), sieve.octaves.to_string(), sieve.words.to_string(), sieve.shuffle, sieve.sift,
+                list(&mut sieve.names.iter().copied()), list(&mut sieve.numbers.iter().map(|number| number.to_bits()))].join("\n----\n")
+            }
+            None => {
+                pictures.push(Vec::new());
+                "\n----\nnone".into()
+            }
+        };
+        let all_sieves = sieve(shaders.sieve) + &sieve(shaders.fine) + &sieve(shaders.exact);
+        open.pictures = pictures;
+        env.new_string(all + &all_sieves).map(|string| Pointer(string.into_raw())).map_err(text)
     }).0
 }
 
@@ -342,34 +356,38 @@ pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_sketc
     }).0
 }
 
-/// The drawing for the sieve or the finer one: the columns and rows of the lattice, the block of its first cell, how far the cells are apart, and
-/// the probes. Empty when there cannot be a sieve.
+/// How a sieve looks at the ground: the columns and rows of its lattice, the block of the first cell, and how far the cells are apart. After that
+/// come four numbers for each of its pictures: which kind it is, and the size. The sieves are numbered from the roughest one.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_sieveWords(mut env: JNIEnv, _: JClass, scout: jlong, fine: jboolean) -> jintArray {
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_sieveWords(mut env: JNIEnv, _: JClass, scout: jlong, sieve: jint) -> jintArray {
     guard(&mut env, |env| {
         let open: &mut OpenScout = unsafe { borrow(scout) };
-        let words: Vec<jint> = open.sketch.lattice(if fine == 0 { SIEVE_STEP } else { FINE_STEP }, if fine == 0 { SIEVE_CELLS } else { FINE_CELLS }).map_or(Vec::new(), |lattice| {
-            let layout = [lattice.columns, lattice.rows, lattice.origin_x, lattice.origin_z, lattice.step];
-            layout.into_iter().chain(lattice.probes.iter().map(|&word| word as jint)).collect()
-        });
+        let &(every_cell, cells) = [(SIEVE_STEP, SIEVE_CELLS), (FINE_STEP, FINE_CELLS), (EXACT_STEP, EXACT_CELLS)].get(sieve as usize).ok_or("there is no such sieve")?;
+        let lattice = open.sketch.lattice(every_cell, cells).ok_or("the drawing is too large")?;
+        let mut words = vec![lattice.columns, lattice.rows, lattice.origin_x, lattice.origin_z, lattice.step];
+        words.extend(open.pictures.get(sieve as usize).into_iter().flatten().flat_map(|table| [table.kind as i32, table.size[0] as i32, table.size[1] as i32, table.size[2] as i32]));
         let array = env.new_int_array(words.len() as jint).map_err(text)?;
         env.set_int_array_region(&array, 0, &words).map_err(text)?;
         Ok(Pointer(array.into_raw()))
     }).0
 }
 
-/// Fills the first array with seeds, and the second one with what the graphics card needs: four numbers for each, and after
-/// those the two halves of every seed.
+/// The numbers of a picture, four for every point.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_seeds(mut env: JNIEnv, _: JClass, start: jlong, seeds: JLongArray, words: JIntArray) {
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_picture(mut env: JNIEnv, _: JClass, scout: jlong, sieve: jint, picture: jint) -> jfloatArray {
     guard(&mut env, |env| {
-        let count = env.get_array_length(&seeds).map_err(text)?;
-        let all: Vec<i64> = (0..count).map(|i| nth_seed(start, i)).collect();
-        let own = all.iter().flat_map(|&seed| [seed as u32, (seed as u64 >> 32) as u32]);
-        let numbers: Vec<jint> = all.iter().flat_map(|&seed| Positions::of_seed(seed).words()).chain(own).map(|word| word as jint).collect();
-        env.set_long_array_region(&seeds, 0, &all).map_err(text)?;
-        env.set_int_array_region(&words, 0, &numbers).map_err(text)
-    })
+        let open: &mut OpenScout = unsafe { borrow(scout) };
+        let table = open.pictures.get(sieve as usize).and_then(|list| list.get(picture as usize)).ok_or("there is no such picture")?;
+        let array = env.new_float_array(table.numbers.len() as jint).map_err(text)?;
+        env.set_float_array_region(&array, 0, &table.numbers).map_err(text)?;
+        Ok(Pointer(array.into_raw()))
+    }).0
+}
+
+/// The seed at one place of a batch, for whatever the graphics card found there.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_clonnix_terrasketch_core_fast_Native_seedAt(_: JNIEnv, _: JClass, start: jlong, index: jint) -> jlong {
+    nth_seed(start, index)
 }
 
 #[unsafe(no_mangle)]
